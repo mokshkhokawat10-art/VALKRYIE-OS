@@ -1,0 +1,10 @@
+# Builds run in WSL/Linux: keep LF in the working tree on every platform.
+* text=auto eol=lf
+
+# Binary assets
+*.png  binary
+*.bmp  binary
+*.psf  binary
+*.bin  binary
+*.iso  binary
+*.img  binary

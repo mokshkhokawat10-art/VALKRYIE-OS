@@ -1,0 +1,148 @@
+# VALKRYIE OS
+
+> [!WARNING]
+> **VALKRYIE is an experimental hobby operating system under active development.**
+> It is a learning and research project. It is not stable or secure and is not meant
+> for real hardware or real data. Features below are **goals** unless the status
+> column says otherwise.
+
+VALKRYIE is a 64-bit operating system for x86_64, written from scratch in
+freestanding C++20 and NASM assembly. GRUB boots it through Multiboot2, and it is developed
+and tested in QEMU.
+
+## Vision
+
+A small, readable, monolithic kernel that boots to a working shell and a basic
+graphical desktop. The design stays clear without excess abstraction, and every
+feature is verified in an emulator before it is called done. The first milestone
+is a demonstrable prototype built in a seven-day sprint.
+
+## Features
+
+| Feature | Priority | Status |
+|---|---|---|
+| Multiboot2 boot via GRUB, own 32→64-bit long-mode switch, higher-half kernel | P0 | Planned |
+| Serial, VGA text and framebuffer consoles | P0 | Planned |
+| GDT, IDT, CPU exception reporting, PIC + PIT interrupts | P0 | Planned |
+| PS/2 keyboard driver | P0 | Planned |
+| Physical memory manager (bitmap) | P0 | Planned |
+| Command-line shell with system commands | P0 | Planned |
+| Basic graphical desktop with terminal window | P0 | Planned |
+| Virtual memory, kernel heap | P1 | Planned |
+| Kernel threads + preemptive scheduler | P1 | Planned |
+| VFS + RAM filesystem (initrd) | P1 | Planned |
+| Window manager + PS/2 mouse | P1 | Planned |
+| User mode (ring 3), system calls, ELF loader | P2 | Planned |
+| Disk driver + FAT16 | P2 | Planned |
+
+P0 = essential · P1 = important · P2 = stretch. See [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## Technology stack
+
+| Component | Technology |
+|---|---|
+| Language | C++20 (freestanding: no exceptions, no RTTI, no standard library) |
+| Assembly | NASM |
+| Architecture | x86_64 |
+| Bootloader / protocol | GRUB 2 / Multiboot2 |
+| Compiler | `x86_64-elf` GCC cross compiler |
+| Build | GNU Make |
+| Environment | Windows 11 + WSL2 (Ubuntu) + Visual Studio Code |
+| Emulator / debugger | QEMU / GDB |
+| Version control | Git |
+| AI tooling | Claude Code (engineering), Claude Design (UI mockups) |
+
+## Architecture overview
+
+```mermaid
+flowchart TB
+    SVC["System services: shell, desktop"] --> CORE
+    subgraph CORE["Monolithic kernel, ring 0"]
+        MM["Memory"]
+        INT["Interrupts"]
+        PROC["Processes"]
+        FS["Filesystem"]
+        GUI["Graphics"]
+    end
+    CORE --> DRV["Drivers: serial, VGA, framebuffer, PS/2, PIT"]
+    DRV --> HAL["x86_64 hardware abstraction"]
+    HAL --> HW["Hardware / QEMU"]
+```
+
+Boot path: **BIOS → GRUB → Multiboot2 32-bit entry → paging + long mode → 64-bit C++ `kmain`**.
+Full design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Development roadmap
+
+| Day | Focus |
+|---|---|
+| 1 | Environment, bootloader integration, first bootable kernel |
+| 2 | Kernel initialization, terminal output, foundational services (GDT, IDT, PIC) |
+| 3 | Keyboard driver, framebuffer output, interactive terminal |
+| 4 | Physical memory management, exceptions, timer and interrupt handling |
+| 5 | Command-line shell and system commands |
+| 6 | Graphical environment and desktop |
+| 7 | Integration, testing, documentation, bootable ISO |
+
+## Repository structure
+
+```
+VALKRYIE/
+├── boot/            Multiboot2 entry, long-mode switch, grub.cfg
+├── kernel/
+│   ├── core/        kmain, init, panic, logging, C++ runtime support, GDT
+│   ├── memory/      physical/virtual memory, heap
+│   ├── interrupts/  IDT, exceptions, PIC, IRQ dispatch
+│   └── process/     tasks, scheduler
+├── drivers/         serial, VGA, framebuffer, PS/2, PIT, RTC
+├── filesystem/      VFS, ramfs, initrd
+├── userspace/       shell and applications (via the system service API)
+├── gui/             graphics primitives, compositor, desktop
+├── include/         shared headers (arch, lib, service API)
+├── linker/          kernel.ld
+├── scripts/         build-toolchain.sh
+├── docs/            ARCHITECTURE, ROADMAP, ENVIRONMENT
+├── tests/           host unit tests, QEMU boot tests
+├── Makefile
+├── CLAUDE.md        engineering rules for Claude Code
+└── LICENSE
+```
+
+## Build prerequisites
+
+Linux, or Windows 11 with WSL2. On Ubuntu:
+
+```bash
+sudo apt install build-essential bison flex libgmp3-dev libmpc-dev libmpfr-dev \
+                 texinfo libisl-dev wget nasm qemu-system-x86 gdb \
+                 grub-pc-bin grub-common xorriso mtools
+bash scripts/build-toolchain.sh          # x86_64-elf binutils + GCC into ~/opt/cross
+export PATH="$HOME/opt/cross/bin:$PATH"
+make check-toolchain
+```
+
+Once kernel sources exist (Phase 1):
+
+```bash
+make iso      # build/valkryie.iso
+make run      # boot in QEMU
+```
+
+Details and the current machine audit: [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md).
+
+## Development status
+
+**Phase 0 (foundation): complete.** The repository structure, build configuration,
+architecture, roadmap and environment audit are in place. **No kernel code exists
+yet**, so `make` currently stops with *"No kernel sources"*, which is expected.
+Kernel implementation starts in Phase 1 (Day 1).
+
+## Future objectives
+
+After the prototype: ring-3 processes with system calls and an ELF loader,
+per-process address spaces, persistent storage (ATA + FAT), APIC and SMP, UEFI
+boot, and eventually networking.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

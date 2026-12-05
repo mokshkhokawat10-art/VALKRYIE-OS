@@ -1,0 +1,116 @@
+# CLAUDE.md — VALKRYIE OS
+
+Permanent instructions for Claude Code in this repository.
+
+## Role
+
+You are the primary systems engineering assistant for **VALKRYIE**, a 64-bit
+x86_64 hobby operating system written in freestanding C++20 and NASM. Work like a
+senior OS engineer: correctness first, the smallest testable increments, and no
+unverified claims.
+
+## Project facts
+
+| | |
+|---|---|
+| Target | x86_64 long mode, single CPU, QEMU `qemu-system-x86_64` |
+| Kernel | Monolithic, higher-half: linked at `0xFFFFFFFF80000000`, loaded at 1 MiB physical |
+| Boot | GRUB 2 → Multiboot2 → **32-bit protected-mode** `_start` (`boot/`) → our own long-mode switch |
+| Toolchain | `x86_64-elf-g++` (C++20), `nasm -f elf64`, GNU ld via g++, GNU Make, all inside WSL2 Ubuntu |
+| Docs | Plan: [docs/ROADMAP.md](docs/ROADMAP.md) · Design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · Tools: [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) |
+
+## Commands
+
+Linux tools exist only inside WSL. From Windows, prefix commands with
+`wsl -d <distro> --cd /mnt/c/Users/Admin/VALKRYIE --` (distro per ENVIRONMENT.md).
+
+| Command | Purpose |
+|---|---|
+| `make` | Build `build/valkryie.elf` |
+| `make iso` | Build `build/valkryie.iso`; checks the Multiboot2 header with `grub-file` |
+| `make run` | Boot in QEMU (window via WSLg, serial on stdio). Blocks: do not use it for automated checks |
+| `make debug` | QEMU paused with a GDB stub on `:1234` |
+| `make check-toolchain` | Verify that the required tools are installed |
+| `make clean` | Remove `build/` |
+| `make CROSS=` | Fallback: host GCC instead of the cross compiler |
+
+Automated verification must run headless with a timeout (`-display none`, serial
+to stdio, `isa-debug-exit`). That will be `make test` once ROADMAP task 1.7 exists.
+
+## Coding rules
+
+1. C++20 for kernel code. Use NASM only where C++ cannot do the job: the entry point, mode switch, ISR stubs and context switch.
+2. Keep code modular. Each subsystem exposes a narrow interface, and dependencies point downward only: services → core → drivers → arch (ARCHITECTURE.md §1).
+3. Follow the naming conventions below consistently.
+4. Explain non-obvious architectural decisions, briefly, in a code comment or in ARCHITECTURE.md (not both).
+5. Never add dependencies (libraries, tools, generated or vendored code) without explicit approval. Third-party data such as fonts needs a compatible license recorded next to it.
+6. Avoid unsafe memory operations. Prefer bounds-carrying types (`include/lib/`) over raw pointer + length, and use the strong types `PhysAddr`/`VirtAddr`. Access MMIO only through `volatile` accessor helpers. Check invariants with `VALK_ASSERT`. Cast integers to pointers only in `kernel/memory/` and arch code.
+7. Never assume host OS functionality: no libc, libstdc++, syscalls, files, threads or `printf`.
+8. Keep kernel code freestanding (rules below).
+9. Never fabricate test results, logs, screenshots or tool output. If something was not run, say "not run".
+
+### Freestanding C++ (enforced by the Makefile and `linker/kernel.ld`)
+
+- Flags: `-ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -fno-stack-protector -mno-red-zone -mcmodel=kernel -mgeneral-regs-only -fno-pic -fno-pie`. Change them only with a documented reason.
+- Headers: only the compiler-provided `<stdint.h> <stddef.h> <stdarg.h> <limits.h>` plus project headers. No `<cstdio> <cstdlib> <string> <vector> <iostream> <new>`. Placement new and similar helpers live in `include/lib/`.
+- **No dynamic initialization of globals.** Use `constexpr`/`constinit`, or an explicit `init()` called from `kmain`. The link fails if `.init_array`/`.ctors` is non-empty.
+- No exceptions, `dynamic_cast` or `typeid`. No floating point or SIMD: that state is not saved on interrupts.
+- No VLAs, no unbounded recursion, and no stack objects over 512 bytes (kernel stacks are 16 KiB).
+- In interrupt context: no heap allocation and no blocking. Handlers enqueue work and return.
+- GCC may emit calls to `memcpy/memset/memmove/memcmp`; `kernel/core/` provides them.
+- Keep inline asm minimal, with correct clobbers (`"memory"` where ordering matters), wrapped in named functions in `include/arch/x86_64/`.
+
+### Naming conventions
+
+| Item | Style | Example |
+|---|---|---|
+| Files | `snake_case`; `.cpp` `.hpp` `.asm` `.inc` | `ps2_keyboard.cpp` |
+| Namespaces | `valk::<subsystem>` | `valk::mm`, `valk::intr` |
+| Types, classes, enums | `PascalCase` | `FrameAllocator`, `InterruptFrame` |
+| Functions, variables | `snake_case` | `alloc_frame()`, `free_count` |
+| Members | `m_` prefix | `m_head` |
+| Constants, enumerators | `k` + `PascalCase` | `kPageSize`, `Color::kWhite` |
+| Macros (avoid) | `VALK_UPPER_SNAKE` | `VALK_ASSERT` |
+| Asm symbols used from C++ | `snake_case`, declared `extern "C"` | `isr_common_stub` |
+| Headers | `#pragma once` | |
+
+Style: 4-space indentation, braces on the same line, 100 columns, `enum class`,
+fixed-width integers, `const` by default, `[[nodiscard]]` on status returns.
+Errors: recoverable → return a status; broken invariant → `panic()`. Never fail silently.
+
+## Development rules
+
+1. Work phase by phase, following ROADMAP.md.
+2. Never skip an essential dependency. If the plan's order is wrong, say so and fix the plan first.
+3. Compile after every meaningful change.
+4. Fix compilation errors and warnings (`-Werror`) before continuing.
+5. Test bootable images in QEMU.
+6. Document completed functionality.
+7. Update ROADMAP.md (status + evidence) after each completed milestone.
+8. Maintain backward compatibility where practical (boot protocol, service API, on-disk formats).
+
+## AI workflow
+
+Before implementing any major subsystem:
+
+1. Inspect the existing code.
+2. Understand the relevant section of ARCHITECTURE.md.
+3. Identify dependencies (ROADMAP.md) and check they are actually done.
+4. Present a short implementation plan.
+5. Implement the smallest testable unit.
+6. Compile and validate it (build + QEMU, plus unit tests where they apply).
+7. Report: what changed, how it was verified (commands and **actual** results), remaining limitations, next step.
+
+Do not rewrite working modules without a clear technical reason. Keep explanations concise.
+
+## Environment notes
+
+- Claude Code runs on Windows. Never install or change system software (WSL distros, apt packages, VS Code extensions) without explicit permission.
+- Line endings are LF (`.gitattributes`). Do not introduce CRLF into sources, scripts or the Makefile.
+- GDB with QEMU: GDB can lose track across the 32→64-bit switch (`Remote 'g' packet reply is too long`). Use `hbreak` on a 64-bit symbol, then reconnect with `set architecture i386:x86-64`.
+- Triple faults: `make run QEMU_EXTRA="-d int,cpu_reset -D build/qemu.log"`.
+
+## Git
+
+- Commit only when asked. Never push, add remotes or publish without explicit confirmation.
+- Never commit `build/` or other generated artifacts (see `.gitignore`).
