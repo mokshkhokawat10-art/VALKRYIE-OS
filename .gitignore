@@ -12,8 +12,11 @@
 # ---- Debug artifacts --------------------------------------------------------
 *.log
 .gdb_history
+# Core dumps: files named core or core.<pid>. `!core/` keeps directories named
+# core (kernel/core/) visible; a bare `core` pattern also matches directories.
 core
-core.*
+!core/
+core.[0-9]*
 vgcore.*
 
 # ---- Temporary files --------------------------------------------------------

@@ -141,9 +141,10 @@ Details and the current machine audit: [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md
 architecture, roadmap and environment audit are in place.
 
 **Day 1 (first bootable kernel): in progress.** GRUB loads the kernel through
-Multiboot2 and enters its 32-bit entry point, which halts; `make test` verifies this
-headlessly. The kernel prints nothing yet: serial output arrives in ROADMAP 1.5 and
-VGA text in 1.6.
+Multiboot2. Its 32-bit entry point sets up a stack and a GDT and calls the C++
+`kmain`, which checks the Multiboot2 magic, reports the result through QEMU's
+debug-exit device, and halts. `make test` verifies this headlessly. The kernel prints
+nothing yet: serial output arrives in ROADMAP 1.5 and VGA text in 1.6.
 
 ## Future objectives
 

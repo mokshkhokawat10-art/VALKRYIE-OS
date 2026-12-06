@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 # VALKRYIE OS — headless boot tests, run by `make test`.
 #
-# Each test_* function checks one property of the built kernel and reports
-# PASS or FAIL. All tests run even when one fails; the exit status is 1 if any
-# failed. The Makefile passes tools and paths through the environment.
+# Each test reports PASS or FAIL. All tests run even when one fails; the exit
+# status is 1 if any failed. The Makefile passes tools and paths through the
+# environment. QEMU always runs headless, with stdin detached, under a timeout.
 #
 # Tests by ROADMAP task:
-#   1.3  ELF layout, Multiboot2 header placement and checksum, a corrupted
-#        header is rejected, no undefined symbols, GRUB enters _start with the
-#        Multiboot2 magic in EAX (checked through QEMU's GDB stub).
+#   1.3   ELF layout, Multiboot2 header placement and checksum, a corrupted
+#         header is rejected, no undefined symbols, GRUB enters _start with the
+#         Multiboot2 magic in EAX.
+#   1.4a  Stack layout; the boot ends with QEMU exit status 33 (isa-debug-exit);
+#         at kmain entry: stack, GDT and segment registers, arguments and EFLAGS;
+#         a wrong magic ends with status 35; without the device,
+#         qemu_debug_exit() returns into kmain and QEMU keeps running.
 
 set -u -o pipefail
 
@@ -23,6 +27,12 @@ readonly MB2_BOOT_MAGIC=0x36D76289     # in EAX at the handoff
 readonly MB2_SEARCH_LIMIT=32768        # GRUB scans the first 32 KiB of the file
 readonly KERNEL_LOAD_ADDR=0x100000
 readonly QEMU_RAM_MIB=256
+readonly KERNEL_STACK_SIZE=16384       # boot/entry32.asm
+readonly GDT_LIMIT=0x17                # 3 descriptors
+readonly DEBUG_EXIT_DEVICE=isa-debug-exit,iobase=0xf4,iosize=0x04
+readonly DEBUG_EXIT_SUCCESS=0x10       # DebugExitCode::kSuccess
+readonly EXIT_STATUS_SUCCESS=33        # (0x10 << 1) | 1
+readonly EXIT_STATUS_FAILURE=35        # (0x11 << 1) | 1
 
 failures=0
 tests_run=0
@@ -33,18 +43,32 @@ fail() {
     printf 'FAIL  %s\n      %s\n' "$1" "$2"
 }
 
+# ---- Helpers: the kernel file -------------------------------------------------
+
 # Symbol address from nm as 0x-prefixed hex; empty if the symbol is missing.
 symbol_addr() {
     "$NM" "$KERNEL_ELF" | awk -v s="$1" '$3 == s { print "0x" $1; exit }'
 }
 
-# "<file offset> <size>" of a section, both 0x-prefixed hex; empty if missing.
-section_offset_size() {
+# Address of a C++ function, by its demangled name without the parameter list.
+function_addr() {
+    "$NM" -C "$KERNEL_ELF" | awk -v s="$1(" 'index($3, s) == 1 { print "0x" $1; exit }'
+}
+
+# "<0xaddr> <0xoffset> <0xsize> <type>" of a section; empty if missing.
+section_info() {
     "$READELF" -SW "$KERNEL_ELF" | awk -v s="$1" '
         /^ *\[ *[0-9]+\]/ {
             sub(/^ *\[ *[0-9]+\] */, "")
-            if ($1 == s) { print "0x" $4, "0x" $5; exit }
+            if ($1 == s) { print "0x" $3, "0x" $4, "0x" $5, $2; exit }
         }'
+}
+
+# Bytes of .text at a virtual address, from the kernel file, as "fa bc 20 ...".
+text_bytes() {
+    local addr=$1 count=$2 sec_addr sec_off sec_size sec_type
+    read -r sec_addr sec_off sec_size sec_type <<< "$(section_info .text)"
+    od -An -tx1 -j "$((sec_off + addr - sec_addr))" -N "$count" "$KERNEL_ELF" | xargs
 }
 
 # Value of a field in `readelf -h`, e.g. "Class".
@@ -54,6 +78,63 @@ elf_header_field() {
         key == f { val = $2; for (i = 3; i <= NF; i++) val = val ":" $i
                    sub(/^ +/, "", val); print val; exit }'
 }
+
+# ---- Helpers: QEMU and GDB ----------------------------------------------------
+
+qemu_pid=""
+qemu_status=""
+
+# Starts QEMU headless and paused (-S) with a GDB stub on $GDB_PORT.
+# Usage: start_qemu_paused <log prefix> [extra QEMU arguments...]
+start_qemu_paused() {
+    local log=$1; shift
+    "$QEMU" -cdrom "$ISO" -m "${QEMU_RAM_MIB}M" -display none -no-reboot -no-shutdown \
+        -serial "file:$log.serial" -gdb "tcp:127.0.0.1:$GDB_PORT" -S "$@" \
+        < /dev/null > "$log.qemu" 2>&1 &
+    qemu_pid=$!
+}
+
+# Runs GDB in batch mode against the stub; each argument is one GDB command.
+# The architecture is set before the 32-bit ELF is loaded because QEMU's stub
+# always reports the 64-bit register set ($eax, $esp are the low halves).
+# Output goes to <log prefix>.gdb, without the \r that QEMU's monitor output
+# (`monitor info registers`) ends its lines with. Returns GDB's status (124 on
+# timeout).
+run_gdb() {
+    local log=$1; shift
+    local -a args=(-ex 'set architecture i386:x86-64' -ex "file $KERNEL_ELF"
+                   -ex 'set tcp connect-timeout 20' -ex "target remote 127.0.0.1:$GDB_PORT")
+    local cmd
+    for cmd in "$@"; do args+=(-ex "$cmd"); done
+    timeout "$BOOT_TIMEOUT" "$GDB" -nx -batch "${args[@]}" < /dev/null 2>&1 \
+        | tr -d '\r' > "$log.gdb"
+}
+
+# Waits up to <seconds> for QEMU to exit by itself, then kills it if needed.
+# Sets qemu_status to QEMU's exit status, or to "running" if it was killed.
+finish_qemu() {
+    local seconds=$1 i
+    for (( i = 0; i < seconds * 10; i++ )); do
+        kill -0 "$qemu_pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    if kill -0 "$qemu_pid" 2>/dev/null; then
+        kill "$qemu_pid" 2>/dev/null
+        wait "$qemu_pid" 2>/dev/null
+        qemu_status=running
+    else
+        wait "$qemu_pid" 2>/dev/null
+        qemu_status=$?
+    fi
+}
+
+# Value of KEY=0x... in the first line of <file> that starts with <tag>.
+tagged_value() {
+    grep -m1 "^$2 " "$1" | sed -n "s/.* $3=\(0x[0-9a-f]*\).*/\1/p"
+}
+
+# GDB command that prints the 6 bytes at $pc as "CODE xx xx xx xx xx xx".
+readonly GDB_PRINT_CODE='printf "CODE %02x %02x %02x %02x %02x %02x\n", *(unsigned char *)$pc, *(unsigned char *)($pc + 1), *(unsigned char *)($pc + 2), *(unsigned char *)($pc + 3), *(unsigned char *)($pc + 4), *(unsigned char *)($pc + 5)'
 
 # ---- ROADMAP 1.3 -------------------------------------------------------------
 
@@ -95,8 +176,8 @@ test_load_segments() {
 
 test_multiboot2_header() {
     local name="Multiboot2 header: first 32 KiB, 8-byte aligned, magic, checksum, grub-file"
-    local off size
-    read -r off size <<< "$(section_offset_size .multiboot2)"
+    local addr off size type
+    read -r addr off size type <<< "$(section_info .multiboot2)"
     if [ -z "${off:-}" ]; then fail "$name" "no .multiboot2 section"; return; fi
     if (( off >= MB2_SEARCH_LIMIT || off % 8 != 0 )); then
         fail "$name" "file offset $off (needs < $MB2_SEARCH_LIMIT and 8-byte aligned)"; return
@@ -116,8 +197,8 @@ test_multiboot2_header() {
 
 test_corrupt_header_rejected() {
     local name="Negative: grub-file rejects a copy with a zeroed checksum"
-    local off size copy="$TEST_DIR/corrupt-checksum.elf"
-    read -r off size <<< "$(section_offset_size .multiboot2)"
+    local addr off size type copy="$TEST_DIR/corrupt-checksum.elf"
+    read -r addr off size type <<< "$(section_info .multiboot2)"
     if [ -z "${off:-}" ]; then fail "$name" "no .multiboot2 section"; return; fi
     cp "$KERNEL_ELF" "$copy"
     printf '\x00\x00\x00\x00' | dd of="$copy" bs=1 seek="$((off + 12))" conv=notrunc status=none
@@ -137,54 +218,211 @@ test_no_undefined_symbols() {
 
 test_grub_handoff() {
     local name="GRUB enters _start with EAX = Multiboot2 magic (QEMU + GDB)"
-    local start log="$TEST_DIR/handoff"
+    local start expected log="$TEST_DIR/handoff"
     start="$(symbol_addr _start)"
     if [ -z "$start" ]; then fail "$name" "no _start symbol"; return; fi
+    expected="$(text_bytes "$start" 6)"
 
-    "$QEMU" -cdrom "$ISO" -m "${QEMU_RAM_MIB}M" -display none -no-reboot -no-shutdown \
-        -serial "file:$log.serial" -gdb "tcp:127.0.0.1:$GDB_PORT" -S \
-        < /dev/null > "$log.qemu" 2>&1 &
-    local qemu_pid=$!
-
-    # qemu-system-x86_64 reports the 64-bit register set in every CPU mode, so
-    # GDB uses i386:x86-64; $eax and $ebx are the low halves of rax and rbx.
     # The breakpoint condition skips any GRUB code that happens to run at the
     # same address before the kernel is loaded there.
-    timeout "$BOOT_TIMEOUT" "$GDB" -nx -batch \
-        -ex 'set architecture i386:x86-64' \
-        -ex 'set tcp connect-timeout 20' \
-        -ex "target remote 127.0.0.1:$GDB_PORT" \
-        -ex "hbreak *$start if \$eax == $MB2_BOOT_MAGIC" \
-        -ex 'continue' \
-        -ex 'printf "HANDOFF pc=%#lx eax=%#lx ebx=%#lx\n", $pc, $eax, $ebx' \
-        -ex 'printf "CODE %02x %02x\n", *(unsigned char *)$pc, *(unsigned char *)($pc + 1)' \
-        < /dev/null > "$log.gdb" 2>&1
+    start_qemu_paused "$log"
+    run_gdb "$log" \
+        "hbreak *$start if \$eax == $MB2_BOOT_MAGIC" \
+        'continue' \
+        'printf "HANDOFF pc=0x%lx eax=0x%lx ebx=0x%lx\n", $pc, $eax, $ebx' \
+        "$GDB_PRINT_CODE"
     local gdb_status=$?
-    kill "$qemu_pid" 2>/dev/null
-    wait "$qemu_pid" 2>/dev/null
+    finish_qemu 0
 
-    local line code pc eax ebx
-    line="$(grep -m1 '^HANDOFF ' "$log.gdb")"
+    local pc eax ebx code
+    pc="$(tagged_value "$log.gdb" HANDOFF pc)"
+    eax="$(tagged_value "$log.gdb" HANDOFF eax)"
+    ebx="$(tagged_value "$log.gdb" HANDOFF ebx)"
     code="$(grep -m1 '^CODE ' "$log.gdb")"
-    if [ -z "$line" ]; then
-        if (( gdb_status == 124 )); then
-            fail "$name" "no handoff within ${BOOT_TIMEOUT}s (see $log.gdb, $log.qemu)"
-        else
-            fail "$name" "GDB exited with $gdb_status (see $log.gdb, $log.qemu)"
-        fi
-        return
-    fi
-    pc="$(sed -n 's/.*pc=\(0x[0-9a-f]*\).*/\1/p' <<< "$line")"
-    eax="$(sed -n 's/.*eax=\(0x[0-9a-f]*\).*/\1/p' <<< "$line")"
-    ebx="$(sed -n 's/.*ebx=\(0x[0-9a-f]*\).*/\1/p' <<< "$line")"
-    if (( pc != start )); then fail "$name" "stopped at $pc, _start is $start"
+    code="${code#CODE }"
+    if [ -z "$pc" ]; then
+        fail "$name" "no handoff seen (GDB status $gdb_status; see $log.gdb, $log.qemu)"
+    elif (( pc != start )); then fail "$name" "stopped at $pc, _start is $start"
     elif (( eax != MB2_BOOT_MAGIC )); then fail "$name" "EAX = $eax"
     elif (( ebx == 0 || ebx % 8 != 0 || ebx >= QEMU_RAM_MIB * 1024 * 1024 )); then
         fail "$name" "EBX = $ebx is not an 8-byte-aligned address in RAM"
-    elif [ "$code" != "CODE fa f4" ]; then
-        fail "$name" "bytes at _start are '${code#CODE }', expected 'fa f4' (cli; hlt)"
+    elif [ "$code" != "$expected" ]; then
+        fail "$name" "bytes at _start are '$code', the kernel file has '$expected'"
     else
-        pass "$name (pc=$pc eax=$eax ebx=$ebx, code ${code#CODE })"
+        pass "$name (pc=$pc eax=$eax ebx=$ebx, code matches the ELF: $code)"
+    fi
+}
+
+# ---- ROADMAP 1.4a ------------------------------------------------------------
+
+test_stack_layout() {
+    local name="Kernel stack: 16 KiB inside .bss (NOBITS), top 16-byte aligned"
+    local bottom top addr off size type
+    bottom="$(symbol_addr kernel_stack_bottom)"
+    top="$(symbol_addr kernel_stack_top)"
+    read -r addr off size type <<< "$(section_info .bss)"
+    if [ -z "$bottom" ] || [ -z "$top" ]; then fail "$name" "stack symbols missing"
+    elif [ "${type:-}" != NOBITS ]; then fail "$name" ".bss type is '${type:-missing}'"
+    elif (( top - bottom != KERNEL_STACK_SIZE )); then fail "$name" "size $((top - bottom))"
+    elif (( top % 16 != 0 )); then fail "$name" "top $top is not 16-byte aligned"
+    elif (( bottom < addr || top > addr + size )); then
+        fail "$name" "stack $bottom-$top outside .bss $addr+$size"
+    else
+        pass "$name ($bottom-$top)"
+    fi
+}
+
+test_boot_exit_status() {
+    local name="Boot ends with QEMU exit status 33 through isa-debug-exit (magic accepted)"
+    local log="$TEST_DIR/exit-status" status
+    timeout "$BOOT_TIMEOUT" "$QEMU" -cdrom "$ISO" -m "${QEMU_RAM_MIB}M" -display none \
+        -no-reboot -no-shutdown -serial "file:$log.serial" -device "$DEBUG_EXIT_DEVICE" \
+        < /dev/null > "$log.qemu" 2>&1
+    status=$?
+    if (( status == EXIT_STATUS_SUCCESS )); then pass "$name"
+    elif (( status == 124 )); then fail "$name" "no exit within ${BOOT_TIMEOUT}s"
+    else fail "$name" "QEMU exit status $status (see $log.qemu)"
+    fi
+}
+
+# One boot, stopped at _start and then at kmain's first instruction. Reports
+# three results: stack, GDT and segments, arguments and EFLAGS.
+test_kmain_entry_state() {
+    local n_stack="kmain entry: ESP inside the kernel stack, 16-byte aligned at the call"
+    local n_gdt="kmain entry: GDTR = boot_gdt, CS = 0x08 and data segments = 0x10, flat 4 GiB"
+    local n_args="kmain entry: arguments = GRUB's EAX and EBX; EFLAGS IF = 0 and DF = 0"
+    local start kmain bottom top gdt log="$TEST_DIR/kmain-entry"
+    start="$(symbol_addr _start)"; kmain="$(symbol_addr kmain)"
+    bottom="$(symbol_addr kernel_stack_bottom)"; top="$(symbol_addr kernel_stack_top)"
+    gdt="$(symbol_addr boot_gdt)"
+    if [ -z "$start" ] || [ -z "$kmain" ] || [ -z "$bottom" ] || [ -z "$top" ] || [ -z "$gdt" ]; then
+        local why="missing symbol (_start, kmain, kernel_stack_*, boot_gdt)"
+        fail "$n_stack" "$why"; fail "$n_gdt" "$why"; fail "$n_args" "$why"; return
+    fi
+
+    start_qemu_paused "$log" -device "$DEBUG_EXIT_DEVICE"
+    run_gdb "$log" \
+        "hbreak *$start if \$eax == $MB2_BOOT_MAGIC" \
+        'continue' \
+        'printf "START eax=0x%lx ebx=0x%lx\n", $eax, $ebx' \
+        'delete' \
+        'hbreak *kmain' \
+        'continue' \
+        'printf "KMAIN pc=0x%lx esp=0x%lx arg0=0x%x arg1=0x%x\n", $pc, $esp, *(unsigned int *)($esp + 4), *(unsigned int *)($esp + 8)' \
+        'monitor info registers'
+    local gdb_status=$?
+    finish_qemu 0
+
+    local s_eax s_ebx pc esp arg0 arg1
+    s_eax="$(tagged_value "$log.gdb" START eax)"; s_ebx="$(tagged_value "$log.gdb" START ebx)"
+    pc="$(tagged_value "$log.gdb" KMAIN pc)"; esp="$(tagged_value "$log.gdb" KMAIN esp)"
+    arg0="$(tagged_value "$log.gdb" KMAIN arg0)"; arg1="$(tagged_value "$log.gdb" KMAIN arg1)"
+    if [ -z "$pc" ] || [ -z "$s_eax" ] || (( pc != kmain )); then
+        local why="did not stop at kmain (GDB status $gdb_status; see $log.gdb, $log.qemu)"
+        fail "$n_stack" "$why"; fail "$n_gdt" "$why"; fail "$n_args" "$why"; return
+    fi
+
+    # Stack: the call pushed the return address, so ESP + 4 is the caller's ESP.
+    if (( esp < bottom || esp >= top )); then fail "$n_stack" "ESP $esp outside $bottom-$top"
+    elif (( (esp + 4) % 16 != 0 )); then fail "$n_stack" "ESP + 4 = $((esp + 4)) not 16-byte aligned"
+    else pass "$n_stack (ESP=$esp, $((top - esp)) bytes used)"
+    fi
+
+    # GDT and segments, from QEMU's register dump: "GDT=     <base> <limit>" and
+    # "CS =<selector> <base> <limit> <flags> ...".
+    local gdt_base gdt_limit problems="" seg line sel base limit want
+    read -r gdt_base gdt_limit <<< "$(grep -m1 '^GDT=' "$log.gdb" | sed 's/^GDT=//')"
+    if [ -z "${gdt_base:-}" ]; then problems+=" no GDT line in the register dump;"
+    else
+        (( 0x$gdt_base == gdt )) || problems+=" GDT base 0x$gdt_base != boot_gdt $gdt;"
+        (( 0x$gdt_limit == GDT_LIMIT )) || problems+=" GDT limit 0x$gdt_limit;"
+    fi
+    for seg in CS DS ES FS GS SS; do
+        line="$(grep -m1 -E "^$seg *=" "$log.gdb" | sed -E 's/^[A-Z]+ *=//')"
+        read -r sel base limit _ <<< "$line"
+        if [ "$seg" = CS ]; then want=0008; else want=0010; fi
+        if [ "${sel:-}" != "$want" ] || [ "${base:-}" != 00000000 ] || [ "${limit:-}" != ffffffff ]; then
+            problems+=" $seg = '${sel:-?} ${base:-?} ${limit:-?}';"
+        fi
+    done
+    if [ -n "$problems" ]; then fail "$n_gdt" "$problems"
+    else pass "$n_gdt (GDT=0x$gdt_base limit 0x$gdt_limit)"
+    fi
+
+    # Arguments and EFLAGS (IF = bit 9, DF = bit 10).
+    local efl
+    efl="$(grep -m1 -o 'EFL=[0-9a-f]*' "$log.gdb" | sed 's/EFL=/0x/')"
+    if (( arg0 != MB2_BOOT_MAGIC || arg0 != s_eax )); then
+        fail "$n_args" "magic argument $arg0, EAX at _start $s_eax"
+    elif (( arg1 != s_ebx )); then fail "$n_args" "boot info argument $arg1, EBX at _start $s_ebx"
+    elif [ -z "$efl" ]; then fail "$n_args" "no EFL in the register dump"
+    elif (( efl & 0x600 )); then fail "$n_args" "EFLAGS $efl has IF or DF set"
+    else pass "$n_args (magic=$arg0 boot_info=$arg1 EFLAGS=$efl)"
+    fi
+}
+
+test_bad_magic_fails() {
+    local name="Wrong magic (EAX zeroed at _start through GDB): QEMU exit status 35"
+    local start log="$TEST_DIR/bad-magic"
+    start="$(symbol_addr _start)"
+    if [ -z "$start" ]; then fail "$name" "no _start symbol"; return; fi
+
+    start_qemu_paused "$log" -device "$DEBUG_EXIT_DEVICE"
+    run_gdb "$log" \
+        "hbreak *$start if \$eax == $MB2_BOOT_MAGIC" \
+        'continue' \
+        'set $rax = 0' \
+        'printf "PATCHED eax=0x%lx\n", $eax' \
+        'delete' \
+        'continue'
+    local gdb_status=$?
+    finish_qemu 10
+
+    local patched
+    patched="$(tagged_value "$log.gdb" PATCHED eax)"
+    if [ -z "$patched" ] || (( patched != 0 )); then
+        fail "$name" "EAX was not zeroed (GDB status $gdb_status; see $log.gdb)"
+    elif [ "$qemu_status" != "$EXIT_STATUS_FAILURE" ]; then
+        fail "$name" "QEMU status '$qemu_status' (see $log.gdb, $log.qemu)"
+    else
+        pass "$name"
+    fi
+}
+
+test_debug_exit_without_device() {
+    local name="Without the device: qemu_debug_exit(0x10) returns into kmain, QEMU keeps running"
+    local func log="$TEST_DIR/no-device"
+    func="$(function_addr valk::drivers::qemu_debug_exit)"
+    if [ -z "$func" ]; then fail "$name" "no valk::drivers::qemu_debug_exit symbol"; return; fi
+
+    # No -device isa-debug-exit, as in `make run`. At the function's first
+    # instruction [ESP] is the return address and [ESP + 4] the code argument.
+    start_qemu_paused "$log"
+    run_gdb "$log" \
+        "hbreak *$func" \
+        'continue' \
+        'printf "EXITCALL code=0x%x ret=0x%x\n", *(unsigned char *)($esp + 4), *(unsigned int *)$esp' \
+        'set $ret = *(unsigned int *)$esp' \
+        'delete' \
+        'hbreak *$ret' \
+        'continue' \
+        'printf "RETURNED pc=0x%lx\n", $pc' \
+        'info symbol $pc'
+    local gdb_status=$?
+    finish_qemu 1
+
+    local code ret pc where
+    code="$(tagged_value "$log.gdb" EXITCALL code)"
+    ret="$(tagged_value "$log.gdb" EXITCALL ret)"
+    pc="$(tagged_value "$log.gdb" RETURNED pc)"
+    where="$(grep -m1 ' in section ' "$log.gdb")"
+    if [ -z "$code" ]; then
+        fail "$name" "qemu_debug_exit was not called (GDB status $gdb_status; see $log.gdb)"
+    elif (( code != DEBUG_EXIT_SUCCESS )); then fail "$name" "called with code $code"
+    elif [ -z "$pc" ] || (( pc != ret )); then fail "$name" "did not return to $ret (see $log.gdb)"
+    elif [[ "$where" != kmain* ]]; then fail "$name" "returned into '$where', not kmain"
+    elif [ "$qemu_status" != running ]; then fail "$name" "QEMU exited with status $qemu_status"
+    else pass "$name (returned to $ret: $where)"
     fi
 }
 
@@ -193,12 +431,19 @@ test_grub_handoff() {
 mkdir -p "$TEST_DIR"
 echo "VALKRYIE boot tests: $KERNEL_ELF, $ISO"
 
+# 1.3
 test_elf_header
 test_load_segments
 test_multiboot2_header
 test_corrupt_header_rejected
 test_no_undefined_symbols
 test_grub_handoff
+# 1.4a
+test_stack_layout
+test_boot_exit_status
+test_kmain_entry_state
+test_bad_magic_fails
+test_debug_exit_without_device
 
 echo "$tests_run tests, $failures failed"
 (( failures == 0 ))
