@@ -17,7 +17,7 @@ and the evidence is noted in the task row. An interface or a document alone does
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Repository, architecture, roadmap, environment audit | Done. Toolchain installation is carried into Day 1 (1.1, 1.2) |
-| Day 1 | Environment, bootloader, first bootable kernel | Not started |
+| Day 1 | Environment, bootloader, first bootable kernel | In progress (1.1, 1.2 done) |
 | Day 2 | Kernel init, terminal output, foundational services | Not started |
 | Day 3 | Keyboard, framebuffer, interactive terminal | Not started |
 | Day 4 | Physical memory, exceptions, interrupt handling | Not started |
@@ -37,8 +37,8 @@ and the evidence is noted in the task row. An interface or a document alone does
 
 | ID | Task | P | Status |
 |---|---|---|---|
-| 1.1 | Install WSL Ubuntu and the packages in [ENVIRONMENT.md](ENVIRONMENT.md) | P0 | Not started |
-| 1.2 | Build the `x86_64-elf` toolchain (`scripts/build-toolchain.sh`); `make check-toolchain` passes | P0 | Not started |
+| 1.1 | Install WSL Ubuntu and the packages in [ENVIRONMENT.md](ENVIRONMENT.md) | P0 | Done 2026-12-06: Ubuntu 24.04.5; apt installed all 15 packages, no errors; versions in ENVIRONMENT.md |
+| 1.2 | Build the `x86_64-elf` toolchain (`scripts/build-toolchain.sh`); `make check-toolchain` passes | P0 | Done 2026-12-06: GCC 15.2.0 + binutils 2.45, both signatures good; `make check-toolchain` exit 0 with the no-red-zone libgcc; smoke test 16/16 (QEMU boots a GRUB ISO to serial, GDB attaches) |
 | 1.3 | Multiboot2 header; 32-bit `_start`: boot stack, magic check, CPUID long-mode check | P0 | Not started |
 | 1.4 | Boot page tables, PAE, EFER.LME, PG; 64-bit GDT; far jump; jump to the higher half | P0 | Not started |
 | 1.5 | `kmain` + serial COM1 output; `make iso`, `make run` | P0 | Not started |
@@ -157,8 +157,9 @@ listed so the architecture leaves room for them, not as commitments.
 | GDB confused by the 32→64-bit mode change | Slower debugging | Hardware-break on 64-bit code, then reconnect with `set architecture i386:x86-64` |
 | GRUB does not set a framebuffer mode | Day 3 blocked | Check the Multiboot2 tag; VGA text fallback (3.6) |
 | GUI scope overruns | Weak demo | P0 desktop is static and keyboard-driven; mouse and WM are P1 |
-| Builds slow on `/mnt/c` | Slow iteration | Move the repo into the WSL filesystem if it becomes a problem |
+| Builds slow on `/mnt/c` | Slow iteration | Resolved 2026-12-06: the canonical repo is on ext4 (`/home/moksh/VALKRYIE-OS`) |
 
 ## Changelog
 
+- 2026-12-06 — Day 1 tasks 1.1 and 1.2 done: Ubuntu packages installed; `x86_64-elf` toolchain (GCC 15.2.0, binutils 2.45) built with signatures checked; `make check-toolchain` and a QEMU/GRUB/GDB smoke test pass. Canonical repo moved to `/home/moksh/VALKRYIE-OS`; CLAUDE.md and ENVIRONMENT.md updated. No kernel code yet.
 - 2026-12-05 — Phase 0: repository structure, build configuration (Makefile, linker script, GRUB config, toolchain script), architecture, roadmap, environment audit. No kernel code yet.

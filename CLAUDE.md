@@ -21,8 +21,12 @@ unverified claims.
 
 ## Commands
 
-Linux tools exist only inside WSL. From Windows, prefix commands with
-`wsl -d <distro> --cd /mnt/c/Users/Admin/VALKRYIE --` (distro per ENVIRONMENT.md).
+Linux tools exist only inside WSL. The canonical repository is `/home/moksh/VALKRYIE-OS`
+in the `Ubuntu-24.04` distro. From Windows, prefix commands with
+`wsl -d Ubuntu-24.04 --cd /home/moksh/VALKRYIE-OS --`. The cross compiler
+(`~/opt/cross/bin`) is on `PATH` only in interactive shells, so automated runs use
+`wsl -d Ubuntu-24.04 --cd /home/moksh/VALKRYIE-OS --exec bash -c 'PATH=$HOME/opt/cross/bin:$PATH make <target>'`.
+`--exec` stops an outer shell from expanding `$PATH` (see ENVIRONMENT.md).
 
 | Command | Purpose |
 |---|---|
@@ -109,6 +113,7 @@ Do not rewrite working modules without a clear technical reason. Keep explanatio
 - Line endings are LF (`.gitattributes`). Do not introduce CRLF into sources, scripts or the Makefile.
 - GDB with QEMU: GDB can lose track across the 32→64-bit switch (`Remote 'g' packet reply is too long`). Use `hbreak` on a 64-bit symbol, then reconnect with `set architecture i386:x86-64`.
 - Triple faults: `make run QEMU_EXTRA="-d int,cpu_reset -D build/qemu.log"`.
+- QEMU with `-serial stdio` reads stdin. In scripts and `make test`, redirect it from `/dev/null`.
 
 ## Git
 
