@@ -35,14 +35,17 @@ in the `Ubuntu-24.04` distro. From Windows, prefix commands with
 | `make iso` | Build `build/valkryie.iso`; checks the Multiboot2 header with `grub-file` |
 | `make run` | Boot in QEMU (window via WSLg, serial on stdio). Blocks: do not use it for automated checks |
 | `make debug` | QEMU paused with a GDB stub on `:1234`; prints the GDB command to use |
-| `make test` | Headless boot tests (`tests/boot/boot_test.sh`); exit 0 only if all pass |
+| `make test` | `check-i686` and `check-x86_64`, then the headless boot tests (`tests/boot/boot_test.sh`); exit 0 only if all pass |
+| `make check-x86_64` | Compile every kernel C++ source (to objects, never linked), every header in `include/` on its own and the compile-time tests with the x86_64 flags |
+| `make check-i686` | Compile every header on its own and the compile-time tests with the kernel's 32-bit flags |
 | `make check-toolchain` | Verify that the required tools are installed |
 | `make clean` | Remove `build/` |
 | `make CROSS=` | Fallback: host GCC instead of the cross compiler |
 
 Automated verification must run headless with a timeout (`-display none`, serial
 to stdio, `isa-debug-exit`). `make test` does this; each ROADMAP task adds its tests
-to `tests/boot/boot_test.sh`.
+to `tests/boot/boot_test.sh`. Checks of pure `constexpr` logic go in `tests/compile/`
+as `static_assert`s; both portability checks compile them, so they hold in both modes.
 
 ## Coding rules
 
@@ -51,7 +54,7 @@ to `tests/boot/boot_test.sh`.
 3. Follow the naming conventions below consistently.
 4. Explain non-obvious architectural decisions, briefly, in a code comment or in ARCHITECTURE.md (not both).
 5. Never add dependencies (libraries, tools, generated or vendored code) without explicit approval. Third-party data such as fonts needs a compatible license recorded next to it.
-6. Avoid unsafe memory operations. Prefer bounds-carrying types (`include/lib/`) over raw pointer + length, and use the strong types `PhysAddr`/`VirtAddr`. Access MMIO only through `volatile` accessor helpers. Check invariants with `VALK_ASSERT`. Cast integers to pointers only in `kernel/memory/` and arch code.
+6. Avoid unsafe memory operations. Prefer bounds-carrying types (`include/lib/`) over raw pointer + length, and use the strong types `PhysAddr`/`VirtAddr`. Access MMIO only through `volatile` accessor helpers. Check invariants with `VALK_ASSERT`. Cast integers to pointers only in the memory module (`kernel/memory/`, `include/memory/`) and arch code; other code reaches physical memory through `phys_to_virt()` and `VirtAddr::as_ptr()`.
 7. Never assume host OS functionality: no libc, libstdc++, syscalls, files, threads or `printf`.
 8. Keep kernel code freestanding (rules below).
 9. Never fabricate test results, logs, screenshots or tool output. If something was not run, say "not run".
@@ -60,8 +63,8 @@ to `tests/boot/boot_test.sh`.
 
 - Flags: `-ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -fno-stack-protector -mgeneral-regs-only -fno-pic -fno-pie`, plus `-m32 -march=i686` for the 32-bit kernel or `-mno-red-zone -mcmodel=kernel` for x86_64. Change them only with a documented reason.
 - The 32-bit kernel links no libgcc (only 64-bit libgcc is installed). If the link asks for a helper such as `__udivdi3`, implement it in `kernel/core/` with a test (ARCHITECTURE.md §12).
-- Keep C++ independent of pointer width (fixed-width integers, `uintptr_t`, `PhysAddr` is 64-bit). `make check-x86_64` enforces this until the migration.
-- Headers: only the compiler-provided `<stdint.h> <stddef.h> <stdarg.h> <limits.h>` plus project headers. No `<cstdio> <cstdlib> <string> <vector> <iostream> <new>`. Placement new and similar helpers live in `include/lib/`.
+- Keep C++ independent of pointer width (fixed-width integers, `uintptr_t`, `PhysAddr` is 64-bit). `make check-x86_64` enforces this until the migration. The only mode-specific C++ is the two constants in `include/memory/phys_map.hpp` (ARCHITECTURE.md §12). On i686, a 64-bit `/` or `%` by a variable (for example on a `PhysAddr` value) calls `__udivdi3`/`__umoddi3`, which the link cannot resolve; division by a constant is inlined (checked 2026-12-06). Prefer shifts and power-of-two masks.
+- Headers: only the compiler-provided `<stdint.h> <stddef.h> <stdarg.h> <limits.h>` plus project headers. No `<cstdio> <cstdlib> <string> <vector> <iostream> <new> <compare> <type_traits> <cpuid.h>`. For type traits use GCC's built-ins (`__is_same`, `__is_convertible`, …). Placement new and similar helpers live in `include/lib/`.
 - **No dynamic initialization of globals.** Use `constexpr`/`constinit`, or an explicit `init()` called from `kmain`. The link fails if `.init_array`/`.ctors` is non-empty.
 - No exceptions, `dynamic_cast` or `typeid`. No floating point or SIMD: that state is not saved on interrupts.
 - No VLAs, no unbounded recursion, and no stack objects over 512 bytes (kernel stacks are 16 KiB).

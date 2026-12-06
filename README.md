@@ -128,7 +128,8 @@ make check-toolchain
 Build, test and run:
 
 ```bash
-make test     # build the ISO and run the headless boot tests
+make test     # portability checks, then the headless boot tests
+make check-x86_64  # compile all kernel C++ for x86_64 as well (never linked)
 make iso      # build/valkryie.iso
 make run      # boot in QEMU
 ```
@@ -142,9 +143,12 @@ architecture, roadmap and environment audit are in place.
 
 **Day 1 (first bootable kernel): in progress.** GRUB loads the kernel through
 Multiboot2. Its 32-bit entry point sets up a stack and a GDT and calls the C++
-`kmain`, which checks the Multiboot2 magic, reports the result through QEMU's
-debug-exit device, and halts. `make test` verifies this headlessly. The kernel prints
-nothing yet: serial output arrives in ROADMAP 1.5 and VGA text in 1.6.
+`kmain`. `kmain` records whether the CPU supports x86_64 long mode (the switch to
+long mode comes later), checks the Multiboot2 magic, reports the result through
+QEMU's debug-exit device, and halts. All kernel C++ also compiles with the x86_64
+flags (`make check-x86_64`), which keeps it ready for that migration. `make test`
+verifies all of this headlessly. The kernel prints nothing yet: serial output
+arrives in ROADMAP 1.5 and VGA text in 1.6.
 
 ## Future objectives
 

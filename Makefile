@@ -38,22 +38,38 @@ SRC_DIRS := boot kernel drivers filesystem gui userspace
 CXX_SRCS := $(shell find $(SRC_DIRS) -type f -name '*.cpp' 2>/dev/null | sort)
 ASM_SRCS := $(shell find $(SRC_DIRS) -type f -name '*.asm' 2>/dev/null | sort)
 OBJS     := $(ASM_SRCS:%=$(BUILD_DIR)/%.o) $(CXX_SRCS:%=$(BUILD_DIR)/%.o)
-DEPS     := $(OBJS:.o=.d)
+
+# Inputs of the portability checks (check-i686, check-x86_64): every public
+# header, compiled on its own, and the compile-time tests (static_assert only,
+# never linked). Kernel sources are also compiled with the x86_64 flags.
+HEADERS       := $(shell find include -type f -name '*.hpp' 2>/dev/null | sort)
+COMPILE_TESTS := $(sort $(wildcard tests/compile/*.cpp))
+CHECK64_DIR   := $(BUILD_DIR)/check-x86_64
+CHECK64_OBJS  := $(CXX_SRCS:%=$(CHECK64_DIR)/%.o)
+
+DEPS     := $(OBJS:.o=.d) $(CHECK64_OBJS:.o=.d)
 
 # ---- Flags -------------------------------------------------------------------
 OPT    ?= -O2
 WERROR ?= 1
 
-# Freestanding kernel C++: no hosted runtime, no exceptions/RTTI, no global
-# ctors/atexit, no FP/SIMD (state is not saved on interrupts).
-# 32-bit protected mode until the x86_64 migration (docs/ARCHITECTURE.md §12):
-# -m32 -march=i686 here; the migration swaps them for -mno-red-zone -mcmodel=kernel.
-CXXFLAGS := -std=c++20 $(OPT) -g \
-            -ffreestanding -fno-exceptions -fno-rtti \
-            -fno-threadsafe-statics -fno-use-cxa-atexit \
-            -fno-stack-protector -fno-pic -fno-pie -fno-strict-aliasing \
-            -fno-omit-frame-pointer -fno-asynchronous-unwind-tables \
-            -m32 -march=i686 -mgeneral-regs-only
+# Freestanding kernel C++, shared by both modes: no hosted runtime, no
+# exceptions/RTTI, no global ctors/atexit, no FP/SIMD (state is not saved on
+# interrupts).
+CXXFLAGS_COMMON := -std=c++20 $(OPT) -g \
+                   -ffreestanding -fno-exceptions -fno-rtti \
+                   -fno-threadsafe-statics -fno-use-cxa-atexit \
+                   -fno-stack-protector -fno-pic -fno-pie -fno-strict-aliasing \
+                   -fno-omit-frame-pointer -fno-asynchronous-unwind-tables \
+                   -mgeneral-regs-only
+
+# Mode flags (docs/ARCHITECTURE.md §12). The kernel is built for 32-bit
+# protected mode until the x86_64 migration switches it to CXXFLAGS_X86_64.
+# Until then `make check-x86_64` compiles the same C++ with the x86_64 flags.
+CXXFLAGS_I686   := -m32 -march=i686
+CXXFLAGS_X86_64 := -m64 -mno-red-zone -mcmodel=kernel
+
+CXXFLAGS := $(CXXFLAGS_COMMON) $(CXXFLAGS_I686)
 
 WARNINGS := -Wall -Wextra -Wshadow -Wnon-virtual-dtor -Wold-style-cast \
             -Wnull-dereference -Wformat=2 -Wimplicit-fallthrough \
@@ -62,11 +78,16 @@ ifeq ($(WERROR),1)
 WARNINGS += -Werror
 endif
 
-CPPFLAGS  := -Iinclude -MMD -MP
+INCLUDES  := -Iinclude
+CPPFLAGS  := $(INCLUDES) -MMD -MP
 NASMFLAGS := -f elf32 -g -F dwarf -w+all -Iinclude/
 ifeq ($(WERROR),1)
 NASMFLAGS += -Werror
 endif
+
+# Flags of the compile-only checks of headers and compile-time tests.
+CHECK_I686_FLAGS   := $(INCLUDES) $(CXXFLAGS_COMMON) $(CXXFLAGS_I686) $(WARNINGS)
+CHECK_X86_64_FLAGS := $(INCLUDES) $(CXXFLAGS_COMMON) $(CXXFLAGS_X86_64) $(WARNINGS)
 
 # The x86_64-elf driver passes no linker emulation for -m32, so elf_i386 is
 # named explicitly. No -lgcc: only 64-bit libgcc is installed (ARCHITECTURE.md §12).
@@ -82,7 +103,7 @@ QEMU_FLAGS ?= -m $(QEMU_MEM) -serial stdio -no-reboot -no-shutdown
 QEMU_EXTRA ?=
 
 # ---- Targets -----------------------------------------------------------------
-.PHONY: all iso run debug test check-toolchain clean help
+.PHONY: all iso run debug test check-i686 check-x86_64 check-toolchain clean help
 
 all: $(KERNEL_ELF)
 
@@ -98,6 +119,34 @@ $(BUILD_DIR)/%.cpp.o: %.cpp
 $(BUILD_DIR)/%.asm.o: %.asm
 	@mkdir -p $(@D)
 	$(NASM) $(NASMFLAGS) -MD $(@:.o=.d) -MP $< -o $@
+
+# ---- Portability checks (docs/ARCHITECTURE.md §11, §12) ------------------------
+# Compile only, never linked: the x86_64 link needs the higher-half linker script
+# of the migration. check-x86_64 compiles every kernel C++ source to an object
+# with the x86_64 flags. That is a full compile, because only the assembler checks
+# inline-asm operand sizes. Both checks compile every header in include/ on its
+# own (it must include what it uses, and is checked before any .cpp includes it)
+# and the compile-time tests. The kernel build compiles the sources for i686.
+check-i686:   CHECK_MODE  := i686
+check-i686:   CHECK_FLAGS := $(CHECK_I686_FLAGS)
+check-x86_64: CHECK_MODE  := x86_64
+check-x86_64: CHECK_FLAGS := $(CHECK_X86_64_FLAGS)
+check-x86_64: $(CHECK64_OBJS)
+
+check-i686 check-x86_64:
+	@for h in $(HEADERS); do \
+	  printf '#include "%s"\n' "$${h#include/}" | $(CXX) $(CHECK_FLAGS) -fsyntax-only -x c++ - \
+	    || { echo "error: $$h does not compile on its own with the $(CHECK_MODE) flags" >&2; exit 1; }; \
+	done
+	@for t in $(COMPILE_TESTS); do \
+	  $(CXX) $(CHECK_FLAGS) -fsyntax-only $$t \
+	    || { echo "error: compile-time test $$t fails with the $(CHECK_MODE) flags" >&2; exit 1; }; \
+	done
+	@echo "$@ passed: $(words $(HEADERS)) headers compiled on their own, $(words $(COMPILE_TESTS)) compile-time test files"
+
+$(CHECK64_DIR)/%.cpp.o: %.cpp
+	@mkdir -p $(@D)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS_COMMON) $(CXXFLAGS_X86_64) $(WARNINGS) -c $< -o $@
 
 iso: $(ISO)
 
@@ -119,10 +168,13 @@ debug: $(ISO)
 	@echo "(the stub always reports 64-bit registers, so the architecture is set before the 32-bit ELF loads)"
 	$(QEMU) -cdrom $< $(QEMU_FLAGS) $(QEMU_EXTRA) -s -S
 
-# Headless boot tests: no window, stdin detached, every QEMU run under a timeout.
-test: $(ISO)
+# Portability checks first, then the headless boot tests: no window, stdin
+# detached, every QEMU run under a timeout.
+test: $(ISO) check-i686 check-x86_64
 	KERNEL_ELF='$(KERNEL_ELF)' ISO='$(ISO)' TEST_DIR='$(BUILD_DIR)/test' \
 	QEMU='$(QEMU)' GDB='$(GDB)' READELF='$(READELF)' NM='$(NM)' GRUB_FILE='$(GRUB_FILE)' \
+	CXX='$(CXX)' CHECK_I686_FLAGS='$(CHECK_I686_FLAGS)' CHECK_X86_64_FLAGS='$(CHECK_X86_64_FLAGS)' \
+	CHECK64_DIR='$(CHECK64_DIR)' CXX_SRCS='$(CXX_SRCS)' \
 	bash tests/boot/boot_test.sh < /dev/null
 
 check-toolchain:
@@ -144,7 +196,9 @@ help:
 	@echo "make iso              build bootable $(ISO) (GRUB, Multiboot2)"
 	@echo "make run              boot the ISO in QEMU (serial on stdio)"
 	@echo "make debug            boot paused with GDB stub on :1234"
-	@echo "make test             headless boot tests (tests/boot/boot_test.sh)"
+	@echo "make test             portability checks + headless boot tests (tests/boot/boot_test.sh)"
+	@echo "make check-x86_64     compile all kernel C++ with the x86_64 flags (never linked)"
+	@echo "make check-i686       compile headers and compile-time tests with the kernel's flags"
 	@echo "make check-toolchain  verify required tools are installed"
 	@echo "make clean            remove $(BUILD_DIR)/"
 	@echo "Variables: CROSS=$(CROSS) OPT=$(OPT) WERROR=$(WERROR) QEMU_MEM=$(QEMU_MEM) QEMU_EXTRA=..."

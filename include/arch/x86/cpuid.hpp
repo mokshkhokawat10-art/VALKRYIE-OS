@@ -1,0 +1,45 @@
+#pragma once
+
+// x86 CPUID. Valid in 32-bit and 64-bit mode: the instruction and its 32-bit
+// register operands are the same in both.
+//
+// CPUID itself is not probed (EFLAGS.ID): the 32-bit kernel is built with
+// -march=i686, which already requires it, and every x86_64 CPU has it. GCC's
+// <cpuid.h> is not used because the kernel includes only four compiler headers
+// (CLAUDE.md).
+
+#include <stdint.h>
+
+namespace valk::arch {
+
+struct CpuidRegisters {
+    uint32_t m_eax;
+    uint32_t m_ebx;
+    uint32_t m_ecx;
+    uint32_t m_edx;
+};
+
+// Executes CPUID with EAX = leaf and ECX = subleaf. EBX can be an output only
+// because the kernel is built with -fno-pic: 32-bit PIC code reserves EBX.
+[[nodiscard]] inline CpuidRegisters cpuid(uint32_t leaf, uint32_t subleaf = 0) {
+    CpuidRegisters regs{};
+    asm volatile("cpuid"
+                 : "=a"(regs.m_eax), "=b"(regs.m_ebx), "=c"(regs.m_ecx), "=d"(regs.m_edx)
+                 : "a"(leaf), "c"(subleaf));
+    return regs;
+}
+
+// True if the CPU supports x86_64 long mode: CPUID leaf 0x80000001, EDX bit 29.
+// Leaf 0x80000000 reports the highest extended leaf first; a CPU without leaf
+// 0x80000001 would return unrelated data for it instead of zeros.
+[[nodiscard]] inline bool cpu_has_long_mode() {
+    constexpr uint32_t kExtendedMaxLeaf = 0x8000'0000;
+    constexpr uint32_t kExtendedFeatureLeaf = 0x8000'0001;
+    constexpr uint32_t kLongModeBit = uint32_t{1} << 29;
+    if (cpuid(kExtendedMaxLeaf).m_eax < kExtendedFeatureLeaf) {
+        return false;
+    }
+    return (cpuid(kExtendedFeatureLeaf).m_edx & kLongModeBit) != 0;
+}
+
+}  // namespace valk::arch

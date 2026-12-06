@@ -74,9 +74,9 @@ dispatched to handlers that core and drivers have registered.
 | `filesystem/` | VFS, ramfs, initrd (USTAR) reader |
 | `gui/` | Surfaces, drawing primitives, font, compositor, window manager, desktop |
 | `userspace/` | Shell and future applications. May only include `include/sys/` (the service API) |
-| `include/` | Public cross-module headers: `arch/x86/`, `lib/` (freestanding utilities), `sys/` (service API), `<module>/` interfaces |
+| `include/` | Public cross-module headers: `arch/x86/`, `lib/` (freestanding utilities), `sys/` (service API), `memory/` (address types and `phys_to_virt()`, §4), other `<module>/` interfaces |
 | `linker/` | `kernel.ld` (memory layout and section rules) |
-| `tests/` | Host unit tests (`tests/unit/`) and QEMU boot tests (`tests/boot/`) |
+| `tests/` | Host unit tests (`tests/unit/`), compile-time tests (`tests/compile/`) and QEMU boot tests (`tests/boot/`) |
 
 Module-private headers live next to their `.cpp`. Only interfaces used by other modules go in `include/`.
 
@@ -164,9 +164,12 @@ the same PD): 4 tables, 16 KiB.
 - **Accepted until the VMM (4.5):** page 0 is mapped, so null-pointer accesses do
   not fault, and every page is writable and executable.
 
-Long-mode support is detected with CPUID `0x80000001` (EDX bit 29). The 32-bit
-kernel only logs it. After the migration, a CPU without it gets an error on VGA and
-serial, and the bootstrap halts.
+Long-mode support is detected with CPUID (`valk::arch::cpu_has_long_mode()`): leaf
+`0x80000000` must report at least `0x80000001` as the highest extended leaf, then
+leaf `0x80000001` EDX bit 29 (LM) must be set. The 32-bit kernel runs either way: it
+records the result in `valk::core::cpu_long_mode` (ROADMAP 1.4b) and logs it from
+ROADMAP 1.5. After the migration, a CPU without it gets an error on VGA and serial,
+and the bootstrap halts.
 
 **`kmain` initialization order**
 
@@ -220,12 +223,25 @@ modules and the framebuffer. The API is `alloc_frame()`, `free_frame()` and
 | `0xFFFFFFFF80000000` + phys (kernel image at +1 MiB) | Kernel image: `.text` R-X, `.rodata` R--, `.data/.bss` RW- | Migration |
 
 After the migration, paging uses 4 levels. The bootstrap maps 2 MiB pages; the VMM
-later maps 4 KiB pages with per-section permissions and NX (P1). Physical and
-virtual addresses are distinct strong types (`PhysAddr`, `VirtAddr`) so they cannot
-be mixed up silently. `PhysAddr` is 64 bits wide in both modes, because Multiboot2
-memory-map entries and physical addresses under PAE or long mode exceed 32 bits.
-C++ code reaches physical memory only through `phys_to_virt()` in `kernel/memory/`:
-the identity on Day 1, plus the higher-half offset after the migration.
+later maps 4 KiB pages with per-section permissions and NX (P1).
+
+**Addresses (ROADMAP 1.4b).** Physical and virtual addresses are distinct strong
+types, `PhysAddr` and `VirtAddr` (`include/memory/address.hpp`), so they cannot be
+mixed up silently: both are built only explicitly, and neither converts to the
+other. `PhysAddr` is 64 bits wide in both modes, because Multiboot2 memory-map
+entries and physical addresses under PAE or long mode exceed 32 bits. `VirtAddr` is
+pointer-sized. Neither type appears in a hardware or boot-protocol layout: those use
+fixed-width integer fields, because `alignof(uint64_t)` is 4 on i386 and 8 on x86_64.
+
+C++ code reaches physical memory only through
+`phys_to_virt(PhysAddr base, uint64_t length, VirtAddr& out)`
+(`include/memory/phys_map.hpp`), and `VirtAddr::as_ptr<T>()` turns the result into a
+pointer. The function returns `false`, leaving `out` unchanged, for an empty range, a
+range that starts at physical address 0, or one that does not end at or below the
+mapped limit. Callers decide how to report that. Day 1 maps the identity below 4 GiB;
+the migration switches to the higher-half offset and the 1 GiB boot mapping (§3).
+The function is header-only and `constexpr`, so the compile-time tests (§11) check
+its edge cases in both modes.
 
 **Heap (P1).** A first-fit free list with coalescing, on pages from the PMM via the direct map.
 It backs `operator new/delete`. It is never called from interrupt context.
@@ -284,6 +300,10 @@ stateDiagram-v2
 Drivers are compiled into the kernel and initialized explicitly by `kmain`.
 There is no dynamic loading and no bus enumeration in the prototype. Each driver
 exposes a narrow interface in `include/drivers/` and uses only HAL primitives.
+Drivers do not translate physical addresses themselves: core code calls
+`phys_to_virt()` (§4) and gives the driver memory that is already mapped, for
+example the VGA text buffer in ROADMAP 1.6. That keeps drivers below core (§1).
+Drivers may still hold `PhysAddr` and `VirtAddr` values.
 
 ```mermaid
 flowchart LR
@@ -388,8 +408,9 @@ flowchart TB
 | Level | What | How |
 |---|---|---|
 | Host unit tests | Pure logic: bitmap allocator, formatting, ring buffer, tokenizer, USTAR parser | `tests/unit/`, built with host `g++`; the code under test has no hardware access |
-| Boot tests | Kernel reaches milestones | QEMU `-display none -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04`. The kernel prints markers and exits with a status code; a script checks both. The 32-bit kernel is booted under `-cpu qemu64` and `-cpu qemu32` |
-| Portability check (until the migration) | The 32-bit kernel's C++ stays valid for x86_64 | `make check-x86_64` compiles every C++ source with the x86_64 flags (compile only, `-Werror`); part of `make test` |
+| Boot tests | Kernel reaches milestones | QEMU `-display none -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04`. The kernel prints markers and exits with a status code; a script checks both. QEMU's default CPU model is `qemu64`; the long-mode tests also boot under `-cpu qemu32` (ROADMAP 1.4b), and the whole suite runs under both from ROADMAP 1.7 |
+| Compile-time tests | Pure `constexpr` logic: address types, `phys_to_virt()` edge cases | `tests/compile/*.cpp`, `static_assert` only; compiled with the 32-bit flags (`make check-i686`) and the x86_64 flags (`make check-x86_64`), never linked |
+| Portability check (until the migration) | The 32-bit kernel's C++ stays valid for x86_64 | `make check-x86_64` compiles every kernel C++ source to an object with the x86_64 flags, plus every header in `include/` on its own and the compile-time tests (compile only, `-Werror`). Part of `make test`, where boot tests also check that the objects are ELF64 and that a pointer stored in a `uint32_t` is rejected |
 | Manual | Display, keyboard and mouse behaviour | `make run`; results are recorded in ROADMAP.md with evidence |
 
 ## 12. 32-bit first and the x86_64 migration
@@ -429,18 +450,22 @@ arrives with the migration, because long mode requires paging.
 **Rules that keep the migration small** (set up in ROADMAP 1.4b):
 
 1. Mode-specific code lives only in `boot/` (assembly), `linker/kernel.ld` and the
-   Makefile flags. `include/arch/x86/` holds only primitives valid in both modes
-   (port I/O, CPUID, `cli`, `hlt`).
+   Makefile flags (`CXXFLAGS_I686` / `CXXFLAGS_X86_64`). `include/arch/x86/` holds
+   only primitives valid in both modes (port I/O, CPUID, `cli`, `hlt`). The one
+   exception in C++ is the two constants in `include/memory/phys_map.hpp` (§4); no
+   C++ file tests `__x86_64__`.
 2. `extern "C" void kmain(uint32_t magic, uint32_t boot_info_phys)` keeps the same
    signature in both modes, because GRUB passes a 32-bit address in EBX either way.
 3. C++ code reaches physical memory only through `phys_to_virt()` (§4), and holds
    physical addresses as 64-bit `PhysAddr`.
 4. C++ never assumes pointer width. It uses fixed-width integers and `uintptr_t` for
    addresses held as integers, with a `static_assert` wherever a layout matters.
-5. `make check-x86_64` compiles every C++ source with the x86_64 flags, as part of
-   `make test`, so width assumptions fail before the migration rather than during it.
-6. The kernel detects and logs long-mode support (§3). After the migration the same
-   check, in `boot/`, is fatal.
+5. `make check-x86_64` compiles every C++ source and every header with the x86_64
+   flags, as part of `make test`, so width assumptions fail before the migration
+   rather than during it. The compile-time tests run in both modes: a 32-bit
+   truncation bug is caught only by the i686 build, a 64-bit one only by x86_64.
+6. The kernel detects long-mode support and records it (§3); it logs it once serial
+   exists (ROADMAP 1.5). After the migration the same check, in `boot/`, is fatal.
 
 **Migration (ROADMAP X.1–X.2), after the Day 1 exit criteria and before ROADMAP 2.5.**
 The GDT, IDT, interrupt stubs and paging differ between 32-bit and 64-bit mode.
@@ -455,6 +480,8 @@ Migrating before Day 2 means they are written once, for x86_64.
 4. Run the Day 1 test suite again, unchanged. Under `-cpu qemu32` the kernel now
    stops with a "no long mode" error.
 
-What the migration changes: the `boot/` entry, `kernel.ld`, the Makefile flags and
-`phys_to_virt()`; the libgcc replacements are deleted. Drivers and `kmain` should
+What the migration changes: the `boot/` entry, `kernel.ld`, the Makefile flags
+(`CXXFLAGS` switches to `CXXFLAGS_X86_64`) and the two constants behind
+`phys_to_virt()`, with their Day 1 checks in `tests/compile/`; the libgcc
+replacements are deleted. Drivers and `kmain` should
 compile unchanged, and `make check-x86_64` checks that throughout Day 1.

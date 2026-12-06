@@ -13,10 +13,19 @@
 #         at kmain entry: stack, GDT and segment registers, arguments and EFLAGS;
 #         a wrong magic ends with status 35; without the device,
 #         qemu_debug_exit() returns into kmain and QEMU keeps running.
+#   1.4b  check-x86_64 produced an ELF64 x86-64 object for every kernel C++
+#         source; storing a pointer in a uint32_t compiles with the i686 flags
+#         and fails with the x86_64 flags; CPUID long-mode detection records 1
+#         under -cpu qemu64 and 0 under -cpu qemu32, and both boots still end
+#         with status 33. The header and compile-time checks
+#         (make check-i686, check-x86_64) run before this script, and make test
+#         stops if they fail.
 
 set -u -o pipefail
 
 : "${KERNEL_ELF:?set by the Makefile}" "${ISO:?set by the Makefile}" "${TEST_DIR:?set by the Makefile}"
+: "${CXX:?set by the Makefile}" "${CHECK64_DIR:?set by the Makefile}" "${CXX_SRCS:?set by the Makefile}"
+: "${CHECK_I686_FLAGS:?set by the Makefile}" "${CHECK_X86_64_FLAGS:?set by the Makefile}"
 : "${QEMU:=qemu-system-x86_64}" "${GDB:=gdb}" "${READELF:=readelf}" "${NM:=nm}"
 : "${GRUB_FILE:=grub-file}"
 : "${GDB_PORT:=1235}"        # `make debug` uses 1234
@@ -33,6 +42,7 @@ readonly DEBUG_EXIT_DEVICE=isa-debug-exit,iobase=0xf4,iosize=0x04
 readonly DEBUG_EXIT_SUCCESS=0x10       # DebugExitCode::kSuccess
 readonly EXIT_STATUS_SUCCESS=33        # (0x10 << 1) | 1
 readonly EXIT_STATUS_FAILURE=35        # (0x11 << 1) | 1
+readonly TRUNCATION_FIXTURE=tests/compile/negative/pointer_truncation.cpp
 
 failures=0
 tests_run=0
@@ -55,6 +65,11 @@ function_addr() {
     "$NM" -C "$KERNEL_ELF" | awk -v s="$1(" 'index($3, s) == 1 { print "0x" $1; exit }'
 }
 
+# Address of a C++ variable, by its demangled name.
+object_addr() {
+    "$NM" -C "$KERNEL_ELF" | awk -v s="$1" '$3 == s { print "0x" $1; exit }'
+}
+
 # "<0xaddr> <0xoffset> <0xsize> <type>" of a section; empty if missing.
 section_info() {
     "$READELF" -SW "$KERNEL_ELF" | awk -v s="$1" '
@@ -71,9 +86,10 @@ text_bytes() {
     od -An -tx1 -j "$((sec_off + addr - sec_addr))" -N "$count" "$KERNEL_ELF" | xargs
 }
 
-# Value of a field in `readelf -h`, e.g. "Class".
+# Value of a field in `readelf -h`, e.g. "Class", of the kernel or of <file>.
+# Usage: elf_header_field <field> [file]
 elf_header_field() {
-    "$READELF" -hW "$KERNEL_ELF" | awk -F: -v f="$1" '
+    "$READELF" -hW "${2:-$KERNEL_ELF}" | awk -F: -v f="$1" '
         { key = $1; sub(/^ +/, "", key) }
         key == f { val = $2; for (i = 3; i <= NF; i++) val = val ":" $i
                    sub(/^ +/, "", val); print val; exit }'
@@ -426,6 +442,82 @@ test_debug_exit_without_device() {
     fi
 }
 
+# ---- ROADMAP 1.4b ------------------------------------------------------------
+
+test_check_x86_64_objects() {
+    local name="check-x86_64: an ELF64 x86-64 object for every kernel C++ source"
+    local src obj count=0 problems="" class machine type
+    for src in $CXX_SRCS; do
+        obj="$CHECK64_DIR/$src.o"
+        if [ ! -f "$obj" ]; then problems+=" $src: no object;"; continue; fi
+        class="$(elf_header_field Class "$obj")"
+        machine="$(elf_header_field Machine "$obj")"
+        type="$(elf_header_field Type "$obj")"
+        if [ "$class" != ELF64 ] || [ "$machine" != "Advanced Micro Devices X86-64" ] \
+            || [[ "$type" != REL* ]]; then
+            problems+=" $obj is '$class, $machine, $type';"
+        fi
+        count=$((count + 1))
+    done
+    if (( count == 0 )) && [ -z "$problems" ]; then fail "$name" "no kernel C++ sources"
+    elif [ -n "$problems" ]; then fail "$name" "$problems"
+    else pass "$name ($count objects in $CHECK64_DIR)"
+    fi
+}
+
+test_check_x86_64_rejects_truncation() {
+    local name="Negative: a pointer stored in a uint32_t compiles for i686, the x86_64 flags reject it"
+    local log="$TEST_DIR/truncation"
+    # The flag variables are unquoted on purpose: each holds a list of options.
+    if ! "$CXX" $CHECK_I686_FLAGS -fsyntax-only "$TRUNCATION_FIXTURE" > "$log.i686" 2>&1; then
+        fail "$name" "it does not compile with the i686 flags (see $log.i686)"
+    elif "$CXX" $CHECK_X86_64_FLAGS -fsyntax-only "$TRUNCATION_FIXTURE" > "$log.x86_64" 2>&1; then
+        fail "$name" "the x86_64 flags accept it"
+    elif ! grep -q 'loses precision' "$log.x86_64"; then
+        fail "$name" "rejected for another reason (see $log.x86_64)"
+    else
+        pass "$name (x86_64: $(grep -m1 -o 'cast from .* loses precision' "$log.x86_64"))"
+    fi
+}
+
+# Boots under QEMU CPU model <cpu>, stops when kmain calls qemu_debug_exit (after
+# the CPUID check) and reads valk::core::cpu_long_mode, which must equal
+# <expected>. Then the boot must still end with status 33: a CPU without long
+# mode is not an error for the 32-bit kernel.
+# Usage: test_long_mode_detection <cpu> <expected 0|1>
+test_long_mode_detection() {
+    local cpu=$1 expected=$2 word=absent
+    if (( expected )); then word=present; fi
+    local name="Long mode $word under -cpu $cpu (cpu_long_mode = $expected); boot still ends with status 33"
+    local func flag log="$TEST_DIR/long-mode-$cpu"
+    func="$(function_addr valk::drivers::qemu_debug_exit)"
+    flag="$(object_addr valk::core::cpu_long_mode)"
+    if [ -z "$func" ] || [ -z "$flag" ]; then
+        fail "$name" "missing symbol (qemu_debug_exit, cpu_long_mode)"; return
+    fi
+
+    start_qemu_paused "$log" -cpu "$cpu" -device "$DEBUG_EXIT_DEVICE"
+    run_gdb "$log" \
+        "hbreak *$func" \
+        'continue' \
+        "printf \"LONGMODE value=0x%x\\n\", *(unsigned char *)$flag" \
+        'delete' \
+        'continue'
+    local gdb_status=$?
+    finish_qemu 10
+
+    local value
+    value="$(tagged_value "$log.gdb" LONGMODE value)"
+    if [ -z "$value" ]; then
+        fail "$name" "did not stop at qemu_debug_exit (GDB status $gdb_status; see $log.gdb, $log.qemu)"
+    elif (( value != expected )); then fail "$name" "cpu_long_mode = $value"
+    elif [ "$qemu_status" != "$EXIT_STATUS_SUCCESS" ]; then
+        fail "$name" "QEMU status '$qemu_status' (see $log.gdb, $log.qemu)"
+    else
+        pass "$name (cpu_long_mode at $flag = $value)"
+    fi
+}
+
 # ---- Run ---------------------------------------------------------------------
 
 mkdir -p "$TEST_DIR"
@@ -444,6 +536,11 @@ test_boot_exit_status
 test_kmain_entry_state
 test_bad_magic_fails
 test_debug_exit_without_device
+# 1.4b
+test_check_x86_64_objects
+test_check_x86_64_rejects_truncation
+test_long_mode_detection qemu64 1
+test_long_mode_detection qemu32 0
 
 echo "$tests_run tests, $failures failed"
 (( failures == 0 ))
