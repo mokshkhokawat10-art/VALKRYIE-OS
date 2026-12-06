@@ -15,6 +15,8 @@ MAKEFLAGS     += --no-builtin-rules
 # (its libgcc is not built with -mno-red-zone; see docs/ENVIRONMENT.md).
 CROSS         ?= x86_64-elf-
 CXX           := $(CROSS)g++
+READELF       ?= $(CROSS)readelf
+NM            ?= $(CROSS)nm
 NASM          ?= nasm
 GRUB_MKRESCUE ?= grub-mkrescue
 GRUB_FILE     ?= grub-file
@@ -43,14 +45,15 @@ OPT    ?= -O2
 WERROR ?= 1
 
 # Freestanding kernel C++: no hosted runtime, no exceptions/RTTI, no global
-# ctors/atexit, no red zone (IRQs would clobber it), no FP/SIMD (state is not
-# saved on interrupts), top-2-GiB code model for the higher-half kernel.
+# ctors/atexit, no FP/SIMD (state is not saved on interrupts).
+# 32-bit protected mode until the x86_64 migration (docs/ARCHITECTURE.md §12):
+# -m32 -march=i686 here; the migration swaps them for -mno-red-zone -mcmodel=kernel.
 CXXFLAGS := -std=c++20 $(OPT) -g \
             -ffreestanding -fno-exceptions -fno-rtti \
             -fno-threadsafe-statics -fno-use-cxa-atexit \
             -fno-stack-protector -fno-pic -fno-pie -fno-strict-aliasing \
             -fno-omit-frame-pointer -fno-asynchronous-unwind-tables \
-            -mno-red-zone -mcmodel=kernel -mgeneral-regs-only
+            -m32 -march=i686 -mgeneral-regs-only
 
 WARNINGS := -Wall -Wextra -Wshadow -Wnon-virtual-dtor -Wold-style-cast \
             -Wnull-dereference -Wformat=2 -Wimplicit-fallthrough \
@@ -60,12 +63,17 @@ WARNINGS += -Werror
 endif
 
 CPPFLAGS  := -Iinclude -MMD -MP
-NASMFLAGS := -f elf64 -g -F dwarf -w+all -Iinclude/
+NASMFLAGS := -f elf32 -g -F dwarf -w+all -Iinclude/
+ifeq ($(WERROR),1)
+NASMFLAGS += -Werror
+endif
 
-LDFLAGS := -T $(LDSCRIPT) -nostdlib -static -no-pie \
+# The x86_64-elf driver passes no linker emulation for -m32, so elf_i386 is
+# named explicitly. No -lgcc: only 64-bit libgcc is installed (ARCHITECTURE.md §12).
+LDFLAGS := -T $(LDSCRIPT) -nostdlib -static -no-pie -Wl,-m,elf_i386 \
            -Wl,-z,max-page-size=0x1000 -Wl,-z,noexecstack \
            -Wl,--build-id=none -Wl,-Map=$(BUILD_DIR)/valkryie.map
-LDLIBS  := -lgcc
+LDLIBS  :=
 
 # ---- QEMU --------------------------------------------------------------------
 # -no-reboot/-no-shutdown: stop on triple fault instead of rebooting in a loop.
@@ -74,7 +82,7 @@ QEMU_FLAGS ?= -m $(QEMU_MEM) -serial stdio -no-reboot -no-shutdown
 QEMU_EXTRA ?=
 
 # ---- Targets -----------------------------------------------------------------
-.PHONY: all iso run debug check-toolchain clean help
+.PHONY: all iso run debug test check-toolchain clean help
 
 all: $(KERNEL_ELF)
 
@@ -106,8 +114,16 @@ run: $(ISO)
 	$(QEMU) -cdrom $< $(QEMU_FLAGS) $(QEMU_EXTRA)
 
 debug: $(ISO)
-	@echo "QEMU paused, GDB stub on :1234. In another shell: $(GDB) $(KERNEL_ELF) -ex 'target remote :1234'"
+	@echo "QEMU paused, GDB stub on :1234. In another shell:"
+	@echo "  $(GDB) -ex 'set architecture i386:x86-64' -ex 'file $(KERNEL_ELF)' -ex 'target remote :1234'"
+	@echo "(the stub always reports 64-bit registers, so the architecture is set before the 32-bit ELF loads)"
 	$(QEMU) -cdrom $< $(QEMU_FLAGS) $(QEMU_EXTRA) -s -S
+
+# Headless boot tests: no window, stdin detached, every QEMU run under a timeout.
+test: $(ISO)
+	KERNEL_ELF='$(KERNEL_ELF)' ISO='$(ISO)' TEST_DIR='$(BUILD_DIR)/test' \
+	QEMU='$(QEMU)' GDB='$(GDB)' READELF='$(READELF)' NM='$(NM)' GRUB_FILE='$(GRUB_FILE)' \
+	bash tests/boot/boot_test.sh < /dev/null
 
 check-toolchain:
 	@missing=0; \
@@ -128,6 +144,7 @@ help:
 	@echo "make iso              build bootable $(ISO) (GRUB, Multiboot2)"
 	@echo "make run              boot the ISO in QEMU (serial on stdio)"
 	@echo "make debug            boot paused with GDB stub on :1234"
+	@echo "make test             headless boot tests (tests/boot/boot_test.sh)"
 	@echo "make check-toolchain  verify required tools are installed"
 	@echo "make clean            remove $(BUILD_DIR)/"
 	@echo "Variables: CROSS=$(CROSS) OPT=$(OPT) WERROR=$(WERROR) QEMU_MEM=$(QEMU_MEM) QEMU_EXTRA=..."

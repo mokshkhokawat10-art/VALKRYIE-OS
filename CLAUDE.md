@@ -34,13 +34,15 @@ in the `Ubuntu-24.04` distro. From Windows, prefix commands with
 | `make` | Build `build/valkryie.elf` |
 | `make iso` | Build `build/valkryie.iso`; checks the Multiboot2 header with `grub-file` |
 | `make run` | Boot in QEMU (window via WSLg, serial on stdio). Blocks: do not use it for automated checks |
-| `make debug` | QEMU paused with a GDB stub on `:1234` |
+| `make debug` | QEMU paused with a GDB stub on `:1234`; prints the GDB command to use |
+| `make test` | Headless boot tests (`tests/boot/boot_test.sh`); exit 0 only if all pass |
 | `make check-toolchain` | Verify that the required tools are installed |
 | `make clean` | Remove `build/` |
 | `make CROSS=` | Fallback: host GCC instead of the cross compiler |
 
 Automated verification must run headless with a timeout (`-display none`, serial
-to stdio, `isa-debug-exit`). That will be `make test`, added in ROADMAP task 1.3.
+to stdio, `isa-debug-exit`). `make test` does this; each ROADMAP task adds its tests
+to `tests/boot/boot_test.sh`.
 
 ## Coding rules
 
@@ -114,7 +116,7 @@ Do not rewrite working modules without a clear technical reason. Keep explanatio
 
 - Claude Code runs on Windows. Never install or change system software (WSL distros, apt packages, VS Code extensions) without explicit permission.
 - Line endings are LF (`.gitattributes`). Do not introduce CRLF into sources, scripts or the Makefile.
-- GDB with QEMU: GDB can lose track across the 32→64-bit switch (`Remote 'g' packet reply is too long`). Use `hbreak` on a 64-bit symbol, then reconnect with `set architecture i386:x86-64`.
+- GDB with QEMU: `qemu-system-x86_64`'s stub always reports 64-bit registers. With the 32-bit kernel, run `set architecture i386:x86-64` *before* loading the ELF, or GDB fails with `Remote 'g' packet reply is too long` (verified in ROADMAP 1.3; `make debug` prints the command). Across the later 32→64-bit switch, use `hbreak` on a 64-bit symbol.
 - Triple faults: `make run QEMU_EXTRA="-d int,cpu_reset -D build/qemu.log"`.
 - QEMU with `-serial stdio` reads stdin. In scripts and `make test`, redirect it from `/dev/null`.
 

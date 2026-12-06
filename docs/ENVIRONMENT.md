@@ -110,9 +110,9 @@ repository and no kernel code.
 | GDB connects to QEMU's gdbstub; the CPU is at the reset vector (`rip = 0xfff0`) | Pass |
 | `mformat` creates a FAT image; `mdir` lists it | Pass |
 
-Not yet verified: building and booting the VALKRYIE kernel itself (no sources until
-ROADMAP 1.3–1.5), and the `make run` window through WSLg (it needs a kernel; the GTK
-backend is installed).
+Since ROADMAP 1.3, building the kernel and GRUB's handoff to it are verified by
+`make test`. Not yet verified: the `make run` window through WSLg (the kernel draws
+nothing until ROADMAP 1.6; the GTK backend is installed).
 
 ## Workflow notes
 

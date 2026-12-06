@@ -1,83 +1,72 @@
 /*
- * VALKRYIE OS — kernel linker script (x86_64, higher-half)
+ * VALKRYIE OS — kernel linker script, 32-bit protected mode
  *
- * Contract with boot/ and GRUB (docs/ARCHITECTURE.md §3–4):
- *   - GRUB (Multiboot2) loads each PT_LOAD segment at its physical address
- *     (LMA / p_paddr) and jumps to ENTRY(_start) in 32-bit protected mode
- *     with paging disabled.
- *   - .boot holds the Multiboot2 header and the 32-bit -> 64-bit bootstrap.
- *     It runs before paging is enabled, so it is linked with VMA == LMA.
- *   - Everything else is linked in the top 2 GiB (required by -mcmodel=kernel)
- *     and loaded physically right after .boot. 32-bit bootstrap code must
- *     reference higher-half symbols as (symbol - KERNEL_VIRT_BASE).
+ * Until the x86_64 migration (docs/ARCHITECTURE.md §12) the kernel runs with
+ * paging off, so every section is linked at the address it is loaded at,
+ * starting at 1 MiB. GRUB (Multiboot2) loads each PT_LOAD segment at its
+ * physical address (p_paddr) and jumps to ENTRY(_start) in 32-bit protected
+ * mode. The migration restores the higher-half layout (see git history).
  */
 
-OUTPUT_FORMAT("elf64-x86-64")
-OUTPUT_ARCH(i386:x86-64)
+OUTPUT_FORMAT("elf32-i386")
+OUTPUT_ARCH(i386)
 ENTRY(_start)
 
-KERNEL_PHYS_BASE = 0x100000;             /* 1 MiB */
-KERNEL_VIRT_BASE = 0xFFFFFFFF80000000;   /* -2 GiB */
+KERNEL_PHYS_BASE = 0x100000;   /* 1 MiB: above real-mode memory, the BIOS and VGA */
 
-PHDRS
-{
-    boot   PT_LOAD FLAGS(5);   /* R-X  Multiboot2 header + bootstrap (identity-mapped) */
-    text   PT_LOAD FLAGS(5);   /* R-X */
-    rodata PT_LOAD FLAGS(4);   /* R-- */
-    data   PT_LOAD FLAGS(6);   /* RW-  .data + .bss (GRUB zero-fills memsz - filesz) */
-}
+/* No PHDRS: ld derives the PT_LOAD segments from the section flags (header and
+   code R-X, data RW-; GRUB zero-fills .bss). An explicit PHDRS segment that has
+   no sections yet is still emitted, as a zero-size PT_LOAD at physical address
+   0, so the boot test would reject it. */
 
 SECTIONS
 {
     . = KERNEL_PHYS_BASE;
     __kernel_phys_start = .;
 
-    .boot :
+    /* GRUB searches the first 32 KiB of the file for the 8-byte-aligned
+       Multiboot2 header, so it is the first section of the first segment. */
+    .multiboot2 :
     {
-        KEEP(*(.multiboot2))   /* must lie in the first 32 KiB of the file, 8-byte aligned */
-        *(.boot.text)
-        *(.boot.rodata)
-    } :boot
+        KEEP(*(.multiboot2))
+    }
 
-    . += KERNEL_VIRT_BASE;
-
-    .text ALIGN(4K) : AT(ADDR(.text) - KERNEL_VIRT_BASE)
+    .text :
     {
         __kernel_text_start = .;
         *(.text .text.*)
         __kernel_text_end = .;
-    } :text
+    }
 
-    .rodata ALIGN(4K) : AT(ADDR(.rodata) - KERNEL_VIRT_BASE)
+    .rodata ALIGN(4K) :
     {
         __kernel_rodata_start = .;
         *(.rodata .rodata.*)
         /* Global constructors are forbidden (CLAUDE.md). They are collected
            here only so the ASSERT below can reject them. */
-        . = ALIGN(8);
+        . = ALIGN(4);
         __init_array_start = .;
         KEEP(*(.init_array .init_array.* .ctors .ctors.*))
         __init_array_end = .;
         __kernel_rodata_end = .;
-    } :rodata
+    }
 
-    .data ALIGN(4K) : AT(ADDR(.data) - KERNEL_VIRT_BASE)
+    .data ALIGN(4K) :
     {
         __kernel_data_start = .;
         *(.data .data.*)
-    } :data
+    }
 
-    .bss ALIGN(4K) : AT(ADDR(.bss) - KERNEL_VIRT_BASE)
+    .bss ALIGN(4K) :
     {
         __kernel_bss_start = .;
         *(.bss .bss.*)
         *(COMMON)
         __kernel_bss_end = .;
-    } :data
+    }
 
     . = ALIGN(4K);
-    __kernel_virt_end = .;
-    __kernel_phys_end = . - KERNEL_VIRT_BASE;
+    __kernel_phys_end = .;
 
     /DISCARD/ :
     {

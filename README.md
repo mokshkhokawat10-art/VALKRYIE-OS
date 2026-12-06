@@ -125,9 +125,10 @@ export PATH="$HOME/opt/cross/bin:$PATH"
 make check-toolchain
 ```
 
-Once kernel sources exist (Phase 1):
+Build, test and run:
 
 ```bash
+make test     # build the ISO and run the headless boot tests
 make iso      # build/valkryie.iso
 make run      # boot in QEMU
 ```
@@ -137,9 +138,12 @@ Details and the current machine audit: [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md
 ## Development status
 
 **Phase 0 (foundation): complete.** The repository structure, build configuration,
-architecture, roadmap and environment audit are in place. **No kernel code exists
-yet**, so `make` currently stops with *"No kernel sources"*, which is expected.
-Kernel implementation starts in Phase 1 (Day 1).
+architecture, roadmap and environment audit are in place.
+
+**Day 1 (first bootable kernel): in progress.** GRUB loads the kernel through
+Multiboot2 and enters its 32-bit entry point, which halts; `make test` verifies this
+headlessly. The kernel prints nothing yet: serial output arrives in ROADMAP 1.5 and
+VGA text in 1.6.
 
 ## Future objectives
 
