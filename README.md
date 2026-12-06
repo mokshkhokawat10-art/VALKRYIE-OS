@@ -6,8 +6,9 @@
 > for real hardware or real data. Features below are **goals** unless the status
 > column says otherwise.
 
-VALKRYIE is a 64-bit operating system for x86_64, written from scratch in
-freestanding C++20 and NASM assembly. GRUB boots it through Multiboot2, and it is developed
+VALKRYIE is an operating system for x86, written from scratch in freestanding
+C++20 and NASM assembly. It boots as a 32-bit protected-mode kernel first and then
+migrates to x86_64 long mode. GRUB boots it through Multiboot2, and it is developed
 and tested in QEMU.
 
 ## Vision
@@ -21,7 +22,8 @@ is a demonstrable prototype built in a seven-day sprint.
 
 | Feature | Priority | Status |
 |---|---|---|
-| Multiboot2 boot via GRUB, own 32→64-bit long-mode switch, higher-half kernel | P0 | Planned |
+| Multiboot2 boot via GRUB into a 32-bit protected-mode kernel | P0 | Planned |
+| x86_64 migration: own long-mode switch, higher-half kernel | P0 | Planned |
 | Serial, VGA text and framebuffer consoles | P0 | Planned |
 | GDT, IDT, CPU exception reporting, PIC + PIT interrupts | P0 | Planned |
 | PS/2 keyboard driver | P0 | Planned |
@@ -43,9 +45,9 @@ P0 = essential · P1 = important · P2 = stretch. See [docs/ROADMAP.md](docs/ROA
 |---|---|
 | Language | C++20 (freestanding: no exceptions, no RTTI, no standard library) |
 | Assembly | NASM |
-| Architecture | x86_64 |
+| Architecture | x86: 32-bit protected mode first, then x86_64 |
 | Bootloader / protocol | GRUB 2 / Multiboot2 |
-| Compiler | `x86_64-elf` GCC cross compiler |
+| Compiler | `x86_64-elf` GCC cross compiler (`-m32` for the 32-bit kernel) |
 | Build | GNU Make |
 | Environment | Windows 11 + WSL2 (Ubuntu) + Visual Studio Code |
 | Emulator / debugger | QEMU / GDB |
@@ -65,18 +67,20 @@ flowchart TB
         GUI["Graphics"]
     end
     CORE --> DRV["Drivers: serial, VGA, framebuffer, PS/2, PIT"]
-    DRV --> HAL["x86_64 hardware abstraction"]
+    DRV --> HAL["x86 hardware abstraction"]
     HAL --> HW["Hardware / QEMU"]
 ```
 
-Boot path: **BIOS → GRUB → Multiboot2 32-bit entry → paging + long mode → 64-bit C++ `kmain`**.
+Boot path on Day 1: **BIOS → GRUB → Multiboot2 32-bit entry → 32-bit C++ `kmain`**.
+After the x86_64 migration: **BIOS → GRUB → Multiboot2 32-bit entry → paging + long mode → 64-bit C++ `kmain`**.
 Full design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Development roadmap
 
 | Day | Focus |
 |---|---|
-| 1 | Environment, bootloader integration, first bootable kernel |
+| 1 | Environment, bootloader integration, first bootable kernel (32-bit) |
+| 1→2 | x86_64 migration: long mode, higher-half kernel |
 | 2 | Kernel initialization, terminal output, foundational services (GDT, IDT, PIC) |
 | 3 | Keyboard driver, framebuffer output, interactive terminal |
 | 4 | Physical memory management, exceptions, timer and interrupt handling |
@@ -88,7 +92,7 @@ Full design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ```
 VALKRYIE/
-├── boot/            Multiboot2 entry, long-mode switch, grub.cfg
+├── boot/            Multiboot2 entry, long-mode switch (from the migration), grub.cfg
 ├── kernel/
 │   ├── core/        kmain, init, panic, logging, C++ runtime support, GDT
 │   ├── memory/      physical/virtual memory, heap

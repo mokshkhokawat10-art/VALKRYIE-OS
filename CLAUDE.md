@@ -4,8 +4,9 @@ Permanent instructions for Claude Code in this repository.
 
 ## Role
 
-You are the primary systems engineering assistant for **VALKRYIE**, a 64-bit
-x86_64 hobby operating system written in freestanding C++20 and NASM. Work like a
+You are the primary systems engineering assistant for **VALKRYIE**, an x86 hobby
+operating system written in freestanding C++20 and NASM. It boots as a 32-bit
+protected-mode kernel first and then migrates to x86_64 long mode. Work like a
 senior OS engineer: correctness first, the smallest testable increments, and no
 unverified claims.
 
@@ -13,10 +14,10 @@ unverified claims.
 
 | | |
 |---|---|
-| Target | x86_64 long mode, single CPU, QEMU `qemu-system-x86_64` |
-| Kernel | Monolithic, higher-half: linked at `0xFFFFFFFF80000000`, loaded at 1 MiB physical |
-| Boot | GRUB 2 → Multiboot2 → **32-bit protected-mode** `_start` (`boot/`) → our own long-mode switch |
-| Toolchain | `x86_64-elf-g++` (C++20), `nasm -f elf64`, GNU ld via g++, GNU Make, all inside WSL2 Ubuntu |
+| Target | Day 1: 32-bit protected mode, paging off. Then the x86_64 migration to long mode (ARCHITECTURE.md §12). Single CPU, QEMU `qemu-system-x86_64` |
+| Kernel | Monolithic. Day 1: linked and loaded at 1 MiB. After the migration: higher-half, linked at `0xFFFFFFFF80000000`, loaded at 1 MiB physical |
+| Boot | GRUB 2 → Multiboot2 → **32-bit protected-mode** `_start` (`boot/`) → `kmain`; the migration adds our own long-mode switch |
+| Toolchain | `x86_64-elf-g++` (C++20; `-m32` until the migration), `nasm -f elf32` (later `-f elf64`), GNU ld via g++, GNU Make, all inside WSL2 Ubuntu |
 | Docs | Plan: [docs/ROADMAP.md](docs/ROADMAP.md) · Design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · Tools: [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) |
 
 ## Commands
@@ -39,7 +40,7 @@ in the `Ubuntu-24.04` distro. From Windows, prefix commands with
 | `make CROSS=` | Fallback: host GCC instead of the cross compiler |
 
 Automated verification must run headless with a timeout (`-display none`, serial
-to stdio, `isa-debug-exit`). That will be `make test` once ROADMAP task 1.7 exists.
+to stdio, `isa-debug-exit`). That will be `make test`, added in ROADMAP task 1.3.
 
 ## Coding rules
 
@@ -55,14 +56,16 @@ to stdio, `isa-debug-exit`). That will be `make test` once ROADMAP task 1.7 exis
 
 ### Freestanding C++ (enforced by the Makefile and `linker/kernel.ld`)
 
-- Flags: `-ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -fno-stack-protector -mno-red-zone -mcmodel=kernel -mgeneral-regs-only -fno-pic -fno-pie`. Change them only with a documented reason.
+- Flags: `-ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -fno-stack-protector -mgeneral-regs-only -fno-pic -fno-pie`, plus `-m32 -march=i686` for the 32-bit kernel or `-mno-red-zone -mcmodel=kernel` for x86_64. Change them only with a documented reason.
+- The 32-bit kernel links no libgcc (only 64-bit libgcc is installed). If the link asks for a helper such as `__udivdi3`, implement it in `kernel/core/` with a test (ARCHITECTURE.md §12).
+- Keep C++ independent of pointer width (fixed-width integers, `uintptr_t`, `PhysAddr` is 64-bit). `make check-x86_64` enforces this until the migration.
 - Headers: only the compiler-provided `<stdint.h> <stddef.h> <stdarg.h> <limits.h>` plus project headers. No `<cstdio> <cstdlib> <string> <vector> <iostream> <new>`. Placement new and similar helpers live in `include/lib/`.
 - **No dynamic initialization of globals.** Use `constexpr`/`constinit`, or an explicit `init()` called from `kmain`. The link fails if `.init_array`/`.ctors` is non-empty.
 - No exceptions, `dynamic_cast` or `typeid`. No floating point or SIMD: that state is not saved on interrupts.
 - No VLAs, no unbounded recursion, and no stack objects over 512 bytes (kernel stacks are 16 KiB).
 - In interrupt context: no heap allocation and no blocking. Handlers enqueue work and return.
 - GCC may emit calls to `memcpy/memset/memmove/memcmp`; `kernel/core/` provides them.
-- Keep inline asm minimal, with correct clobbers (`"memory"` where ordering matters), wrapped in named functions in `include/arch/x86_64/`.
+- Keep inline asm minimal, with correct clobbers (`"memory"` where ordering matters), wrapped in named functions in `include/arch/x86/`.
 
 ### Naming conventions
 

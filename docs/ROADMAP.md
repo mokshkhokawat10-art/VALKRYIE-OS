@@ -17,7 +17,8 @@ and the evidence is noted in the task row. An interface or a document alone does
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Repository, architecture, roadmap, environment audit | Done. Toolchain installation is carried into Day 1 (1.1, 1.2) |
-| Day 1 | Environment, bootloader, first bootable kernel | In progress (1.1, 1.2 done) |
+| Day 1 | Environment, bootloader, first bootable kernel (32-bit) | In progress (1.1, 1.2 done) |
+| Migration | x86_64 long mode and higher-half kernel, between Day 1 and Day 2 | Not started |
 | Day 2 | Kernel init, terminal output, foundational services | Not started |
 | Day 3 | Keyboard, framebuffer, interactive terminal | Not started |
 | Day 4 | Physical memory, exceptions, interrupt handling | Not started |
@@ -31,29 +32,52 @@ and the evidence is noted in the task row. An interface or a document alone does
 > part of "foundational kernel services". Day 4 completes exception handling
 > (diagnostics, page faults, double fault/TSS) and adds the timer.
 
+> **32-bit first (decided 2026-12-06).** The first kernel runs in 32-bit protected
+> mode with paging off ([ARCHITECTURE.md §12](ARCHITECTURE.md)). Long mode and the
+> higher-half kernel move to the **x86_64 migration** between Day 1 and Day 2. The
+> GDT, IDT, interrupt stubs (2.5–2.7) and paging (4.5) differ between the two modes,
+> so migrating first means they are written once, for x86_64. Days 2–7 assume the
+> migration is done.
+
 ---
 
-## Day 1 — Environment configuration, bootloader integration, first bootable kernel
+## Day 1 — Environment configuration, bootloader integration, first bootable kernel (32-bit)
+
+Every task ends with a review stop. Each task's tests are added to `make test` and
+run again in every later task.
 
 | ID | Task | P | Status |
 |---|---|---|---|
 | 1.1 | Install WSL Ubuntu and the packages in [ENVIRONMENT.md](ENVIRONMENT.md) | P0 | Done 2026-12-06: Ubuntu 24.04.5; apt installed all 15 packages, no errors; versions in ENVIRONMENT.md |
 | 1.2 | Build the `x86_64-elf` toolchain (`scripts/build-toolchain.sh`); `make check-toolchain` passes | P0 | Done 2026-12-06: GCC 15.2.0 + binutils 2.45, both signatures good; `make check-toolchain` exit 0 with the no-red-zone libgcc; smoke test 16/16 (QEMU boots a GRUB ISO to serial, GDB attaches) |
-| 1.3 | Multiboot2 header; 32-bit `_start`: boot stack, magic check, CPUID long-mode check | P0 | Not started |
-| 1.4 | Boot page tables, PAE, EFER.LME, PG; 64-bit GDT; far jump; jump to the higher half | P0 | Not started |
-| 1.5 | `kmain` + serial COM1 output; `make iso`, `make run` | P0 | Not started |
-| 1.6 | C++ runtime support: `memcpy/memset/memmove/memcmp`, `__cxa_pure_virtual`, halt loop | P0 | Not started |
-| 1.7 | `make test`: headless boot test (serial marker + `isa-debug-exit`) | P0 | Not started |
+| 1.3 | Multiboot2 header (NASM). 32-bit build: `-m32 -march=i686`, `nasm -f elf32`, `elf32-i386` linker script at 1 MiB. `_start` disables interrupts and halts. Boot-test harness (`tests/boot/`, `make test`). **Tests:** `grub-file` accepts the image; ELF layout (`readelf`, `nm`); GRUB enters `_start` with EAX = `0x36D76289` (GDB) | P0 | Not started |
+| 1.4a | 32-bit kernel entry: 16 KiB stack (16-byte aligned), flat boot GDT and segment reload, `call kmain(magic, boot_info)`. `kmain` checks the magic. `isa-debug-exit` driver. **Tests:** headless boot exits with code 33; wrong magic (set through GDB) exits with the failure code | P0 | Not started |
+| 1.4b | x86_64 preparation, no long mode: `include/arch/x86/` holds only mode-independent code; `PhysAddr`/`VirtAddr` and `phys_to_virt()`; CPUID long-mode detection; `make check-x86_64` compiles all kernel C++ with the x86_64 flags (`-Werror`). **Tests:** the check passes inside `make test`; detection reads "present" under `-cpu qemu64` and "absent" under `-cpu qemu32` | P0 | Not started |
+| 1.5 | Kernel initialization: `kmain` init sequence; compiler runtime support (`memcpy/memset/memmove/memcmp`, `__cxa_pure_virtual` once a class has a pure virtual function, and any libgcc helper the 32-bit link asks for); minimal `panic()`; COM1 serial driver; boot log on serial. **Tests:** serial markers in order and exit code 33; wrong magic now panics with a serial message | P0 | Not started |
+| 1.6 | VGA text output: 80×25 driver (clear, colours, newline, scrolling) through `phys_to_virt()`; banner and initialization message on VGA and serial. **Tests:** the banner is found in VGA memory (headless dump); you confirm it in `make run` | P0 | Not started |
+| 1.7 | GRUB and QEMU integration: `grub.cfg`, `make iso`, `make run`, the full `make test` suite under `-cpu qemu64` and `-cpu qemu32` | P0 | Not started |
 | 1.8 | VS Code WSL extension + IntelliSense config for the cross compiler | P1 | Not started |
 
-**Exit criteria:** `grub-file --is-x86-multiboot2` passes; a banner printed from 64-bit C++ appears on serial; `make test` passes.
+**Exit criteria:** `grub-file --is-x86-multiboot2` passes; a banner printed from 32-bit C++ appears on VGA and serial; `make test` passes under `-cpu qemu64` and `-cpu qemu32`, including `make check-x86_64`.
+
+## x86_64 migration — between Day 1 and Day 2
+
+Moves the working 32-bit kernel to long mode and the higher half
+([ARCHITECTURE.md §12](ARCHITECTURE.md)). It starts only after the Day 1 exit criteria pass.
+
+| ID | Task | P | Status |
+|---|---|---|---|
+| X.1 | Switch the build to x86_64: `-mno-red-zone -mcmodel=kernel`, `nasm -f elf64`, higher-half `kernel.ld` with a `.boot.bss` section, no-red-zone libgcc linked, our 32-bit libgcc replacements deleted. Add the long-mode switch to `_start`: fatal CPUID check, 1 GiB boot mapping (identity + higher-half alias, 2 MiB pages), PAE, EFER.LME, PG, 64-bit GDT, far jump. **Tests:** a 64-bit marker from assembly on serial; under `-cpu qemu32` the kernel reports "no long mode" and halts | P0 | Not started |
+| X.2 | 64-bit entry into C++: jump to the higher half, kernel stack, `call kmain` (System V registers); `phys_to_virt()` adds the higher-half offset. **Tests:** the Day 1 suite passes unchanged on x86_64 | P0 | Not started |
+
+**Exit criteria:** an ELF64 kernel with `kmain` at `0xFFFFFFFF801…`; the banner appears on VGA and serial from 64-bit C++; `make test` passes.
 
 ## Day 2 — Kernel initialization, terminal output, foundational kernel services
 
 | ID | Task | P | Status |
 |---|---|---|---|
 | 2.1 | Kernel logger with formatting (`%s %c %d %u %x %p`) fanned out to sinks | P0 | Not started |
-| 2.2 | VGA text console: colours, scrolling, hardware cursor | P0 | Not started |
+| 2.2 | VGA console: hardware cursor, console abstraction over the 1.6 driver | P0 | Not started |
 | 2.3 | Multiboot2 parser: memory map, cmdline, bootloader name, framebuffer, modules; print the memory map | P0 | Not started |
 | 2.4 | `panic()` / `VALK_ASSERT` with register dump | P0 | Not started |
 | 2.5 | Kernel GDT replacing the boot GDT | P0 | Not started |
@@ -140,7 +164,7 @@ port (`0x604 ← 0x2000`); that only works in QEMU, and real ACPI is P2.
 
 | Priority | Features |
 |---|---|
-| **P0** | Multiboot2 boot + long-mode switch + higher-half kernel · serial log · VGA text and framebuffer consoles · GDT/IDT/exceptions · PIC + PIT · PS/2 keyboard · PMM · in-kernel shell with system commands · basic desktop with terminal window · bootable ISO · headless boot test |
+| **P0** | Multiboot2 boot into a 32-bit kernel · x86_64 migration (long-mode switch, higher-half kernel) · serial log · VGA text and framebuffer consoles · GDT/IDT/exceptions · PIC + PIT · PS/2 keyboard · PMM · in-kernel shell with system commands · basic desktop with terminal window · bootable ISO · headless boot test |
 | **P1** | TSS/IST · VMM + direct map · kernel heap · kernel threads + preemptive scheduler · VFS + ramfs + initrd · shell history/editing, `ls`/`cat`/`date`/`ps` · double buffering · window manager · PS/2 mouse · host unit tests |
 | **P2** | Ring 3 processes, `int 0x80` syscalls, ELF loader · per-process address spaces · ATA PIO + FAT16 · APIC · UEFI boot · second GUI app |
 | **Out of scope** | SMP, networking, USB, sound, full ACPI, swap, dynamic linking, real-hardware validation, security hardening |
@@ -153,13 +177,17 @@ listed so the architecture leaves room for them, not as commitments.
 | Risk | Impact | Mitigation |
 |---|---|---|
 | Cross-compiler build fails or is slow | Blocks Day 1 | `make CROSS=` fallback to host GCC with identical flags |
-| Triple fault during the long-mode switch | No output | `make run QEMU_EXTRA="-d int,cpu_reset"`, `-no-reboot`, early serial, GDB |
+| Triple fault during the long-mode switch (migration) | No output | `make run QEMU_EXTRA="-d int,cpu_reset"`, `-no-reboot`, early serial, GDB |
 | GDB confused by the 32→64-bit mode change | Slower debugging | Hardware-break on 64-bit code, then reconnect with `set architecture i386:x86-64` |
+| GDB and a 32-bit kernel under `qemu-system-x86_64` disagree on register size (expected; checked in 1.3) | Slower debugging | Same workaround as the row above, or read registers through the QEMU monitor |
+| The 32-bit link needs a libgcc helper (no 32-bit libgcc is installed) | Link error | Implement that helper in `kernel/core/` with a test; it is deleted at the migration |
+| The migration slips into Day 2 | GDT/IDT/interrupt code written twice | Migrate before 2.5; `make check-x86_64` keeps the C++ portable until then |
 | GRUB does not set a framebuffer mode | Day 3 blocked | Check the Multiboot2 tag; VGA text fallback (3.6) |
 | GUI scope overruns | Weak demo | P0 desktop is static and keyboard-driven; mouse and WM are P1 |
 | Builds slow on `/mnt/c` | Slow iteration | Resolved 2026-12-06: the canonical repo is on ext4 (`/home/moksh/VALKRYIE-OS`) |
 
 ## Changelog
 
+- 2026-12-06 — Plan revised: the first kernel runs in 32-bit protected mode with paging off (ARCHITECTURE.md §12). Day 1 re-scoped: 1.4 split into 1.4a (32-bit entry) and 1.4b (x86_64 preparation, no long mode); the C++ runtime folded into 1.5; VGA text output moved into 1.6 (2.2 keeps the cursor and console abstraction). x86_64 migration tasks X.1–X.2 added between Day 1 and Day 2. The Phase 0 environment docs were committed separately beforehand.
 - 2026-12-06 — Day 1 tasks 1.1 and 1.2 done: Ubuntu packages installed; `x86_64-elf` toolchain (GCC 15.2.0, binutils 2.45) built with signatures checked; `make check-toolchain` and a QEMU/GRUB/GDB smoke test pass. Canonical repo moved to `/home/moksh/VALKRYIE-OS`; CLAUDE.md and ENVIRONMENT.md updated. No kernel code yet.
 - 2026-12-05 — Phase 0: repository structure, build configuration (Makefile, linker script, GRUB config, toolchain script), architecture, roadmap, environment audit. No kernel code yet.

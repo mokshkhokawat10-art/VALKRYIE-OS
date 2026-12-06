@@ -1,21 +1,23 @@
 # VALKRYIE OS — Architecture
 
-> **Status: design baseline (Phase 0).** Nothing here is implemented unless
-> [ROADMAP.md](ROADMAP.md) marks it *Done*. Each section separates the
-> **7-day prototype** scope from the longer-term **target** design.
+> **Status: design baseline (Phase 0), revised 2026-12-06 for the 32-bit-first
+> decision (§12).** Nothing here is implemented unless [ROADMAP.md](ROADMAP.md)
+> marks it *Done*. Each section separates the **7-day prototype** scope from the
+> longer-term **target** design. Sections 4–11 describe the x86_64 kernel that
+> exists after the migration in §12.
 
 ## Key decisions
 
 | Area | Decision | Rationale |
 |---|---|---|
-| CPU | x86_64 long mode, single CPU (BSP only) | SMP does not fit the 7-day window |
+| CPU | 32-bit protected mode for the first kernel (Day 1), then x86_64 long mode (§12); single CPU (BSP only) | The fewest moving parts for the first boot. SMP does not fit the 7-day window |
 | Kernel model | Monolithic; freestanding C++20 + NASM | All subsystems share one address space: simplest to build and debug |
-| Boot | GRUB 2 → Multiboot2 → **32-bit** entry → our own long-mode switch | Multiboot2 (BIOS path) enters in 32-bit protected mode with paging off. GRUB does **not** provide a 64-bit entry, so `boot/` must set up paging and long mode itself |
-| Kernel placement | Loaded at 1 MiB physical, linked at `0xFFFFFFFF80000000` | Required by `-mcmodel=kernel`. Leaves the lower half free for user space |
+| Boot | GRUB 2 → Multiboot2 → **32-bit** entry `_start` → `kmain`. After the migration, our own long-mode switch runs before `kmain` | Multiboot2 (BIOS path) enters in 32-bit protected mode with paging off. GRUB does **not** provide a 64-bit entry, so the migration adds paging and long mode to `boot/` |
+| Kernel placement | Day 1: linked and loaded at 1 MiB, paging off. x86_64: loaded at 1 MiB physical, linked at `0xFFFFFFFF80000000` | Day 1 needs no paging. The x86_64 address is required by `-mcmodel=kernel` and leaves the lower half free for user space |
 | Firmware | BIOS (SeaBIOS in QEMU) first; UEFI/OVMF is P2 | VGA text mode is available for early output |
 | Interrupt controller | 8259 PIC remapped to vectors 32–47, plus the 8254 PIT | Minimal and well documented. The APIC is P2 |
 | Output | Serial COM1 → VGA text → linear framebuffer | Serial is always available and can be scripted for automated tests |
-| C++ runtime | No exceptions, RTTI, global constructors, thread-safe statics or libstdc++ | No hosted runtime exists in the kernel. The linker script rejects global constructors |
+| C++ runtime | No exceptions, RTTI, global constructors, thread-safe statics or libstdc++. The 32-bit build also links no libgcc (§12) | No hosted runtime exists in the kernel. The linker script rejects global constructors |
 | Testing | Host unit tests for pure logic, plus headless QEMU boot tests (serial markers + `isa-debug-exit`) | Results can be reproduced without a display |
 
 ## 1. Overall architecture
@@ -37,7 +39,7 @@ flowchart TB
             GFX["Graphics: compositor, window manager"]
         end
         DRV["Device drivers: serial, VGA, framebuffer,<br/>PS/2 keyboard and mouse, PIT, RTC"]
-        HAL["Hardware abstraction, arch x86_64:<br/>CPU control, port I/O, MSRs, GDT/TSS, paging primitives"]
+        HAL["Hardware abstraction, arch x86:<br/>CPU control, port I/O, MSRs, GDT/TSS, paging primitives"]
     end
     HW["Hardware: QEMU x86_64 machine"]
     APPS --> ULIB --> SYS --> CORE
@@ -52,7 +54,7 @@ dispatched to handlers that core and drivers have registered.
 
 | Space | Contains | Prototype | Target |
 |---|---|---|---|
-| Hardware abstraction | `include/arch/x86_64/` inline primitives, GDT/TSS, CR/MSR access | ✔ | ✔ |
+| Hardware abstraction | `include/arch/x86/` inline primitives, GDT/TSS, CR/MSR access | ✔ | ✔ |
 | Kernel space | `boot/`, `kernel/`, `drivers/`, `filesystem/`, `gui/` | ✔ | ✔ |
 | System calls | `int 0x80` gate (DPL 3), register ABI (§9) | service API only (direct calls) | ✔ |
 | System services | shell (`userspace/shell`), desktop session | ring 0 | ring 3 |
@@ -63,7 +65,7 @@ dispatched to handlers that core and drivers have registered.
 
 | Directory | Contents |
 |---|---|
-| `boot/` | Multiboot2 header, 32-bit bootstrap, long-mode switch, `grub.cfg` |
+| `boot/` | Multiboot2 header, 32-bit entry `_start`, `grub.cfg`; the long-mode switch from the migration (§12) |
 | `kernel/core/` | `kmain`, init order, panic/assert, logging, C++ runtime support (`mem*`, `__cxa_pure_virtual`), GDT/TSS |
 | `kernel/memory/` | PMM, VMM/paging, kernel heap |
 | `kernel/interrupts/` | IDT, ISR stubs (NASM), exception handlers, PIC, IRQ dispatch |
@@ -72,7 +74,7 @@ dispatched to handlers that core and drivers have registered.
 | `filesystem/` | VFS, ramfs, initrd (USTAR) reader |
 | `gui/` | Surfaces, drawing primitives, font, compositor, window manager, desktop |
 | `userspace/` | Shell and future applications. May only include `include/sys/` (the service API) |
-| `include/` | Public cross-module headers: `arch/x86_64/`, `lib/` (freestanding utilities), `sys/` (service API), `<module>/` interfaces |
+| `include/` | Public cross-module headers: `arch/x86/`, `lib/` (freestanding utilities), `sys/` (service API), `<module>/` interfaces |
 | `linker/` | `kernel.ld` (memory layout and section rules) |
 | `tests/` | Host unit tests (`tests/unit/`) and QEMU boot tests (`tests/boot/`) |
 
@@ -95,6 +97,24 @@ Module-private headers live next to their `.cpp`. Only interfaces used by other 
 
 ## 3. Boot sequence
 
+**Day 1: 32-bit kernel (§12).**
+
+```mermaid
+sequenceDiagram
+    participant FW as BIOS
+    participant G as GRUB 2
+    participant B as boot/ _start (32-bit)
+    participant K as kmain (32-bit C++)
+    FW->>G: load from ISO via El Torito
+    G->>G: read grub.cfg, load ELF PT_LOAD segments at physical addresses
+    G->>B: jump to _start: 32-bit PM, paging off, IF=0, EAX=magic, EBX=boot info
+    B->>B: set boot stack, load flat GDT, reload segment registers
+    B->>K: call kmain(magic, boot info), arguments on the stack
+    K->>K: check magic 0x36D76289, serial, VGA, boot log, signal completion, halt
+```
+
+**After the x86_64 migration**, `_start` switches to long mode before it calls `kmain`:
+
 ```mermaid
 sequenceDiagram
     participant FW as BIOS
@@ -105,8 +125,8 @@ sequenceDiagram
     FW->>G: load from ISO via El Torito
     G->>G: read grub.cfg, load ELF PT_LOAD segments at physical LMAs
     G->>B: jump to _start: 32-bit PM, paging off, IF=0, EAX=magic, EBX=boot info
-    B->>B: set boot stack, check magic 0x36D76289, CPUID long-mode check
-    B->>B: build PML4, PDPT, PD: identity 0-4 GiB + higher-half alias, 2 MiB pages
+    B->>B: set boot stack, CPUID long-mode check (fatal if missing)
+    B->>B: build PML4, PDPT, PD: identity 0-1 GiB + higher-half alias, 2 MiB pages
     B->>B: CR4.PAE=1, CR3=PML4, EFER.LME=1, CR0.PG=1
     B->>L: lgdt 64-bit GDT, far jump to 64-bit code segment
     L->>L: reload data segments, jump to higher half, switch to kernel stack
@@ -119,17 +139,34 @@ sequenceDiagram
 | State | Value | Consequence |
 |---|---|---|
 | EAX / EBX | `0x36D76289` / boot information physical address (8-byte aligned) | Verify magic, then pass both to `kmain` |
-| CR0 | PE=1, PG=0 | We build page tables and enable paging |
+| CR0 | PE=1, PG=0 | Day 1: paging stays off. x86_64: we build page tables and enable paging |
 | CS, DS, ES, SS | Flat 32-bit segments | Load our own GDT before using segments |
-| GDTR / IDTR | Undefined | Set our own GDT; keep interrupts off until the IDT exists |
+| GDTR / IDTR | Undefined | `_start` loads a flat GDT before any segment register is reloaded; interrupts stay off until the IDT exists |
 | ESP | Undefined | Set a boot stack immediately |
 | EFLAGS | IF=0, VM=0 | Interrupts stay disabled until `sti` in `kmain` |
 
-The bootstrap page tables identity-map the first 4 GiB. This covers the kernel,
-the boot information, the QEMU framebuffer (≈`0xFD000000`) and APIC MMIO. They also
-map physical 0–1 GiB at `0xFFFFFFFF80000000`. Long mode is verified with
-CPUID `0x80000001` (EDX bit 29); if it is missing, the bootstrap prints an error
-to VGA text memory and halts.
+**x86_64 boot mapping (migration only).** Day 1 uses no paging (§12). Long mode
+cannot run without paging, the x86_64 kernel is linked at `0xFFFFFFFF80000000`, and
+the instructions right after paging is turned on still execute at their physical
+addresses. So the bootstrap maps physical 0–1 GiB twice with 2 MiB pages: at the
+same virtual addresses (identity) and at `0xFFFFFFFF80000000`. Both mappings share
+one page directory (PML4[0] → PDPT_low[0] → PD and PML4[511] → PDPT_high[510] →
+the same PD): 4 tables, 16 KiB.
+
+- **Why 1 GiB:** one page directory covers exactly 1 GiB, and everything the kernel
+  touches before the framebuffer is below it: the kernel at 1 MiB, VGA memory at
+  `0xB8000`, and the boot information inside QEMU's 256 MiB of RAM. Until the
+  mapping grows, `phys_to_virt()` rejects addresses at or above 1 GiB.
+- **When it grows:** to 4 GiB in ROADMAP 3.2, when the framebuffer (≈`0xFD000000`)
+  is first used.
+- **Why 2 MiB pages:** every long-mode CPU supports them. 1 GiB pages need the
+  optional `pdpe1gb` CPU feature.
+- **Accepted until the VMM (4.5):** page 0 is mapped, so null-pointer accesses do
+  not fault, and every page is writable and executable.
+
+Long-mode support is detected with CPUID `0x80000001` (EDX bit 29). The 32-bit
+kernel only logs it. After the migration, a CPU without it gets an error on VGA and
+serial, and the bootstrap halts.
 
 **`kmain` initialization order**
 
@@ -147,6 +184,8 @@ to VGA text memory and halts.
 | 10 | VFS + ramfs + initrd | 8, 2 | P1 |
 | 11 | Scheduler | 8, 6 | P1 |
 | 12 | `sti`, start shell (text) or desktop (GUI) | all P0 | P0 |
+
+Day 1 implements the magic check, step 1 and a basic VGA driver (part of step 3).
 
 UEFI note (P2): GRUB on UEFI uses the same 32-bit entry unless we add the
 Multiboot2 EFI tags, but VGA text mode does not exist there, so the
@@ -173,15 +212,20 @@ modules and the framebuffer. The API is `alloc_frame()`, `free_frame()` and
 
 | Range | Use | When |
 |---|---|---|
+| Paging off: virtual = physical, kernel at 1 MiB | The whole 32-bit kernel | Day 1 only |
 | `0x0000000000000000`–`0x00007FFFFFFFFFFF` | User space, per process; page 0 never mapped | P2 |
-| Identity map 0–4 GiB | Bootstrap only: early access to boot info, framebuffer, MMIO | Day 1; removed before user space |
+| Identity map 0–1 GiB (0–4 GiB from ROADMAP 3.2) | Bootstrap only: early access to boot info, VGA, later the framebuffer and MMIO | Migration; removed before user space |
 | `0xFFFF800000000000` + phys | Direct map of all physical RAM | P1 |
 | `0xFFFFC00000000000` | Kernel heap region | P1 |
-| `0xFFFFFFFF80000000` + phys (kernel image at +1 MiB) | Kernel image: `.text` R-X, `.rodata` R--, `.data/.bss` RW- | Day 1 |
+| `0xFFFFFFFF80000000` + phys (kernel image at +1 MiB) | Kernel image: `.text` R-X, `.rodata` R--, `.data/.bss` RW- | Migration |
 
-Paging uses 4 levels. The bootstrap maps 2 MiB pages; the VMM later maps 4 KiB
-pages with per-section permissions and NX (P1). Physical and virtual addresses
-are distinct strong types (`PhysAddr`, `VirtAddr`) so they cannot be mixed up silently.
+After the migration, paging uses 4 levels. The bootstrap maps 2 MiB pages; the VMM
+later maps 4 KiB pages with per-section permissions and NX (P1). Physical and
+virtual addresses are distinct strong types (`PhysAddr`, `VirtAddr`) so they cannot
+be mixed up silently. `PhysAddr` is 64 bits wide in both modes, because Multiboot2
+memory-map entries and physical addresses under PAE or long mode exceed 32 bits.
+C++ code reaches physical memory only through `phys_to_virt()` in `kernel/memory/`:
+the identity on Day 1, plus the higher-half offset after the migration.
 
 **Heap (P1).** A first-fit free list with coalescing, on pages from the PMM via the direct map.
 It backs `operator new/delete`. It is never called from interrupt context.
@@ -258,7 +302,7 @@ flowchart LR
 | Driver | Hardware | Mechanism | Priority / day |
 |---|---|---|---|
 | Serial 16550 | COM1 `0x3F8` | Port I/O, polled TX | P0 · Day 1 |
-| VGA text | `0xB8000`, 80×25 | MMIO | P0 · Day 2 |
+| VGA text | `0xB8000`, 80×25 | MMIO | P0 · Day 1 (1.6); cursor Day 2 |
 | PS/2 keyboard | `0x60/0x64`, IRQ1 | Scancode set 1 → keycode → US layout | P0 · Day 3 |
 | Framebuffer | Multiboot2 tag 8, 32 bpp linear | MMIO; honours pitch and colour masks | P0 · Day 3 |
 | PIT 8254 | `0x40–0x43`, IRQ0 | 100 Hz periodic tick | P0 · Day 4 |
@@ -344,5 +388,73 @@ flowchart TB
 | Level | What | How |
 |---|---|---|
 | Host unit tests | Pure logic: bitmap allocator, formatting, ring buffer, tokenizer, USTAR parser | `tests/unit/`, built with host `g++`; the code under test has no hardware access |
-| Boot tests | Kernel reaches milestones | QEMU `-display none -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04`. The kernel prints markers and exits with a status code; a script checks both |
+| Boot tests | Kernel reaches milestones | QEMU `-display none -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04`. The kernel prints markers and exits with a status code; a script checks both. The 32-bit kernel is booted under `-cpu qemu64` and `-cpu qemu32` |
+| Portability check (until the migration) | The 32-bit kernel's C++ stays valid for x86_64 | `make check-x86_64` compiles every C++ source with the x86_64 flags (compile only, `-Werror`); part of `make test` |
 | Manual | Display, keyboard and mouse behaviour | `make run`; results are recorded in ROADMAP.md with evidence |
+
+## 12. 32-bit first and the x86_64 migration
+
+**Decision (2026-12-06).** The first kernel (Day 1) runs in 32-bit protected mode with
+paging off. It boots, initializes serial and VGA, and prints the banner with the
+fewest moving parts. There are no page tables and no mode switch, so a mistake is an
+ordinary bug rather than a silent triple fault. x86_64 stays the target. The cost is
+a second build configuration and a later migration, kept small by the rules below.
+
+| | Day 1 (32-bit) | After the migration (x86_64) |
+|---|---|---|
+| CPU mode | Protected mode, paging off | Long mode, 4-level paging |
+| Compiler | `x86_64-elf-g++ -m32 -march=i686` + shared flags | `x86_64-elf-g++ -mno-red-zone -mcmodel=kernel` + shared flags |
+| Assembler | `nasm -f elf32` | `nasm -f elf64` |
+| Link | `elf32-i386`, linked and loaded at 1 MiB (virtual = physical) | `elf64-x86-64`, linked at `0xFFFFFFFF80000000`, loaded at 1 MiB |
+| libgcc | Not linked (below) | The no-red-zone libgcc |
+| Arguments to `kmain` | On the stack (i386 System V) | In `edi`, `esi` (x86-64 System V) |
+| Boot mapping | None | 0–1 GiB identity + higher-half alias (§3) |
+
+Shared flags: `-ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics
+-fno-use-cxa-atexit -fno-stack-protector -fno-pic -fno-pie -mgeneral-regs-only`.
+
+**No libgcc in the 32-bit build.** The installed toolchain has only 64-bit libgcc
+builds (`-print-multi-lib` lists `.` and `no-red-zone`). A `-m32` link with `-lgcc`
+fails with "skipping incompatible libgcc.a" (checked 2026-12-06), and rebuilding the
+toolchain is ruled out. If GCC emits a call to a libgcc helper, such as `__udivdi3`
+for a 64-bit division, the link fails on the undefined symbol. We then implement
+that helper in `kernel/core/`, with a test. The migration links libgcc again and
+deletes those helpers.
+
+**No paging on Day 1.** The 32-bit kernel addresses physical memory directly: it runs
+at 1 MiB, and VGA memory is at `0xB8000`. Paging would add page tables and a
+higher-half link without enabling anything Day 1 needs. The 1 GiB boot mapping (§3)
+arrives with the migration, because long mode requires paging.
+
+**Rules that keep the migration small** (set up in ROADMAP 1.4b):
+
+1. Mode-specific code lives only in `boot/` (assembly), `linker/kernel.ld` and the
+   Makefile flags. `include/arch/x86/` holds only primitives valid in both modes
+   (port I/O, CPUID, `cli`, `hlt`).
+2. `extern "C" void kmain(uint32_t magic, uint32_t boot_info_phys)` keeps the same
+   signature in both modes, because GRUB passes a 32-bit address in EBX either way.
+3. C++ code reaches physical memory only through `phys_to_virt()` (§4), and holds
+   physical addresses as 64-bit `PhysAddr`.
+4. C++ never assumes pointer width. It uses fixed-width integers and `uintptr_t` for
+   addresses held as integers, with a `static_assert` wherever a layout matters.
+5. `make check-x86_64` compiles every C++ source with the x86_64 flags, as part of
+   `make test`, so width assumptions fail before the migration rather than during it.
+6. The kernel detects and logs long-mode support (§3). After the migration the same
+   check, in `boot/`, is fatal.
+
+**Migration (ROADMAP X.1–X.2), after the Day 1 exit criteria and before ROADMAP 2.5.**
+The GDT, IDT, interrupt stubs and paging differ between 32-bit and 64-bit mode.
+Migrating before Day 2 means they are written once, for x86_64.
+
+1. Switch the build to the x86_64 column above, and restore the higher-half linker
+   layout with a `.boot.bss` section for the page tables and boot stack. The 32-bit
+   `_start` still runs first, assembled as `bits 32` code inside the 64-bit object.
+2. Add the long-mode switch to `_start` (§3).
+3. Add the 64-bit entry: jump to the higher half, kernel stack, `call kmain`.
+   `phys_to_virt()` gains the higher-half offset.
+4. Run the Day 1 test suite again, unchanged. Under `-cpu qemu32` the kernel now
+   stops with a "no long mode" error.
+
+What the migration changes: the `boot/` entry, `kernel.ld`, the Makefile flags and
+`phys_to_virt()`; the libgcc replacements are deleted. Drivers and `kmain` should
+compile unchanged, and `make check-x86_64` checks that throughout Day 1.
