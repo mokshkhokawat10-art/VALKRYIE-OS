@@ -26,6 +26,18 @@
 #         init fails and the boot still ends with status 33; a wrong magic goes
 #         through panic(), whose message ends the log, status 35; without the
 #         debug-exit device panic() halts the CPU with interrupts off.
+#   1.6   No driver translates addresses; the VGA driver gets the buffer at
+#         phys_to_virt(0xB8000), the address the log prints; after a normal boot
+#         the VGA text buffer holds exactly the serial log lines (banner and boot
+#         log), the rest of the screen is blank, the colours are the banner's,
+#         and the hardware cursor is on and follows the text; with the cursor
+#         set to the last row through GDB, the text scrolls up with its colours;
+#         without a serial port the screen still shows the banner and boot log;
+#         a wrong magic panics before the display is initialized. The serial log
+#         tests of 1.5 now expect the banner and the VGA line too. VGA memory is
+#         read through GDB, the CRTC cursor registers through the QEMU monitor's
+#         port I/O commands (`monitor o`, `monitor i`); a normal boot also saves
+#         a screenshot, build/test/vga-screen.png, for review.
 
 set -u -o pipefail
 
@@ -53,10 +65,39 @@ readonly COM1_PORT=0x3f8
 
 # Serial log lines (extended regular expressions, kernel/core/kmain.cpp).
 readonly LOG_SERIAL_READY='serial: COM1 ready \(16550, 115200 8N1\)'
+readonly LOG_SERIAL_MISSING='serial: no UART at COM1, logging to VGA only'
+readonly LOG_VGA_READY='vga: 80x25 text, buffer at phys 0x000B8000, virt 0x000B8000'
 readonly LOG_MAGIC_OK='boot: Multiboot2 magic 0x36D76289 ok, boot info at 0x[0-9A-F]{8}'
 readonly LOG_MAGIC_WRONG='boot: Multiboot2 magic 0x00000000 is wrong, expected 0x36D76289'
 readonly LOG_COMPLETE='kmain: initialization complete'
 readonly LOG_PANIC_MAGIC='PANIC: wrong Multiboot2 magic'
+# The banner: 78-column rules, the title with the CPU mode right-aligned to
+# column 78, the tagline, and an empty line.
+readonly LOG_BANNER_RULE='={78}'
+readonly -a LOG_BANNER=(
+    "$LOG_BANNER_RULE"
+    '  VALKRYIE OS 0\.1\.0 {33}x86, 32-bit protected mode'
+    '  Experimental hobby operating system\. Freestanding C\+\+20, booted by GRUB 2\.'
+    "$LOG_BANNER_RULE"
+    ''
+)
+# Every line of a normal boot, on serial and VGA, under -cpu qemu64.
+readonly -a LOG_NORMAL_BOOT=(
+    "${LOG_BANNER[@]}" "$LOG_SERIAL_READY" "$LOG_VGA_READY" "$LOG_MAGIC_OK"
+    'cpu: long mode present' "$LOG_COMPLETE"
+)
+
+# VGA text mode (drivers/vga/vga_text.cpp, include/drivers/vga_text.hpp).
+readonly VGA_BUFFER=0xb8000
+readonly VGA_BUFFER_END=0xb8fa0      # 80 x 25 cells of 2 bytes
+readonly VGA_COLUMNS=80
+readonly VGA_ROWS=25
+readonly VGA_CURSOR_FIRST_LINE=14    # CRTC 0x0A bits 0-4; bit 5 set = cursor off
+readonly VGA_CURSOR_LAST_LINE=15     # CRTC 0x0B bits 0-4
+# Attributes (background << 4 | foreground) of the banner, as two hex digits.
+readonly ATTR_GRAY=07                # light grey on black: log text, blank cells
+readonly ATTR_RULE=0b                # light cyan on black
+readonly ATTR_NAME=0f                # white on black
 
 failures=0
 tests_run=0
@@ -203,6 +244,134 @@ check_serial_log() {
         line=${line%$'\r'}
         if ! [[ $line =~ ^${pattern}$ ]]; then echo "line $i is '$line', expected /$pattern/"; return 1; fi
     done
+}
+
+# ---- Helpers: VGA ------------------------------------------------------------
+
+# Sets vga_cmds to GDB commands that save the VGA text buffer to <file> and print
+# the CRTC cursor registers through the QEMU monitor's port I/O commands, one
+# "portb[0x03d5] = 0x.." line each: cursor start, cursor end, location high, low.
+vga_cmds=()
+set_vga_gdb_commands() {
+    vga_cmds=("dump binary memory $1 $VGA_BUFFER $VGA_BUFFER_END")
+    local reg
+    for reg in 0x0a 0x0b 0x0e 0x0f; do
+        vga_cmds+=("monitor o /b 0x3d4 $reg" 'monitor i /b 0x3d5')
+    done
+}
+
+# The four CRTC values from <gdb log>, as "start end high low" (0x-prefixed).
+crtc_values() {
+    grep -o 'portb\[0x03d5\] = 0x[0-9a-f]*' "$1" | sed 's/.* = //' | xargs
+}
+
+# The 25 rows of a VGA dump as text, one line each, trailing spaces removed. A
+# byte outside printable ASCII shows as '?'.
+vga_text_rows() {
+    od -An -v -tu1 -w160 "$1" | awk '{
+        s = ""
+        for (i = 1; i <= NF; i += 2) { c = $i + 0; s = s ((c >= 32 && c < 127) ? sprintf("%c", c) : "?") }
+        sub(/ +$/, "", s)
+        print s
+    }'
+}
+
+# The attribute bytes of a VGA dump: 25 lines of 80 two-digit hex values.
+vga_attr_rows() {
+    od -An -v -tx1 -w160 "$1" | awk '{ s = $2; for (i = 4; i <= NF; i += 2) s = s " " $i; print s }'
+}
+
+# An attribute map in the format of vga_attr_rows: every cell <default>, except
+# the cells that the specs "row:first_column:last_column:attribute" set.
+expected_attr_rows() {
+    local default=$1; shift
+    awk -v d="$default" -v specs="$*" 'BEGIN {
+        for (r = 0; r < 25; r++) for (c = 0; c < 80; c++) a[r, c] = d
+        n = split(specs, s, " ")
+        for (i = 1; i <= n; i++) {
+            split(s[i], f, ":")
+            for (c = f[2] + 0; c <= f[3] + 0; c++) a[f[1] + 0, c] = f[4]
+        }
+        for (r = 0; r < 25; r++) { line = a[r, 0]; for (c = 1; c < 80; c++) line = line " " a[r, c]; print line }
+    }'
+}
+
+# Compares the attributes of VGA dump <file> with the map the specs describe
+# (see expected_attr_rows). Prints the first differing cell and returns 1.
+# Usage: check_vga_attrs <file> <default> <spec>...
+check_vga_attrs() {
+    local file=$1; shift
+    if [ ! -s "$file" ]; then echo "no VGA dump ($file)"; return 1; fi
+    local diff
+    diff="$(awk 'NR == FNR { want[FNR] = $0; next }
+        {
+            split($0, g, " "); split(want[FNR], w, " ")
+            for (c = 1; c <= 80; c++) if (g[c] != w[c]) {
+                printf "row %d column %d: 0x%s, expected 0x%s\n", FNR - 1, c - 1, g[c], w[c]; exit
+            }
+        }' <(expected_attr_rows "$@") <(vga_attr_rows "$file"))"
+    if [ -n "$diff" ]; then echo "$diff"; return 1; fi
+}
+
+# Checks the text of VGA dump <file>: rows before <first row> are blank, the
+# next rows match the patterns (extended regular expressions for whole rows,
+# trailing spaces ignored), and every later row is blank. Prints the first
+# problem and returns 1.
+# Usage: check_vga_rows <file> <first row> <pattern>...
+check_vga_rows() {
+    local file=$1 first=$2; shift 2
+    if [ ! -s "$file" ]; then echo "no VGA dump ($file)"; return 1; fi
+    local -a rows
+    mapfile -t rows < <(vga_text_rows "$file")
+    if (( ${#rows[@]} != VGA_ROWS )); then echo "the dump has ${#rows[@]} rows ($file)"; return 1; fi
+    local i pattern
+    for (( i = 0; i < first; i++ )); do
+        if [ -n "${rows[i]}" ]; then echo "row $i is '${rows[i]}', expected blank"; return 1; fi
+    done
+    for pattern in "$@"; do
+        if ! [[ ${rows[i]} =~ ^${pattern}$ ]]; then echo "row $i is '${rows[i]}', expected /$pattern/"; return 1; fi
+        i=$((i + 1))
+    done
+    for (( ; i < VGA_ROWS; i++ )); do
+        if [ -n "${rows[i]}" ]; then echo "row $i is '${rows[i]}', expected blank"; return 1; fi
+    done
+}
+
+# The VGA rows from 0 equal the lines of the serial log <serial> (CR LF removed),
+# in order. Prints the first difference and returns 1.
+check_vga_matches_serial() {
+    local vga=$1 serial=$2
+    if [ ! -s "$serial" ]; then echo "no serial output ($serial)"; return 1; fi
+    local -a rows lines
+    mapfile -t rows < <(vga_text_rows "$vga")
+    mapfile -t lines < <(tr -d '\r' < "$serial")
+    if (( ${#lines[@]} > VGA_ROWS )); then echo "${#lines[@]} serial lines do not fit the screen"; return 1; fi
+    local i
+    for i in "${!lines[@]}"; do
+        if [ "${rows[i]}" != "${lines[i]}" ]; then
+            echo "VGA row $i is '${rows[i]}', serial line $((i + 1)) is '${lines[i]}'"; return 1
+        fi
+    done
+}
+
+# Checks the CRTC values in <gdb log>: the cursor is on, with scan lines 14-15,
+# at (row, column). Prints the first problem and returns 1.
+# Usage: check_vga_cursor <gdb log> <row> <column>
+check_vga_cursor() {
+    local start end high low location expected
+    read -r start end high low <<< "$(crtc_values "$1")"
+    if [ -z "${low:-}" ]; then echo "no CRTC values in $1"; return 1; fi
+    if (( start & 0x20 )); then echo "cursor start register $start: bit 5 set, the cursor is off"; return 1; fi
+    if (( (start & 0x1f) != VGA_CURSOR_FIRST_LINE || (end & 0x1f) != VGA_CURSOR_LAST_LINE )); then
+        echo "cursor scan lines $((start & 0x1f))-$((end & 0x1f)), expected $VGA_CURSOR_FIRST_LINE-$VGA_CURSOR_LAST_LINE"
+        return 1
+    fi
+    location=$(( (high << 8) | low ))
+    expected=$(( $2 * VGA_COLUMNS + $3 ))
+    if (( location != expected )); then
+        echo "cursor at $location (row $((location / VGA_COLUMNS)) column $((location % VGA_COLUMNS))), expected row $2 column $3"
+        return 1
+    fi
 }
 
 # GDB command that prints the 6 bytes at $pc as "CODE xx xx xx xx xx xx".
@@ -600,16 +769,17 @@ test_runtime_memory_functions() {
 
 # A normal boot under QEMU CPU model <cpu>: the serial log holds exactly the boot
 # log lines, in order, each ending in CR LF, and QEMU exits with status 33.
+# From ROADMAP 1.6 the banner and the VGA line come first.
 # Usage: test_serial_boot_log <cpu> <present|absent>
 test_serial_boot_log() {
     local cpu=$1 word=$2
-    local name="Serial log under -cpu $cpu: COM1 ready, magic ok, long mode $word, init complete (CR LF), status 33"
+    local name="Serial log under -cpu $cpu: banner, COM1 ready, VGA ready, magic ok, long mode $word, init complete (CR LF), status 33"
     local log="$TEST_DIR/serial-log-$cpu" problem
     run_qemu "$log" -cpu "$cpu" -device "$DEBUG_EXIT_DEVICE"
     if (( qemu_status != EXIT_STATUS_SUCCESS )); then
         fail "$name" "QEMU exit status $qemu_status (see $log.qemu, $log.serial)"
-    elif ! problem="$(check_serial_log "$log.serial" "$LOG_SERIAL_READY" "$LOG_MAGIC_OK" \
-                      "cpu: long mode $word" "$LOG_COMPLETE")"; then
+    elif ! problem="$(check_serial_log "$log.serial" "${LOG_BANNER[@]}" "$LOG_SERIAL_READY" \
+                      "$LOG_VGA_READY" "$LOG_MAGIC_OK" "cpu: long mode $word" "$LOG_COMPLETE")"; then
         fail "$name" "$problem"
     else
         pass "$name"
@@ -749,6 +919,241 @@ test_panic_halts_without_device() {
     fi
 }
 
+# ---- ROADMAP 1.6 -------------------------------------------------------------
+
+# Drivers get mapped memory from core and never translate addresses
+# (ARCHITECTURE.md §7): no driver source or header calls phys_to_virt() or
+# includes memory/phys_map.hpp.
+test_drivers_do_not_translate() {
+    local name="Layering: no driver source or header calls phys_to_virt() or includes memory/phys_map.hpp"
+    local files hits
+    files="$(find drivers include/drivers -type f \( -name '*.cpp' -o -name '*.hpp' \) | sort)"
+    if [ -z "$files" ]; then fail "$name" "no driver files found"; return; fi
+    # $files is unquoted on purpose: one path per word.
+    hits="$(grep -lE 'phys_to_virt *\(|memory/phys_map\.hpp' $files)"
+    if [ -n "$hits" ]; then fail "$name" "$(echo "$hits" | xargs)"
+    else pass "$name ($(echo "$files" | wc -l) files)"
+    fi
+}
+
+# One normal boot under QEMU's default CPU model (qemu64), stopped where kmain
+# calls qemu_debug_exit, after the last log line. Reports four results: the
+# buffer address the driver got, the screen text, the colours and the hardware
+# cursor. Also saves a screenshot, <log>.png, for review.
+test_vga_boot_screen() {
+    local n_addr="VGA address: TextDisplay::init gets phys_to_virt(0xB8000) = 0xB8000, the virt address the vga: line logs"
+    local n_text="VGA text: firmware text cleared; the rows hold exactly the serial log lines (banner, boot log), the rest is blank"
+    local n_attr="VGA colours: banner rules light cyan (0x0B), the name white (0x0F), every other cell light grey on black (0x07)"
+    local n_cursor="VGA hardware cursor: on, scan lines 14-15, at column 0 of the row after the last line"
+    local init exit_fn log="$TEST_DIR/vga-screen"
+    init="$(function_addr valk::drivers::vga::TextDisplay::init)"
+    exit_fn="$(function_addr valk::drivers::qemu_debug_exit)"
+    if [ -z "$init" ] || [ -z "$exit_fn" ]; then
+        local why="missing symbol (TextDisplay::init, qemu_debug_exit)"
+        fail "$n_addr" "$why"; fail "$n_text" "$why"; fail "$n_attr" "$why"; fail "$n_cursor" "$why"; return
+    fi
+
+    rm -f "$log.vga" "$log.png"
+    set_vga_gdb_commands "$log.vga"
+    # At TextDisplay::init's first instruction [ESP + 4] is `this` and [ESP + 8]
+    # the buffer reference, passed as an address.
+    start_qemu_paused "$log" -device "$DEBUG_EXIT_DEVICE"
+    run_gdb "$log" \
+        "hbreak *$init" \
+        'continue' \
+        'printf "VGAINIT buffer=0x%x\n", *(unsigned int *)($esp + 8)' \
+        'delete' \
+        "hbreak *$exit_fn" \
+        'continue' \
+        "${vga_cmds[@]}" \
+        "monitor screendump $PWD/$log.png -f png" \
+        'delete' \
+        'continue'
+    local gdb_status=$?
+    finish_qemu 10
+
+    local buffer virt problem lines=${#LOG_NORMAL_BOOT[@]} shot="no screenshot"
+    [ -s "$log.png" ] && shot="screenshot $log.png"
+    buffer="$(tagged_value "$log.gdb" VGAINIT buffer)"
+    virt="$(tr -d '\r' < "$log.serial" 2>/dev/null | sed -n 's/^vga: .* virt \(0x[0-9A-F]*\)$/\1/p')"
+    if [ -z "$buffer" ]; then
+        fail "$n_addr" "TextDisplay::init was not called (GDB status $gdb_status; see $log.gdb)"
+    elif (( buffer != VGA_BUFFER )); then fail "$n_addr" "init got buffer $buffer"
+    elif [ -z "$virt" ] || (( virt != buffer )); then
+        fail "$n_addr" "the log says virt '$virt', init got $buffer"
+    elif [ "$qemu_status" != "$EXIT_STATUS_SUCCESS" ]; then
+        fail "$n_addr" "QEMU status '$qemu_status' (see $log.gdb, $log.qemu)"
+    else
+        pass "$n_addr (buffer $buffer)"
+    fi
+
+    if ! problem="$(check_serial_log "$log.serial" "${LOG_NORMAL_BOOT[@]}")"; then
+        fail "$n_text" "serial: $problem"
+    elif ! problem="$(check_vga_rows "$log.vga" 0 "${LOG_NORMAL_BOOT[@]}")"; then
+        fail "$n_text" "$problem"
+    elif ! problem="$(check_vga_matches_serial "$log.vga" "$log.serial")"; then
+        fail "$n_text" "$problem"
+    else
+        pass "$n_text ($lines rows; $shot)"
+    fi
+
+    if ! problem="$(check_vga_attrs "$log.vga" "$ATTR_GRAY" \
+                    "0:0:77:$ATTR_RULE" "1:2:12:$ATTR_NAME" "3:0:77:$ATTR_RULE")"; then
+        fail "$n_attr" "$problem"
+    else
+        pass "$n_attr"
+    fi
+
+    if ! problem="$(check_vga_cursor "$log.gdb" "$lines" 0)"; then
+        fail "$n_cursor" "$problem"
+    else
+        pass "$n_cursor (row $lines; CRTC start, end, location high, low: $(crtc_values "$log.gdb"))"
+    fi
+}
+
+# Scrolling on the real text buffer: right after the display is initialized,
+# GDB moves the cursor to the last row (through `this` at the first
+# TextDisplay::write). Every boot log line is then written on row 24 and
+# scrolls up: the lines end on the rows just above row 24 with their colours,
+# the rows above them and row 24 are blank, and the cursor stays on row 24.
+test_vga_scrolling() {
+    local lines=${#LOG_NORMAL_BOOT[@]}
+    local top=$((VGA_ROWS - 1 - lines))
+    local name="VGA scrolling: cursor set to row 24 after init; the $lines lines scroll up to rows $top-$((VGA_ROWS - 2)) with their colours, the other rows blank, cursor on row 24"
+    local init write exit_fn log="$TEST_DIR/vga-scroll"
+    init="$(function_addr valk::drivers::vga::TextDisplay::init)"
+    write="$(function_addr valk::drivers::vga::TextDisplay::write)"
+    exit_fn="$(function_addr valk::drivers::qemu_debug_exit)"
+    if [ -z "$init" ] || [ -z "$write" ] || [ -z "$exit_fn" ]; then
+        fail "$name" "missing symbol (TextDisplay::init, TextDisplay::write, qemu_debug_exit)"; return
+    fi
+
+    rm -f "$log.vga"
+    set_vga_gdb_commands "$log.vga"
+    start_qemu_paused "$log" -device "$DEBUG_EXIT_DEVICE"
+    run_gdb "$log" \
+        "hbreak *$init" \
+        'continue' \
+        'delete' \
+        "hbreak *$write" \
+        'continue' \
+        'set $vga = (valk::drivers::vga::TextDisplay *) *(unsigned int *)($esp + 4)' \
+        "set var \$vga->m_grid.m_row = $((VGA_ROWS - 1))" \
+        'printf "ROWSET row=0x%x\n", $vga->m_grid.m_row' \
+        'delete' \
+        "hbreak *$exit_fn" \
+        'continue' \
+        "${vga_cmds[@]}" \
+        'delete' \
+        'continue'
+    local gdb_status=$?
+    finish_qemu 10
+
+    local row problem
+    row="$(tagged_value "$log.gdb" ROWSET row)"
+    if [ -z "$row" ] || (( row != VGA_ROWS - 1 )); then
+        fail "$name" "the cursor row was not set (GDB status $gdb_status; see $log.gdb)"
+    elif [ "$qemu_status" != "$EXIT_STATUS_SUCCESS" ]; then
+        fail "$name" "QEMU status '$qemu_status' (see $log.gdb, $log.qemu)"
+    elif ! problem="$(check_vga_rows "$log.vga" "$top" "${LOG_NORMAL_BOOT[@]}")"; then
+        fail "$name" "$problem"
+    elif ! problem="$(check_vga_attrs "$log.vga" "$ATTR_GRAY" "$top:0:77:$ATTR_RULE" \
+                      "$((top + 1)):2:12:$ATTR_NAME" "$((top + 3)):0:77:$ATTR_RULE")"; then
+        fail "$name" "$problem"
+    elif ! problem="$(check_vga_cursor "$log.gdb" $((VGA_ROWS - 1)) 0)"; then
+        fail "$name" "$problem"
+    else
+        pass "$name"
+    fi
+}
+
+# No serial port on the machine (-serial none): the screen still shows the
+# banner and the boot log, with the line that says serial is missing.
+test_vga_without_serial() {
+    local name="No serial port: the VGA screen shows the banner, 'serial: no UART at COM1' and the boot log; status 33"
+    local exit_fn log="$TEST_DIR/vga-no-serial" problem
+    exit_fn="$(function_addr valk::drivers::qemu_debug_exit)"
+    if [ -z "$exit_fn" ]; then fail "$name" "no valk::drivers::qemu_debug_exit symbol"; return; fi
+
+    rm -f "$log.vga"
+    set_vga_gdb_commands "$log.vga"
+    start_qemu_paused "$log" --no-serial -device "$DEBUG_EXIT_DEVICE"
+    run_gdb "$log" \
+        "hbreak *$exit_fn" \
+        'continue' \
+        "${vga_cmds[@]}" \
+        'delete' \
+        'continue'
+    local gdb_status=$?
+    finish_qemu 10
+
+    if [ ! -s "$log.vga" ]; then
+        fail "$name" "no VGA dump (GDB status $gdb_status; see $log.gdb, $log.qemu)"
+    elif [ "$qemu_status" != "$EXIT_STATUS_SUCCESS" ]; then
+        fail "$name" "QEMU status '$qemu_status' (see $log.gdb, $log.qemu)"
+    elif ! problem="$(check_vga_rows "$log.vga" 0 "${LOG_BANNER[@]}" "$LOG_SERIAL_MISSING" \
+                      "$LOG_VGA_READY" "$LOG_MAGIC_OK" 'cpu: long mode present' "$LOG_COMPLETE")"; then
+        fail "$name" "$problem"
+    else
+        pass "$name"
+    fi
+}
+
+# Wrong magic (EAX zeroed at _start through GDB): kmain checks the magic before
+# it touches the display. Of two breakpoints, on TextDisplay::init and on
+# panic(), panic() must be hit first, and the screen must show none of the
+# kernel's lines (the firmware's text stays).
+test_bad_magic_before_vga() {
+    local name="Wrong magic: panic() runs before the VGA display is initialized; no kernel line on screen; status 35"
+    local start init panic exit_fn log="$TEST_DIR/vga-bad-magic"
+    start="$(symbol_addr _start)"
+    init="$(function_addr valk::drivers::vga::TextDisplay::init)"
+    panic="$(function_addr valk::core::panic)"
+    exit_fn="$(function_addr valk::drivers::qemu_debug_exit)"
+    if [ -z "$start" ] || [ -z "$init" ] || [ -z "$panic" ] || [ -z "$exit_fn" ]; then
+        fail "$name" "missing symbol (_start, TextDisplay::init, panic, qemu_debug_exit)"; return
+    fi
+
+    rm -f "$log.vga"
+    set_vga_gdb_commands "$log.vga"
+    start_qemu_paused "$log" -device "$DEBUG_EXIT_DEVICE"
+    run_gdb "$log" \
+        "hbreak *$start if \$eax == $MB2_BOOT_MAGIC" \
+        'continue' \
+        'set $rax = 0' \
+        'delete' \
+        "hbreak *$init" \
+        "hbreak *$panic" \
+        'continue' \
+        'printf "FIRSTSTOP pc=0x%lx\n", $pc' \
+        'delete' \
+        "hbreak *$exit_fn" \
+        'continue' \
+        "${vga_cmds[@]}" \
+        'delete' \
+        'continue'
+    local gdb_status=$?
+    finish_qemu 10
+
+    local first kernel_rows=""
+    first="$(tagged_value "$log.gdb" FIRSTSTOP pc)"
+    if [ -s "$log.vga" ]; then
+        kernel_rows="$(vga_text_rows "$log.vga" | grep -nE \
+            "^($LOG_BANNER_RULE|$LOG_SERIAL_READY|$LOG_MAGIC_WRONG|$LOG_PANIC_MAGIC)\$" | xargs)"
+    fi
+    if [ -z "$first" ]; then
+        fail "$name" "no breakpoint was hit (GDB status $gdb_status; see $log.gdb)"
+    elif (( first == init )); then fail "$name" "TextDisplay::init ran before panic()"
+    elif (( first != panic )); then fail "$name" "first stop at $first, panic() is $panic"
+    elif [ "$qemu_status" != "$EXIT_STATUS_FAILURE" ]; then
+        fail "$name" "QEMU status '$qemu_status' (see $log.gdb, $log.qemu)"
+    elif [ ! -s "$log.vga" ]; then fail "$name" "no VGA dump (see $log.gdb)"
+    elif [ -n "$kernel_rows" ]; then fail "$name" "kernel lines on screen: $kernel_rows"
+    else
+        pass "$name"
+    fi
+}
+
 # ---- Run ---------------------------------------------------------------------
 
 mkdir -p "$TEST_DIR"
@@ -779,6 +1184,12 @@ test_serial_boot_log qemu32 absent
 test_boot_without_serial
 test_bad_magic_panics
 test_panic_halts_without_device
+# 1.6
+test_drivers_do_not_translate
+test_vga_boot_screen
+test_vga_scrolling
+test_vga_without_serial
+test_bad_magic_before_vga
 
 echo "$tests_run tests, $failures failed"
 (( failures == 0 ))

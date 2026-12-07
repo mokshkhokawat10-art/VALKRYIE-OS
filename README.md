@@ -24,7 +24,7 @@ is a demonstrable prototype built in a seven-day sprint.
 |---|---|---|
 | Multiboot2 boot via GRUB into a 32-bit protected-mode kernel | P0 | Planned |
 | x86_64 migration: own long-mode switch, higher-half kernel | P0 | Planned |
-| Serial, VGA text and framebuffer consoles | P0 | Planned |
+| Serial, VGA text and framebuffer consoles | P0 | In progress: serial and VGA text output |
 | GDT, IDT, CPU exception reporting, PIC + PIT interrupts | P0 | Planned |
 | PS/2 keyboard driver | P0 | Planned |
 | Physical memory manager (bitmap) | P0 | Planned |
@@ -143,12 +143,14 @@ architecture, roadmap and environment audit are in place.
 
 **Day 1 (first bootable kernel): in progress.** GRUB loads the kernel through
 Multiboot2. Its 32-bit entry point sets up a stack and a GDT and calls the C++
-`kmain`. `kmain` starts a boot log on serial port COM1, checks the Multiboot2
-magic (a wrong one stops the kernel through `panic()`), records whether the CPU
-supports x86_64 long mode (the switch to long mode comes later), reports the result
-through QEMU's debug-exit device, and halts. All kernel C++ also compiles with the
-x86_64 flags (`make check-x86_64`), which keeps it ready for that migration.
-`make test` verifies all of this headlessly. VGA text output arrives in ROADMAP 1.6.
+`kmain`. `kmain` sets up serial port COM1 and checks the Multiboot2 magic (a wrong
+one stops the kernel through `panic()`). It then clears the VGA text screen and
+prints a banner and the boot log on the screen and on serial: the serial port, the
+display, the magic, and whether the CPU supports x86_64 long mode (the switch to
+long mode comes later). It reports the result through QEMU's debug-exit device and
+halts. All kernel C++ also compiles with the x86_64 flags (`make check-x86_64`),
+which keeps it ready for that migration. `make test` verifies all of this
+headlessly, including the contents of VGA memory.
 
 ## Future objectives
 

@@ -17,6 +17,10 @@ constinit drivers::Uart16550 com1{drivers::kCom1Port};
 constinit State state = State::kOff;
 constinit bool at_line_start = true;
 
+// Drops all text until attach_vga() initializes it.
+constinit drivers::vga::TextDisplay vga;
+
+// One byte to COM1.
 void put(char c) {
     if (state != State::kReady) {
         return;
@@ -36,6 +40,14 @@ bool init() {
     return state == State::kReady;
 }
 
+void attach_vga(volatile drivers::vga::TextBuffer& buffer) {
+    vga.init(buffer);
+}
+
+void set_vga_color(drivers::vga::Color fg, drivers::vga::Color bg) {
+    vga.set_color(fg, bg);
+}
+
 void write(lib::StringView text) {
     for (const char c : text) {
         if (c == '\n') {
@@ -44,6 +56,7 @@ void write(lib::StringView text) {
         put(c);
         at_line_start = c == '\n';
     }
+    vga.write(text);
 }
 
 void write_hex(uint64_t value, size_t min_digits) {

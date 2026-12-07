@@ -110,7 +110,7 @@ sequenceDiagram
     G->>B: jump to _start: 32-bit PM, paging off, IF=0, EAX=magic, EBX=boot info
     B->>B: set boot stack, load flat GDT, reload segment registers
     B->>K: call kmain(magic, boot info), arguments on the stack
-    K->>K: check magic 0x36D76289, serial, VGA, boot log, signal completion, halt
+    K->>K: serial, check magic 0x36D76289, VGA, banner and boot log, signal completion, halt
 ```
 
 **After the x86_64 migration**, `_start` switches to long mode before it calls `kmain`:
@@ -188,7 +188,17 @@ and the bootstrap halts.
 | 11 | Scheduler | 8, 6 | P1 |
 | 12 | `sti`, start shell (text) or desktop (GUI) | all P0 | P0 |
 
-Day 1 implements the magic check, step 1 and a basic VGA driver (part of step 3).
+Day 1 implements step 1, the magic check and the VGA text part of step 3 (ROADMAP
+1.6), in this order:
+
+1. Serial is set up, silently.
+2. The Multiboot2 magic is checked before the display is touched. A kernel started
+   by anything but a Multiboot2 loader stops with a message on serial only, and
+   the screen keeps the firmware's text.
+3. Core maps the VGA text buffer with `phys_to_virt()` and attaches the display
+   to the log (§7).
+4. The banner and the status lines go to both outputs. The serial status line is
+   written after the banner, so VGA and serial carry the same lines.
 
 UEFI note (P2): GRUB on UEFI uses the same 32-bit entry unless we add the
 Multiboot2 EFI tags, but VGA text mode does not exist there, so the
@@ -322,7 +332,7 @@ flowchart LR
 | Driver | Hardware | Mechanism | Priority / day |
 |---|---|---|---|
 | Serial 16550 | COM1 `0x3F8` | Port I/O, polled TX | P0 · Day 1 |
-| VGA text | `0xB8000`, 80×25 | MMIO | P0 · Day 1 (1.6); cursor Day 2 |
+| VGA text | `0xB8000`, 80×25; CRTC `0x3D4/0x3D5` for the hardware cursor | MMIO + port I/O | P0 · Day 1 (1.6) |
 | PS/2 keyboard | `0x60/0x64`, IRQ1 | Scancode set 1 → keycode → US layout | P0 · Day 3 |
 | Framebuffer | Multiboot2 tag 8, 32 bpp linear | MMIO; honours pitch and colour masks | P0 · Day 3 |
 | PIT 8254 | `0x40–0x43`, IRQ0 | 100 Hz periodic tick | P0 · Day 4 |
@@ -330,6 +340,15 @@ flowchart LR
 | CMOS RTC | `0x70/0x71` | Polled, BCD decode | P1 |
 | ATA PIO | `0x1F0` | Polled block reads | P2 |
 | QEMU debug exit | `isa-debug-exit` at `0xF4` | Test harness only | P0 · Day 1 |
+
+**Day 1 (ROADMAP 1.6).** The early log (`kernel/core/log.cpp`) is the only fan-out:
+it writes the same text to COM1 and, once `kmain` attaches it, to the VGA text
+display. Colours apply on VGA only. ROADMAP 2.1 turns the two fixed outputs into
+registered sinks. The VGA driver (`include/drivers/vga_text.hpp`) keeps its screen
+logic (cursor, wrap, scrolling, colours) in `constexpr` code that the compile-time
+tests run on a plain array; the driver runs the same code on the mapped buffer.
+It relies on the colour text mode that the BIOS and GRUB leave behind and does not
+set a video mode itself.
 
 Interfaces: a **character sink** (`write(bytes)`) for serial and the consoles; an
 **input event stream** (key and mouse events) shared by the terminal and the GUI; a
@@ -408,8 +427,8 @@ flowchart TB
 | Level | What | How |
 |---|---|---|
 | Host unit tests | Pure logic: bitmap allocator, formatting, ring buffer, tokenizer, USTAR parser | `tests/unit/`, built with host `g++`; the code under test has no hardware access |
-| Boot tests | Kernel reaches milestones | QEMU `-display none -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04`. The kernel prints markers and exits with a status code; a script checks both. QEMU's default CPU model is `qemu64`; the long-mode tests also boot under `-cpu qemu32` (ROADMAP 1.4b), and the whole suite runs under both from ROADMAP 1.7 |
-| Compile-time tests | Pure `constexpr` logic: address types, `phys_to_virt()` edge cases | `tests/compile/*.cpp`, `static_assert` only; compiled with the 32-bit flags (`make check-i686`) and the x86_64 flags (`make check-x86_64`), never linked |
+| Boot tests | Kernel reaches milestones | QEMU `-display none -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04`. The kernel prints markers and exits with a status code; a script checks both. QEMU's default CPU model is `qemu64`; the long-mode tests also boot under `-cpu qemu32` (ROADMAP 1.4b), and the whole suite runs under both from ROADMAP 1.7. VGA text memory is read through GDB, the CRTC cursor registers through the QEMU monitor's port I/O commands (`monitor o`, `monitor i`), and a normal boot saves a screenshot with `monitor screendump` (ROADMAP 1.6) |
+| Compile-time tests | Pure `constexpr` logic: address types, `phys_to_virt()` edge cases, the VGA screen logic | `tests/compile/*.cpp`, `static_assert` only; compiled with the 32-bit flags (`make check-i686`) and the x86_64 flags (`make check-x86_64`), never linked |
 | Portability check (until the migration) | The 32-bit kernel's C++ stays valid for x86_64 | `make check-x86_64` compiles every kernel C++ source to an object with the x86_64 flags, plus every header in `include/` on its own and the compile-time tests (compile only, `-Werror`). Part of `make test`, where boot tests also check that the objects are ELF64 and that a pointer stored in a `uint32_t` is rejected |
 | Manual | Display, keyboard and mouse behaviour | `make run`; results are recorded in ROADMAP.md with evidence |
 
@@ -451,9 +470,10 @@ arrives with the migration, because long mode requires paging.
 
 1. Mode-specific code lives only in `boot/` (assembly), `linker/kernel.ld` and the
    Makefile flags (`CXXFLAGS_I686` / `CXXFLAGS_X86_64`). `include/arch/x86/` holds
-   only primitives valid in both modes (port I/O, CPUID, `cli`, `hlt`). The one
-   exception in C++ is the two constants in `include/memory/phys_map.hpp` (§4); no
-   C++ file tests `__x86_64__`.
+   only primitives valid in both modes (port I/O, CPUID, `cli`, `hlt`). The
+   exceptions in C++ are the two constants in `include/memory/phys_map.hpp` (§4)
+   and the banner's CPU-mode label in `kernel/core/kmain.cpp`, which `sizeof(void*)`
+   selects so that it needs no edit at the migration; no C++ file tests `__x86_64__`.
 2. `extern "C" void kmain(uint32_t magic, uint32_t boot_info_phys)` keeps the same
    signature in both modes, because GRUB passes a 32-bit address in EBX either way.
 3. C++ code reaches physical memory only through `phys_to_virt()` (§4), and holds

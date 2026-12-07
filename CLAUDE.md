@@ -63,7 +63,7 @@ as `static_assert`s; both portability checks compile them, so they hold in both 
 
 - Flags: `-ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -fno-stack-protector -mgeneral-regs-only -fno-pic -fno-pie`, plus `-m32 -march=i686` for the 32-bit kernel or `-mno-red-zone -mcmodel=kernel` for x86_64. Change them only with a documented reason.
 - The 32-bit kernel links no libgcc (only 64-bit libgcc is installed). If the link asks for a helper such as `__udivdi3`, implement it in `kernel/core/` with a test (ARCHITECTURE.md §12).
-- Keep C++ independent of pointer width (fixed-width integers, `uintptr_t`, `PhysAddr` is 64-bit). `make check-x86_64` enforces this until the migration. The only mode-specific C++ is the two constants in `include/memory/phys_map.hpp` (ARCHITECTURE.md §12). On i686, a 64-bit `/` or `%` by a variable (for example on a `PhysAddr` value) calls `__udivdi3`/`__umoddi3`, which the link cannot resolve; division by a constant is inlined (checked 2026-12-06). Prefer shifts and power-of-two masks.
+- Keep C++ independent of pointer width (fixed-width integers, `uintptr_t`, `PhysAddr` is 64-bit). `make check-x86_64` enforces this until the migration. The only mode-specific C++ is the two constants in `include/memory/phys_map.hpp` and the banner's CPU-mode label in `kernel/core/kmain.cpp`, selected by `sizeof(void*)` (ARCHITECTURE.md §12). On i686, a 64-bit `/` or `%` by a variable (for example on a `PhysAddr` value) calls `__udivdi3`/`__umoddi3`, which the link cannot resolve; division by a constant is inlined (checked 2026-12-06). Prefer shifts and power-of-two masks.
 - Headers: only the compiler-provided `<stdint.h> <stddef.h> <stdarg.h> <limits.h>` plus project headers. No `<cstdio> <cstdlib> <string> <vector> <iostream> <new> <compare> <type_traits> <cpuid.h>`. For type traits use GCC's built-ins (`__is_same`, `__is_convertible`, …). Placement new and similar helpers live in `include/lib/`.
 - **No dynamic initialization of globals.** Use `constexpr`/`constinit`, or an explicit `init()` called from `kmain`. The link fails if `.init_array`/`.ctors` is non-empty.
 - No exceptions, `dynamic_cast` or `typeid`. No floating point or SIMD: that state is not saved on interrupts.
@@ -121,6 +121,11 @@ Do not rewrite working modules without a clear technical reason. Keep explanatio
 - Line endings are LF (`.gitattributes`). Do not introduce CRLF into sources, scripts or the Makefile.
 - GDB with QEMU: `qemu-system-x86_64`'s stub always reports 64-bit registers. With the 32-bit kernel, run `set architecture i386:x86-64` *before* loading the ELF, or GDB fails with `Remote 'g' packet reply is too long` (verified in ROADMAP 1.3; `make debug` prints the command). Across the later 32→64-bit switch, use `hbreak` on a 64-bit symbol.
 - Triple faults: `make run QEMU_EXTRA="-d int,cpu_reset -D build/qemu.log"`.
+- Screen state without a display (verified in ROADMAP 1.6): through the GDB stub,
+  `dump binary memory <file> 0xb8000 0xb8fa0` saves VGA text memory;
+  `monitor o /b 0x3d4 <reg>` then `monitor i /b 0x3d5` reads a CRTC register (cursor:
+  `0x0A`, `0x0B`, `0x0E`, `0x0F`); `monitor screendump <file>.png -f png` saves the
+  screen as an image.
 - QEMU with `-serial stdio` reads stdin. In scripts and `make test`, redirect it from `/dev/null`.
 
 ## Git
