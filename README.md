@@ -143,12 +143,12 @@ architecture, roadmap and environment audit are in place.
 
 **Day 1 (first bootable kernel): in progress.** GRUB loads the kernel through
 Multiboot2. Its 32-bit entry point sets up a stack and a GDT and calls the C++
-`kmain`. `kmain` records whether the CPU supports x86_64 long mode (the switch to
-long mode comes later), checks the Multiboot2 magic, reports the result through
-QEMU's debug-exit device, and halts. All kernel C++ also compiles with the x86_64
-flags (`make check-x86_64`), which keeps it ready for that migration. `make test`
-verifies all of this headlessly. The kernel prints nothing yet: serial output
-arrives in ROADMAP 1.5 and VGA text in 1.6.
+`kmain`. `kmain` starts a boot log on serial port COM1, checks the Multiboot2
+magic (a wrong one stops the kernel through `panic()`), records whether the CPU
+supports x86_64 long mode (the switch to long mode comes later), reports the result
+through QEMU's debug-exit device, and halts. All kernel C++ also compiles with the
+x86_64 flags (`make check-x86_64`), which keeps it ready for that migration.
+`make test` verifies all of this headlessly. VGA text output arrives in ROADMAP 1.6.
 
 ## Future objectives
 

@@ -4,6 +4,10 @@
 
 namespace valk::arch {
 
+inline void disable_interrupts() {
+    asm volatile("cli" : : : "memory");
+}
+
 // Disables interrupts and halts the CPU for good. hlt also resumes after an
 // NMI, hence the loop.
 [[noreturn]] inline void halt_forever() {

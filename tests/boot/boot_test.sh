@@ -20,6 +20,12 @@
 #         with status 33. The header and compile-time checks
 #         (make check-i686, check-x86_64) run before this script, and make test
 #         stops if they fail.
+#   1.5   The kernel defines the C runtime memory functions, and mem.cpp calls
+#         nothing; the serial log holds exactly the boot lines, in order, with
+#         CR LF (under -cpu qemu64 and qemu32); without a serial port the UART
+#         init fails and the boot still ends with status 33; a wrong magic goes
+#         through panic(), whose message ends the log, status 35; without the
+#         debug-exit device panic() halts the CPU with interrupts off.
 
 set -u -o pipefail
 
@@ -43,6 +49,14 @@ readonly DEBUG_EXIT_SUCCESS=0x10       # DebugExitCode::kSuccess
 readonly EXIT_STATUS_SUCCESS=33        # (0x10 << 1) | 1
 readonly EXIT_STATUS_FAILURE=35        # (0x11 << 1) | 1
 readonly TRUNCATION_FIXTURE=tests/compile/negative/pointer_truncation.cpp
+readonly COM1_PORT=0x3f8
+
+# Serial log lines (extended regular expressions, kernel/core/kmain.cpp).
+readonly LOG_SERIAL_READY='serial: COM1 ready \(16550, 115200 8N1\)'
+readonly LOG_MAGIC_OK='boot: Multiboot2 magic 0x36D76289 ok, boot info at 0x[0-9A-F]{8}'
+readonly LOG_MAGIC_WRONG='boot: Multiboot2 magic 0x00000000 is wrong, expected 0x36D76289'
+readonly LOG_COMPLETE='kmain: initialization complete'
+readonly LOG_PANIC_MAGIC='PANIC: wrong Multiboot2 magic'
 
 failures=0
 tests_run=0
@@ -100,14 +114,30 @@ elf_header_field() {
 qemu_pid=""
 qemu_status=""
 
-# Starts QEMU headless and paused (-S) with a GDB stub on $GDB_PORT.
-# Usage: start_qemu_paused <log prefix> [extra QEMU arguments...]
+# Starts QEMU headless and paused (-S) with a GDB stub on $GDB_PORT. The serial
+# port writes to <log prefix>.serial; with --no-serial the machine has none.
+# Usage: start_qemu_paused <log prefix> [--no-serial] [extra QEMU arguments...]
 start_qemu_paused() {
-    local log=$1; shift
+    local log=$1 serial; shift
+    serial="file:$log.serial"
+    if [ "${1:-}" = --no-serial ]; then serial=none; shift; fi
+    rm -f "$log.serial"
     "$QEMU" -cdrom "$ISO" -m "${QEMU_RAM_MIB}M" -display none -no-reboot -no-shutdown \
-        -serial "file:$log.serial" -gdb "tcp:127.0.0.1:$GDB_PORT" -S "$@" \
+        -serial "$serial" -gdb "tcp:127.0.0.1:$GDB_PORT" -S "$@" \
         < /dev/null > "$log.qemu" 2>&1 &
     qemu_pid=$!
+}
+
+# Boots without GDB until QEMU exits by itself, or kills it after $BOOT_TIMEOUT.
+# The serial port writes to <log prefix>.serial. Sets qemu_status to QEMU's exit
+# status (124 on timeout).
+# Usage: run_qemu <log prefix> [extra QEMU arguments...]
+run_qemu() {
+    local log=$1; shift
+    rm -f "$log.serial"
+    timeout "$BOOT_TIMEOUT" "$QEMU" -cdrom "$ISO" -m "${QEMU_RAM_MIB}M" -display none \
+        -no-reboot -no-shutdown -serial "file:$log.serial" "$@" < /dev/null > "$log.qemu" 2>&1
+    qemu_status=$?
 }
 
 # Runs GDB in batch mode against the stub; each argument is one GDB command.
@@ -147,6 +177,32 @@ finish_qemu() {
 # Value of KEY=0x... in the first line of <file> that starts with <tag>.
 tagged_value() {
     grep -m1 "^$2 " "$1" | sed -n "s/.* $3=\(0x[0-9a-f]*\).*/\1/p"
+}
+
+# Checks the serial log <file> line by line. Each <pattern> is an extended
+# regular expression for one whole line, without its line ending. The log must
+# hold exactly these lines, in this order, each ending in CR LF. Prints the
+# first problem and returns 1, or prints nothing and returns 0.
+# Usage: check_serial_log <file> <pattern>...
+check_serial_log() {
+    local file=$1; shift
+    if [ ! -s "$file" ]; then echo "no serial output ($file)"; return 1; fi
+    if [ "$(tail -c 2 "$file" | od -An -tx1 | xargs)" != "0d 0a" ]; then
+        echo "the log does not end in CR LF ($file)"; return 1
+    fi
+    local -a lines
+    mapfile -t lines < "$file"
+    if (( ${#lines[@]} != $# )); then
+        echo "${#lines[@]} lines, expected $#: $(tr -d '\r' < "$file" | paste -sd '|')"; return 1
+    fi
+    local i=0 pattern line
+    for pattern in "$@"; do
+        line=${lines[i]}
+        i=$((i + 1))
+        if [[ $line != *$'\r' ]]; then echo "line $i does not end in CR LF"; return 1; fi
+        line=${line%$'\r'}
+        if ! [[ $line =~ ^${pattern}$ ]]; then echo "line $i is '$line', expected /$pattern/"; return 1; fi
+    done
 }
 
 # GDB command that prints the 6 bytes at $pc as "CODE xx xx xx xx xx xx".
@@ -518,6 +574,181 @@ test_long_mode_detection() {
     fi
 }
 
+# ---- ROADMAP 1.5 -------------------------------------------------------------
+
+# The C runtime memory functions are defined in the kernel, and their objects
+# (i686 and x86_64) carry no relocation outside debug information. A call or jump
+# to any global symbol needs one (GAS keeps relocations against global ELF
+# symbols), so this also rules out GCC turning a loop back into a call to memset
+# or memcpy.
+test_runtime_memory_functions() {
+    local name="Runtime: the kernel defines memcpy/memmove/memset/memcmp; mem.cpp refers to no symbol"
+    local sym type obj relocs problems=""
+    for sym in memcpy memmove memset memcmp; do
+        type="$("$NM" "$KERNEL_ELF" | awk -v s="$sym" '$3 == s { print $2; exit }')"
+        [ "$type" = T ] || problems+=" $sym is '${type:-missing}' in the kernel;"
+    done
+    # Kernel objects are next to the kernel: build/<source>.o.
+    for obj in "${KERNEL_ELF%/*}/kernel/core/mem.cpp.o" "$CHECK64_DIR/kernel/core/mem.cpp.o"; do
+        if [ ! -f "$obj" ]; then problems+=" $obj: missing;"; continue; fi
+        relocs="$("$READELF" -rW "$obj" | grep -E '^Relocation section' \
+                  | grep -vE "'\.rela?\.debug_" | cut -d"'" -f2 | xargs)"
+        [ -z "$relocs" ] || problems+=" $obj has relocations in: $relocs;"
+    done
+    if [ -n "$problems" ]; then fail "$name" "$problems"; else pass "$name"; fi
+}
+
+# A normal boot under QEMU CPU model <cpu>: the serial log holds exactly the boot
+# log lines, in order, each ending in CR LF, and QEMU exits with status 33.
+# Usage: test_serial_boot_log <cpu> <present|absent>
+test_serial_boot_log() {
+    local cpu=$1 word=$2
+    local name="Serial log under -cpu $cpu: COM1 ready, magic ok, long mode $word, init complete (CR LF), status 33"
+    local log="$TEST_DIR/serial-log-$cpu" problem
+    run_qemu "$log" -cpu "$cpu" -device "$DEBUG_EXIT_DEVICE"
+    if (( qemu_status != EXIT_STATUS_SUCCESS )); then
+        fail "$name" "QEMU exit status $qemu_status (see $log.qemu, $log.serial)"
+    elif ! problem="$(check_serial_log "$log.serial" "$LOG_SERIAL_READY" "$LOG_MAGIC_OK" \
+                      "cpu: long mode $word" "$LOG_COMPLETE")"; then
+        fail "$name" "$problem"
+    else
+        pass "$name"
+    fi
+}
+
+# No serial port on the machine (-serial none): nothing answers at COM1, so
+# Uart16550::init() must return false, and the boot must still end with status
+# 33: the log never stops the boot. GDB reads the UART's port base at the call
+# and the bool returned in AL at the return address.
+test_boot_without_serial() {
+    local name="No serial port: Uart16550::init() at COM1 returns false, boot still ends with status 33"
+    local func log="$TEST_DIR/no-serial"
+    func="$(function_addr valk::drivers::Uart16550::init)"
+    if [ -z "$func" ]; then fail "$name" "no valk::drivers::Uart16550::init symbol"; return; fi
+
+    # At the first instruction [ESP] is the return address and [ESP + 4] `this`,
+    # whose first member is the port base (uint16_t).
+    start_qemu_paused "$log" --no-serial -device "$DEBUG_EXIT_DEVICE"
+    run_gdb "$log" \
+        "hbreak *$func" \
+        'continue' \
+        'printf "UARTINIT base=0x%x ret=0x%x\n", *(unsigned short *)(*(unsigned int *)($esp + 4)), *(unsigned int *)$esp' \
+        'set $ret = *(unsigned int *)$esp' \
+        'delete' \
+        'hbreak *$ret' \
+        'continue' \
+        'printf "UARTRESULT al=0x%x\n", $eax & 0xff' \
+        'delete' \
+        'continue'
+    local gdb_status=$?
+    finish_qemu 10
+
+    local base result
+    base="$(tagged_value "$log.gdb" UARTINIT base)"
+    result="$(tagged_value "$log.gdb" UARTRESULT al)"
+    if [ -z "$base" ] || [ -z "$result" ]; then
+        fail "$name" "did not see the init call and its return (GDB status $gdb_status; see $log.gdb)"
+    elif (( base != COM1_PORT )); then fail "$name" "init() called for port $base"
+    elif (( result != 0 )); then fail "$name" "init() returned $result without a UART"
+    elif [ "$qemu_status" != "$EXIT_STATUS_SUCCESS" ]; then
+        fail "$name" "QEMU status '$qemu_status' (see $log.gdb, $log.qemu)"
+    else
+        pass "$name (base $base, returned $result)"
+    fi
+}
+
+# Wrong magic (EAX zeroed at _start through GDB): kmain calls panic(). The serial
+# log ends with the panic message, and QEMU exits with status 35.
+test_bad_magic_panics() {
+    local name="Wrong magic: kmain calls panic(), the serial log ends with the panic message, status 35"
+    local start panic log="$TEST_DIR/bad-magic-panic" problem
+    start="$(symbol_addr _start)"
+    panic="$(function_addr valk::core::panic)"
+    if [ -z "$start" ] || [ -z "$panic" ]; then
+        fail "$name" "missing symbol (_start, valk::core::panic)"; return
+    fi
+
+    start_qemu_paused "$log" -device "$DEBUG_EXIT_DEVICE"
+    run_gdb "$log" \
+        "hbreak *$start if \$eax == $MB2_BOOT_MAGIC" \
+        'continue' \
+        'set $rax = 0' \
+        'delete' \
+        "hbreak *$panic" \
+        'continue' \
+        'printf "PANICCALL ret=0x%x\n", *(unsigned int *)$esp' \
+        'info symbol *(unsigned int *)$esp' \
+        'delete' \
+        'continue'
+    local gdb_status=$?
+    finish_qemu 10
+
+    local ret caller
+    ret="$(tagged_value "$log.gdb" PANICCALL ret)"
+    caller="$(grep -m1 ' in section ' "$log.gdb")"
+    if [ -z "$ret" ]; then
+        fail "$name" "panic() was not called (GDB status $gdb_status; see $log.gdb, $log.serial)"
+    elif [[ "$caller" != kmain* ]]; then fail "$name" "panic() called from '$caller', not kmain"
+    elif [ "$qemu_status" != "$EXIT_STATUS_FAILURE" ]; then
+        fail "$name" "QEMU status '$qemu_status' (see $log.gdb, $log.qemu)"
+    elif ! problem="$(check_serial_log "$log.serial" "$LOG_SERIAL_READY" "$LOG_MAGIC_WRONG" \
+                      "$LOG_PANIC_MAGIC")"; then
+        fail "$name" "$problem"
+    else
+        pass "$name (called from $caller)"
+    fi
+}
+
+# Without the isa-debug-exit device, as in `make run`, panic() must halt: wrong
+# magic, then GDB detaches and the machine runs on its own for 2 seconds. QEMU
+# must still be running, and a second GDB session must find the CPU stopped
+# right after a hlt instruction inside panic(), with interrupts disabled.
+test_panic_halts_without_device() {
+    local name="panic() without the device: the CPU halts inside panic() with IF = 0, QEMU keeps running"
+    local start panic log="$TEST_DIR/panic-halt"
+    start="$(symbol_addr _start)"
+    panic="$(function_addr valk::core::panic)"
+    if [ -z "$start" ] || [ -z "$panic" ]; then
+        fail "$name" "missing symbol (_start, valk::core::panic)"; return
+    fi
+
+    start_qemu_paused "$log"
+    run_gdb "$log" \
+        "hbreak *$start if \$eax == $MB2_BOOT_MAGIC" \
+        'continue' \
+        'set $rax = 0' \
+        'delete' \
+        "hbreak *$panic" \
+        'continue' \
+        'printf "PANICCALL ret=0x%x\n", *(unsigned int *)$esp' \
+        'delete' \
+        'detach'
+    local gdb_status=$?
+    sleep 2
+    local alive=no
+    if kill -0 "$qemu_pid" 2>/dev/null; then alive=yes; fi
+    run_gdb "$log.after" \
+        'printf "HALTED pc=0x%lx eflags=0x%lx prev=0x%x\n", $pc, $eflags, *(unsigned char *)($pc - 1)' \
+        'info symbol $pc'
+    finish_qemu 0
+
+    local called pc efl prev where
+    called="$(tagged_value "$log.gdb" PANICCALL ret)"
+    pc="$(tagged_value "$log.after.gdb" HALTED pc)"
+    efl="$(tagged_value "$log.after.gdb" HALTED eflags)"
+    prev="$(tagged_value "$log.after.gdb" HALTED prev)"
+    where="$(grep -m1 ' in section ' "$log.after.gdb")"
+    if [ -z "$called" ]; then
+        fail "$name" "panic() was not called (GDB status $gdb_status; see $log.gdb)"
+    elif [ "$alive" != yes ]; then fail "$name" "QEMU exited (see $log.qemu)"
+    elif [ -z "$pc" ]; then fail "$name" "second GDB session saw no state (see $log.after.gdb)"
+    elif [[ "$where" != valk::core::panic* ]]; then fail "$name" "CPU at $pc: '$where'"
+    elif (( prev != 0xf4 )); then fail "$name" "the byte before $pc is $prev, not hlt (0xf4)"
+    elif (( efl & 0x200 )); then fail "$name" "EFLAGS $efl has IF set"
+    else pass "$name (pc=$pc after hlt, EFLAGS=$efl)"
+    fi
+}
+
 # ---- Run ---------------------------------------------------------------------
 
 mkdir -p "$TEST_DIR"
@@ -541,6 +772,13 @@ test_check_x86_64_objects
 test_check_x86_64_rejects_truncation
 test_long_mode_detection qemu64 1
 test_long_mode_detection qemu32 0
+# 1.5
+test_runtime_memory_functions
+test_serial_boot_log qemu64 present
+test_serial_boot_log qemu32 absent
+test_boot_without_serial
+test_bad_magic_panics
+test_panic_halts_without_device
 
 echo "$tests_run tests, $failures failed"
 (( failures == 0 ))
