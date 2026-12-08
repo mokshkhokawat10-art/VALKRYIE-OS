@@ -17,7 +17,7 @@
 | Firmware | BIOS (SeaBIOS in QEMU) first; UEFI/OVMF is P2 | VGA text mode is available for early output |
 | Interrupt controller | 8259 PIC remapped to vectors 32–47, plus the 8254 PIT | Minimal and well documented. The APIC is P2 |
 | Output | Serial COM1 → VGA text → linear framebuffer | Serial is always available and can be scripted for automated tests |
-| C++ runtime | No exceptions, RTTI, global constructors, thread-safe statics or libstdc++. The 32-bit build also links no libgcc (§12) | No hosted runtime exists in the kernel. The linker script rejects global constructors |
+| C++ runtime | No exceptions, RTTI, global constructors, thread-safe statics or libstdc++. libgcc only in its no-red-zone build (§12) | No hosted runtime exists in the kernel. The linker script rejects global constructors |
 | Testing | Host unit tests for pure logic, plus headless QEMU boot tests (serial markers + `isa-debug-exit`) | Results can be reproduced without a display |
 
 ## 1. Overall architecture
@@ -97,7 +97,7 @@ Module-private headers live next to their `.cpp`. Only interfaces used by other 
 
 ## 3. Boot sequence
 
-**Day 1: 32-bit kernel (§12).**
+**Day 1: 32-bit kernel (§12), tag `day1-32bit`.**
 
 ```mermaid
 sequenceDiagram
@@ -113,7 +113,13 @@ sequenceDiagram
     K->>K: serial, check magic 0x36D76289, VGA, banner and boot log, signal completion, halt
 ```
 
-**After the x86_64 migration**, `_start` switches to long mode before it calls `kmain`:
+**After the x86_64 migration**, `_start` switches to long mode before it calls `kmain`.
+ROADMAP X.1 implements the steps up to the far jump (`boot/entry32.asm`). Until X.2,
+`long_mode_entry` (`boot/entry64.asm`) reloads the data segments, prints
+`boot: long mode active` on COM1 and halts. From the first instructions of `_start`,
+EDI holds the Multiboot2 magic and ESI the boot-information address. They are the
+first two arguments in the x86-64 System V ABI, and every bootstrap routine
+preserves them.
 
 ```mermaid
 sequenceDiagram
@@ -168,8 +174,11 @@ Long-mode support is detected with CPUID (`valk::arch::cpu_has_long_mode()`): le
 `0x80000000` must report at least `0x80000001` as the highest extended leaf, then
 leaf `0x80000001` EDX bit 29 (LM) must be set. The 32-bit kernel runs either way: it
 records the result in `valk::core::cpu_long_mode` (ROADMAP 1.4b) and logs it from
-ROADMAP 1.5. After the migration, a CPU without it gets an error on VGA and serial,
-and the bootstrap halts.
+ROADMAP 1.5. Since ROADMAP X.1, `_start` makes the same check in assembly before it
+touches paging. A CPU without long mode gets
+`PANIC: this CPU has no long mode; VALKRYIE needs an x86_64 CPU` on VGA row 0 and on
+COM1, and the failure status (QEMU exit 35) through isa-debug-exit. If the device is
+absent, the bootstrap halts.
 
 **`kmain` initialization order**
 
@@ -427,9 +436,9 @@ flowchart TB
 | Level | What | How |
 |---|---|---|
 | Host unit tests | Pure logic: bitmap allocator, formatting, ring buffer, tokenizer, USTAR parser | `tests/unit/`, built with host `g++`; the code under test has no hardware access |
-| Boot tests | Kernel reaches milestones | QEMU `-display none -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04`. The kernel prints markers and exits with a status code; a script checks both. QEMU's default CPU model is `qemu64`; the long-mode tests also boot under `-cpu qemu32` (ROADMAP 1.4b), and the whole suite runs under both from ROADMAP 1.7. VGA text memory is read through GDB, the CRTC cursor registers through the QEMU monitor's port I/O commands (`monitor o`, `monitor i`), and a normal boot saves a screenshot with `monitor screendump` (ROADMAP 1.6). The test of `make run`'s QEMU configuration reads the VM run state through QMP (ROADMAP 1.7) |
+| Boot tests | Kernel reaches milestones | QEMU `-display none -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04`. The kernel prints markers and exits with a status code; a script checks both. QEMU's default CPU model is `qemu64`; the long-mode tests also boot under `-cpu qemu32` (ROADMAP 1.4b), and the whole suite runs under both from ROADMAP 1.7. VGA text memory is read through GDB, the CRTC cursor registers through the QEMU monitor's port I/O commands (`monitor o`, `monitor i`), and a normal boot saves a screenshot with `monitor screendump` (ROADMAP 1.6). The test of `make run`'s QEMU configuration reads the VM run state through QMP (ROADMAP 1.7). While X.1 is done and X.2 is not, the kernel stops before `kmain`: the boot tests that need `kmain` print `PEND` (pending) under `-cpu qemu64` and `N/A` under `-cpu qemu32`. Both are counted apart from passes and failures, in the summary line |
 | Compile-time tests | Pure `constexpr` logic: address types, `phys_to_virt()` edge cases, the VGA screen logic | `tests/compile/*.cpp`, `static_assert` only; compiled with the 32-bit flags (`make check-i686`) and the x86_64 flags (`make check-x86_64`), never linked |
-| Portability check (until the migration) | The 32-bit kernel's C++ stays valid for x86_64 | `make check-x86_64` compiles every kernel C++ source to an object with the x86_64 flags, plus every header in `include/` on its own and the compile-time tests (compile only, `-Werror`). Part of `make test`, where boot tests also check that the objects are ELF64 and that a pointer stored in a `uint32_t` is rejected |
+| Portability checks | Headers and compile-time tests stay valid in both modes; until X.1, also the 32-bit kernel's C++ for x86_64 | `make check-x86_64` compiles every kernel C++ source to an object with the x86_64 flags, plus every header in `include/` on its own and the compile-time tests (compile only, `-Werror`); `make check-i686` compiles the headers and the compile-time tests with the 32-bit flags. Part of `make test`, where boot tests also check that the objects are ELF64 and that a pointer stored in a `uint32_t` is rejected |
 | Manual | Display, keyboard and mouse behaviour | `make run`; results are recorded in ROADMAP.md with evidence |
 
 ## 12. 32-bit first and the x86_64 migration
@@ -458,8 +467,9 @@ builds (`-print-multi-lib` lists `.` and `no-red-zone`). A `-m32` link with `-lg
 fails with "skipping incompatible libgcc.a" (checked 2026-12-06), and rebuilding the
 toolchain is ruled out. If GCC emits a call to a libgcc helper, such as `__udivdi3`
 for a 64-bit division, the link fails on the undefined symbol. We then implement
-that helper in `kernel/core/`, with a test. The migration links libgcc again and
-deletes those helpers.
+that helper in `kernel/core/`, with a test. Day 1 needed none. ROADMAP X.1 links the
+no-red-zone libgcc: the flags on the link line include `-mno-red-zone`, so the
+driver selects that multilib.
 
 **No paging on Day 1.** The 32-bit kernel addresses physical memory directly: it runs
 at 1 MiB, and VGA memory is at `0xB8000`. Paging would add page tables and a
@@ -494,14 +504,18 @@ Migrating before Day 2 means they are written once, for x86_64.
 1. Switch the build to the x86_64 column above, and restore the higher-half linker
    layout with a `.boot.bss` section for the page tables and boot stack. The 32-bit
    `_start` still runs first, assembled as `bits 32` code inside the 64-bit object.
-2. Add the long-mode switch to `_start` (§3).
+   (X.1, done.)
+2. Add the long-mode switch to `_start` (§3). Under `-cpu qemu32` the kernel now
+   stops with a "no long mode" error. (X.1, done.)
 3. Add the 64-bit entry: jump to the higher half, kernel stack, `call kmain`.
-   `phys_to_virt()` gains the higher-half offset.
-4. Run the Day 1 test suite again, unchanged. Under `-cpu qemu32` the kernel now
-   stops with a "no long mode" error.
+   `phys_to_virt()` gains the higher-half offset. (X.2.)
+4. Run the Day 1 boot tests again under `-cpu qemu64`. Their GDB probes move to the
+   x86-64 ABI (arguments in registers, 8-byte return addresses), and the expected
+   lines change only where the mode shows: the banner's CPU-mode label and the
+   `vga:` virtual address. (X.2.)
 
 What the migration changes: the `boot/` entry, `kernel.ld`, the Makefile flags
 (`CXXFLAGS` switches to `CXXFLAGS_X86_64`) and the two constants behind
-`phys_to_virt()`, with their Day 1 checks in `tests/compile/`; the libgcc
-replacements are deleted. Drivers and `kmain` should
-compile unchanged, and `make check-x86_64` checks that throughout Day 1.
+`phys_to_virt()`, with their Day 1 checks in `tests/compile/`. There are no libgcc
+replacements to delete. Drivers and `kmain` should compile unchanged, and
+`make check-x86_64` checked that throughout Day 1.

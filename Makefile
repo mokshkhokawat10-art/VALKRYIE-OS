@@ -27,6 +27,7 @@ GDB           ?= gdb
 # ---- Layout ------------------------------------------------------------------
 BUILD_DIR  := build
 KERNEL_ELF := $(BUILD_DIR)/valkryie.elf
+KERNEL_MAP := $(BUILD_DIR)/valkryie.map
 ISO        := $(BUILD_DIR)/valkryie.iso
 ISO_ROOT   := $(BUILD_DIR)/iso_root
 LDSCRIPT   := linker/kernel.ld
@@ -64,13 +65,15 @@ CXXFLAGS_COMMON := -std=c++20 $(OPT) -g \
                    -fno-omit-frame-pointer -fno-asynchronous-unwind-tables \
                    -mgeneral-regs-only
 
-# Mode flags (docs/ARCHITECTURE.md §12). The kernel is built for 32-bit
-# protected mode until the x86_64 migration switches it to CXXFLAGS_X86_64.
-# Until then `make check-x86_64` compiles the same C++ with the x86_64 flags.
+# Mode flags (docs/ARCHITECTURE.md §12). Since the x86_64 migration (ROADMAP
+# X.1) the kernel is built with CXXFLAGS_X86_64: no red zone (an interrupt would
+# overwrite it), and -mcmodel=kernel for code linked in the top 2 GiB.
+# CXXFLAGS_I686 remains for `make check-i686`, which keeps the headers and the
+# compile-time tests valid in 32-bit mode.
 CXXFLAGS_I686   := -m32 -march=i686
 CXXFLAGS_X86_64 := -m64 -mno-red-zone -mcmodel=kernel
 
-CXXFLAGS := $(CXXFLAGS_COMMON) $(CXXFLAGS_I686)
+CXXFLAGS := $(CXXFLAGS_COMMON) $(CXXFLAGS_X86_64)
 
 WARNINGS := -Wall -Wextra -Wshadow -Wnon-virtual-dtor -Wold-style-cast \
             -Wnull-dereference -Wformat=2 -Wimplicit-fallthrough \
@@ -81,7 +84,8 @@ endif
 
 INCLUDES  := -Iinclude
 CPPFLAGS  := $(INCLUDES) -MMD -MP
-NASMFLAGS := -f elf32 -g -F dwarf -w+all -Iinclude/
+# elf64 objects; the bootstrap's 32-bit code is assembled with `bits 32` in them.
+NASMFLAGS := -f elf64 -g -F dwarf -w+all -Iinclude/
 ifeq ($(WERROR),1)
 NASMFLAGS += -Werror
 endif
@@ -90,12 +94,15 @@ endif
 CHECK_I686_FLAGS   := $(INCLUDES) $(CXXFLAGS_COMMON) $(CXXFLAGS_I686) $(WARNINGS)
 CHECK_X86_64_FLAGS := $(INCLUDES) $(CXXFLAGS_COMMON) $(CXXFLAGS_X86_64) $(WARNINGS)
 
-# The x86_64-elf driver passes no linker emulation for -m32, so elf_i386 is
-# named explicitly. No -lgcc: only 64-bit libgcc is installed (ARCHITECTURE.md §12).
-LDFLAGS := -T $(LDSCRIPT) -nostdlib -static -no-pie -Wl,-m,elf_i386 \
+# max-page-size=0x1000: x86_64 ld aligns segments in the file to its larger
+# default page size, which would push the Multiboot2 header past the first
+# 32 KiB of the file, where GRUB searches for it. -lgcc: CXXFLAGS on the link
+# line include -mno-red-zone, so the driver picks the no-red-zone libgcc
+# multilib (ARCHITECTURE.md §12; checked by the boot tests).
+LDFLAGS := -T $(LDSCRIPT) -nostdlib -static -no-pie \
            -Wl,-z,max-page-size=0x1000 -Wl,-z,noexecstack \
-           -Wl,--build-id=none -Wl,-Map=$(BUILD_DIR)/valkryie.map
-LDLIBS  :=
+           -Wl,--build-id=none -Wl,-Map=$(KERNEL_MAP)
+LDLIBS  := -lgcc
 
 # ---- QEMU --------------------------------------------------------------------
 # -no-reboot/-no-shutdown: stop on triple fault instead of rebooting in a loop.
@@ -127,12 +134,12 @@ $(BUILD_DIR)/%.asm.o: %.asm
 	$(NASM) $(NASMFLAGS) -MD $(@:.o=.d) -MP $< -o $@
 
 # ---- Portability checks (docs/ARCHITECTURE.md §11, §12) ------------------------
-# Compile only, never linked: the x86_64 link needs the higher-half linker script
-# of the migration. check-x86_64 compiles every kernel C++ source to an object
-# with the x86_64 flags. That is a full compile, because only the assembler checks
+# Compile only, never linked. check-x86_64 compiles every kernel C++ source to an
+# object with the x86_64 flags, the kernel's flags since ROADMAP X.1, into its
+# own directory. That is a full compile, because only the assembler checks
 # inline-asm operand sizes. Both checks compile every header in include/ on its
 # own (it must include what it uses, and is checked before any .cpp includes it)
-# and the compile-time tests. The kernel build compiles the sources for i686.
+# and the compile-time tests, which therefore still hold in 32-bit mode.
 check-i686:   CHECK_MODE  := i686
 check-i686:   CHECK_FLAGS := $(CHECK_I686_FLAGS)
 check-x86_64: CHECK_MODE  := x86_64
@@ -171,14 +178,14 @@ run: $(ISO)
 debug: $(ISO)
 	@echo "QEMU paused, GDB stub on :1234. In another shell:"
 	@echo "  $(GDB) -ex 'set architecture i386:x86-64' -ex 'file $(KERNEL_ELF)' -ex 'target remote :1234'"
-	@echo "(the stub always reports 64-bit registers, so the architecture is set before the 32-bit ELF loads)"
+	@echo "(across the 32-to-64-bit switch use hbreak on symbols; 'set architecture i386' only to disassemble 32-bit code)"
 	$(QEMU) -cdrom $< -cpu $(QEMU_CPU) $(QEMU_FLAGS) $(QEMU_EXTRA) -s -S
 
 # Portability checks first, then the headless boot tests: no window, stdin
 # detached, every QEMU run under a timeout. Each boot test runs once per model in
 # TEST_CPUS; QEMU_FLAGS goes along for the test of `make run`'s configuration.
 test: $(ISO) check-i686 check-x86_64
-	KERNEL_ELF='$(KERNEL_ELF)' ISO='$(ISO)' GRUB_CFG='$(GRUB_CFG)' TEST_DIR='$(BUILD_DIR)/test' \
+	KERNEL_ELF='$(KERNEL_ELF)' KERNEL_MAP='$(KERNEL_MAP)' ISO='$(ISO)' GRUB_CFG='$(GRUB_CFG)' TEST_DIR='$(BUILD_DIR)/test' \
 	TEST_CPUS='$(TEST_CPUS)' QEMU_FLAGS='$(QEMU_FLAGS)' XORRISO='$(XORRISO)' \
 	QEMU='$(QEMU)' GDB='$(GDB)' READELF='$(READELF)' NM='$(NM)' GRUB_FILE='$(GRUB_FILE)' \
 	CXX='$(CXX)' CHECK_I686_FLAGS='$(CHECK_I686_FLAGS)' CHECK_X86_64_FLAGS='$(CHECK_X86_64_FLAGS)' \

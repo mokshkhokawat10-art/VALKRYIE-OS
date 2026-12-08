@@ -16,8 +16,8 @@ unverified claims.
 |---|---|
 | Target | Day 1: 32-bit protected mode, paging off. Then the x86_64 migration to long mode (ARCHITECTURE.md §12). Single CPU, QEMU `qemu-system-x86_64` |
 | Kernel | Monolithic. Day 1: linked and loaded at 1 MiB. After the migration: higher-half, linked at `0xFFFFFFFF80000000`, loaded at 1 MiB physical |
-| Boot | GRUB 2 → Multiboot2 → **32-bit protected-mode** `_start` (`boot/`) → `kmain`; the migration adds our own long-mode switch |
-| Toolchain | `x86_64-elf-g++` (C++20; `-m32` until the migration), `nasm -f elf32` (later `-f elf64`), GNU ld via g++, GNU Make, all inside WSL2 Ubuntu |
+| Boot | GRUB 2 → Multiboot2 → **32-bit protected-mode** `_start` (`boot/entry32.asm`) → our own long-mode switch (ROADMAP X.1) → `kmain` (64-bit from X.2; until then the bootstrap prints `boot: long mode active` and halts) |
+| Toolchain | `x86_64-elf-g++` (C++20; x86_64 flags since ROADMAP X.1, `-m32` only in `make check-i686`), `nasm -f elf64`, GNU ld via g++ with the no-red-zone libgcc, GNU Make, all inside WSL2 Ubuntu. Day 1's 32-bit build is tag `day1-32bit` |
 | Docs | Plan: [docs/ROADMAP.md](docs/ROADMAP.md) · Design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · Tools: [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) |
 
 ## Commands
@@ -37,7 +37,7 @@ in the `Ubuntu-24.04` distro. From Windows, prefix commands with
 | `make debug` | QEMU paused with a GDB stub on `:1234`; prints the GDB command to use |
 | `make test` | `check-i686` and `check-x86_64`, then the headless boot tests (`tests/boot/boot_test.sh`), each boot test once per CPU model in `TEST_CPUS` (default `qemu64 qemu32`); exit 0 only if all pass |
 | `make check-x86_64` | Compile every kernel C++ source (to objects, never linked), every header in `include/` on its own and the compile-time tests with the x86_64 flags |
-| `make check-i686` | Compile every header on its own and the compile-time tests with the kernel's 32-bit flags |
+| `make check-i686` | Compile every header on its own and the compile-time tests with Day 1's 32-bit flags |
 | `make check-toolchain` | Verify that the required tools are installed |
 | `make clean` | Remove `build/` |
 | `make CROSS=` | Fallback: host GCC instead of the cross compiler |
@@ -61,9 +61,9 @@ as `static_assert`s; both portability checks compile them, so they hold in both 
 
 ### Freestanding C++ (enforced by the Makefile and `linker/kernel.ld`)
 
-- Flags: `-ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -fno-stack-protector -mgeneral-regs-only -fno-pic -fno-pie`, plus `-m32 -march=i686` for the 32-bit kernel or `-mno-red-zone -mcmodel=kernel` for x86_64. Change them only with a documented reason.
-- The 32-bit kernel links no libgcc (only 64-bit libgcc is installed). If the link asks for a helper such as `__udivdi3`, implement it in `kernel/core/` with a test (ARCHITECTURE.md §12).
-- Keep C++ independent of pointer width (fixed-width integers, `uintptr_t`, `PhysAddr` is 64-bit). `make check-x86_64` enforces this until the migration. The only mode-specific C++ is the two constants in `include/memory/phys_map.hpp` and the banner's CPU-mode label in `kernel/core/kmain.cpp`, selected by `sizeof(void*)` (ARCHITECTURE.md §12). On i686, a 64-bit `/` or `%` by a variable (for example on a `PhysAddr` value) calls `__udivdi3`/`__umoddi3`, which the link cannot resolve; division by a constant is inlined (checked 2026-12-06). Prefer shifts and power-of-two masks.
+- Flags: `-ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -fno-stack-protector -mgeneral-regs-only -fno-pic -fno-pie`, plus `-mno-red-zone -mcmodel=kernel` for the kernel (x86_64), and `-m32 -march=i686` for `make check-i686`. Change them only with a documented reason.
+- The kernel links the no-red-zone libgcc: the link line carries `-mno-red-zone`, which selects that multilib, and a boot test checks the link map. Only 64-bit libgcc is installed, so Day 1's 32-bit kernel linked none (ARCHITECTURE.md §12).
+- Keep C++ independent of pointer width (fixed-width integers, `uintptr_t`, `PhysAddr` is 64-bit). The kernel build is x86_64 since X.1; `make check-i686` keeps the headers and the compile-time tests valid in 32-bit mode. The only mode-specific C++ is the two constants in `include/memory/phys_map.hpp` and the banner's CPU-mode label in `kernel/core/kmain.cpp`, selected by `sizeof(void*)` (ARCHITECTURE.md §12). On i686, a 64-bit `/` or `%` by a variable (for example on a `PhysAddr` value) calls `__udivdi3`/`__umoddi3`, which the link cannot resolve; division by a constant is inlined (checked 2026-12-06). Prefer shifts and power-of-two masks.
 - Headers: only the compiler-provided `<stdint.h> <stddef.h> <stdarg.h> <limits.h>` plus project headers. No `<cstdio> <cstdlib> <string> <vector> <iostream> <new> <compare> <type_traits> <cpuid.h>`. For type traits use GCC's built-ins (`__is_same`, `__is_convertible`, …). Placement new and similar helpers live in `include/lib/`.
 - **No dynamic initialization of globals.** Use `constexpr`/`constinit`, or an explicit `init()` called from `kmain`. The link fails if `.init_array`/`.ctors` is non-empty.
 - No exceptions, `dynamic_cast` or `typeid`. No floating point or SIMD: that state is not saved on interrupts.
@@ -119,7 +119,7 @@ Do not rewrite working modules without a clear technical reason. Keep explanatio
 
 - Claude Code runs on Windows. Never install or change system software (WSL distros, apt packages, VS Code extensions) without explicit permission.
 - Line endings are LF (`.gitattributes`). Do not introduce CRLF into sources, scripts or the Makefile.
-- GDB with QEMU: `qemu-system-x86_64`'s stub always reports 64-bit registers. With the 32-bit kernel, run `set architecture i386:x86-64` *before* loading the ELF, or GDB fails with `Remote 'g' packet reply is too long` (verified in ROADMAP 1.3; `make debug` prints the command). Across the later 32→64-bit switch, use `hbreak` on a 64-bit symbol.
+- GDB with QEMU: `qemu-system-x86_64`'s stub always reports 64-bit registers. With a 32-bit ELF (Day 1), run `set architecture i386:x86-64` *before* loading it, or GDB fails with `Remote 'g' packet reply is too long` (verified in ROADMAP 1.3; `make debug` prints the command, harmless with the 64-bit ELF). Since X.1 GDB decodes the 32-bit bootstrap (`_start` up to the far jump) as 64-bit code: absolute memory operands appear as RIP-relative with wrong targets. Run `set architecture i386` only to disassemble it, then back to `i386:x86-64` (checked 2026-12-08). Hardware breakpoints (`hbreak`) on `_start` and `long_mode_entry` work across the switch (the X.1 boot tests use them).
 - Triple faults: `make run QEMU_EXTRA="-d int,cpu_reset -D build/qemu.log"`. With
   `make run`'s `-no-reboot -no-shutdown`, a triple fault stops the VM but QEMU keeps
   running (QMP status `shutdown`, verified in ROADMAP 1.7), so a frozen window or a

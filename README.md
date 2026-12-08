@@ -23,7 +23,7 @@ is a demonstrable prototype built in a seven-day sprint.
 | Feature | Priority | Status |
 |---|---|---|
 | Multiboot2 boot via GRUB into a 32-bit protected-mode kernel | P0 | Planned |
-| x86_64 migration: own long-mode switch, higher-half kernel | P0 | Planned |
+| x86_64 migration: own long-mode switch, higher-half kernel | P0 | In progress: x86_64 build and long-mode switch (X.1); 64-bit `kmain` next (X.2) |
 | Serial, VGA text and framebuffer consoles | P0 | In progress: serial and VGA text output |
 | GDT, IDT, CPU exception reporting, PIC + PIT interrupts | P0 | Planned |
 | PS/2 keyboard driver | P0 | Planned |
@@ -47,7 +47,7 @@ P0 = essential · P1 = important · P2 = stretch. See [docs/ROADMAP.md](docs/ROA
 | Assembly | NASM |
 | Architecture | x86: 32-bit protected mode first, then x86_64 |
 | Bootloader / protocol | GRUB 2 / Multiboot2 |
-| Compiler | `x86_64-elf` GCC cross compiler (`-m32` for the 32-bit kernel) |
+| Compiler | `x86_64-elf` GCC cross compiler (`-mno-red-zone -mcmodel=kernel`; Day 1's 32-bit kernel, tag `day1-32bit`, used `-m32`) |
 | Build | GNU Make |
 | Environment | Windows 11 + WSL2 (Ubuntu) + Visual Studio Code |
 | Emulator / debugger | QEMU / GDB |
