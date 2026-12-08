@@ -11,9 +11,10 @@
 
 namespace valk::core {
 
-// Whether the CPU supports x86_64 long mode. Recorded only: the 32-bit kernel
-// runs either way (ARCHITECTURE.md §3). External linkage so the boot tests can
-// read it through GDB as well as in the serial log.
+// Whether the CPU supports x86_64 long mode. Since the x86_64 migration kmain
+// runs only on a CPU that has it (boot/entry32.asm stops otherwise); the value
+// is the record the boot log prints (ARCHITECTURE.md §3). External linkage so
+// the boot tests can read it through GDB as well as in the serial log.
 constinit bool cpu_long_mode = false;
 
 }  // namespace valk::core

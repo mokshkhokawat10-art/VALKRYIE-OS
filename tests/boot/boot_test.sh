@@ -59,14 +59,17 @@
 #         long_mode_entry the CPU is in long mode (CR0.PG, CR4.PAE, EFER.LME and
 #         LMA, CR3 = boot_pml4, 64-bit CS), exactly the 0-1 GiB identity and the
 #         0xFFFFFFFF80000000 alias are mapped, the code at kmain's link address
-#         equals the ELF, and EDI/ESI hold GRUB's EAX/EBX; without the device
-#         the CPU halts in long mode. Under qemu32: the bootstrap reports that
+#         equals the ELF, and EDI/ESI hold GRUB's EAX/EBX (X.1's halt in long
+#         mode is gone since X.2). Under qemu32: the bootstrap reports that
 #         the CPU has no long mode on serial and VGA, with paging never enabled,
-#         and ends with status 35, or halts without the device. The make run
-#         test of 1.7 expects the X.1 boot log. Tests that need kmain cannot run
-#         in X.1 (kmain is called from X.2): each is reported, with its reason,
-#         as pending under qemu64 and as not applicable under qemu32, where the
-#         kernel stops before kmain. Neither counts as passed.
+#         and ends with status 35, or halts without the device.
+#   X.2   The bootstrap jumps to the higher half and calls kmain on the kernel
+#         stack with the x86-64 System V convention, so the tests of 1.4a-1.6
+#         run again under qemu64. Their GDB probes read arguments from RDI/RSI
+#         and 8-byte return addresses, and the expected lines show the mode:
+#         the banner label and the 64-bit virtual address of the VGA buffer.
+#         Under qemu32 the kernel stops in the bootstrap, before kmain, so
+#         those tests are reported as not applicable there, never as passed.
 
 set -u -o pipefail
 
@@ -103,20 +106,19 @@ readonly COM1_PORT=0x3f8
 # Serial log lines (extended regular expressions, kernel/core/kmain.cpp).
 readonly LOG_SERIAL_READY='serial: COM1 ready \(16550, 115200 8N1\)'
 readonly LOG_SERIAL_MISSING='serial: no UART at COM1, logging to VGA only'
-readonly LOG_VGA_READY='vga: 80x25 text, buffer at phys 0x000B8000, virt 0x000B8000'
+readonly LOG_VGA_READY='vga: 80x25 text, buffer at phys 0x000B8000, virt 0xFFFFFFFF800B8000'
 readonly LOG_MAGIC_OK='boot: Multiboot2 magic 0x36D76289 ok, boot info at 0x[0-9A-F]{8}'
 readonly LOG_MAGIC_WRONG='boot: Multiboot2 magic 0x00000000 is wrong, expected 0x36D76289'
 readonly LOG_COMPLETE='kmain: initialization complete'
 readonly LOG_PANIC_MAGIC='PANIC: wrong Multiboot2 magic'
-# X.1: the line the 64-bit code prints, and the bootstrap's error without long mode.
-readonly LOG_LONG_MODE='boot: long mode active'
+# X.1: the bootstrap's error without long mode.
 readonly LOG_NO_LONG_MODE='PANIC: this CPU has no long mode; VALKRYIE needs an x86_64 CPU'
 # The banner: 78-column rules, the title with the CPU mode right-aligned to
 # column 78, the tagline, and an empty line.
 readonly LOG_BANNER_RULE='={78}'
 readonly -a LOG_BANNER=(
     "$LOG_BANNER_RULE"
-    '  VALKRYIE OS 0\.1\.0 {33}x86, 32-bit protected mode'
+    '  VALKRYIE OS 0\.1\.0 {35}x86_64, 64-bit long mode'
     '  Experimental hobby operating system\. Freestanding C\+\+20, booted by GRUB 2\.'
     "$LOG_BANNER_RULE"
     ''
@@ -130,8 +132,11 @@ LOG_NORMAL_BOOT=()
 readonly KNOWN_CPUS="qemu64 qemu32"
 
 # VGA text mode (drivers/vga/vga_text.cpp, include/drivers/vga_text.hpp).
-readonly VGA_BUFFER=0xb8000
+readonly VGA_BUFFER=0xb8000          # physical; GDB dumps it through the identity map
 readonly VGA_BUFFER_END=0xb8fa0      # 80 x 25 cells of 2 bytes
+# The address kmain gives the driver: phys_to_virt(0xB8000), in the higher half.
+printf -v VGA_BUFFER_VIRT '0x%x' $(( KERNEL_VIRT_BASE + VGA_BUFFER ))
+readonly VGA_BUFFER_VIRT
 readonly VGA_COLUMNS=80
 readonly VGA_ROWS=25
 readonly VGA_CURSOR_FIRST_LINE=14    # CRTC 0x0A bits 0-4; bit 5 set = cursor off
@@ -144,8 +149,7 @@ readonly ATTR_ERROR=0c               # light red on black: the bootstrap's error
 
 failures=0
 tests_run=0
-pending_count=0          # results not run until ROADMAP X.2; never counted as passed
-not_applicable_count=0   # results that cannot apply to the CPU model under test
+not_applicable_count=0   # results that cannot apply to the CPU model under test; never passed
 RESULT_TAG=""   # "[<model>] " while the boot tests of one CPU model run
 
 pass() { tests_run=$((tests_run + 1)); printf 'PASS  %s%s\n' "$RESULT_TAG" "$1"; }
@@ -153,12 +157,8 @@ fail() {
     tests_run=$((tests_run + 1)); failures=$((failures + 1))
     printf 'FAIL  %s%s\n      %s\n' "$RESULT_TAG" "$1" "$2"
 }
-# A test that is not run, with the number of results it reports and why.
-# Usage: pending <function> <results> <reason>; not_applicable <function> <results> <reason>
-pending() {
-    pending_count=$((pending_count + $2))
-    printf 'PEND  %s%s (%d): %s\n' "$RESULT_TAG" "$1" "$2" "$3"
-}
+# A test that cannot apply to the CPU model under test, with the number of
+# results it reports and why. Usage: not_applicable <function> <results> <reason>
 not_applicable() {
     not_applicable_count=$((not_applicable_count + $2))
     printf 'N/A   %s%s (%d): %s\n' "$RESULT_TAG" "$1" "$2" "$3"
@@ -185,9 +185,9 @@ check_cpu_models() {
 # Selects CPU model <cpu> for the boot tests that follow: the -cpu option that
 # the QEMU helpers pass, the expected CPUID result and boot log, the result tag
 # and the log directory. qemu64 reports long mode (CPUID 0x80000001, EDX bit
-# 29); qemu32 does not. In X.1 the boot log is one line: the 64-bit code's
-# marker under qemu64, the bootstrap's error under qemu32. LOG_CPU_LINE is the
-# line kmain prints, for the tests that need kmain (ROADMAP X.2).
+# 29); qemu32 does not. Under qemu64 the boot log is kmain's (ROADMAP X.2);
+# under qemu32 it is the bootstrap's error line (X.1), and kmain never runs, so
+# there is no CPU line.
 TEST_CPU=""
 CPU_LONG_MODE=""
 BOOT_DIR=""
@@ -195,8 +195,9 @@ set_cpu_model() {
     TEST_CPU=$1
     case $1 in
         qemu64) CPU_LONG_MODE=1; LOG_CPU_LINE='cpu: long mode present'
-                LOG_NORMAL_BOOT=("$LOG_LONG_MODE") ;;
-        qemu32) CPU_LONG_MODE=0; LOG_CPU_LINE='cpu: long mode absent'
+                LOG_NORMAL_BOOT=("${LOG_BANNER[@]}" "$LOG_SERIAL_READY" "$LOG_VGA_READY"
+                                 "$LOG_MAGIC_OK" "$LOG_CPU_LINE" "$LOG_COMPLETE") ;;
+        qemu32) CPU_LONG_MODE=0; LOG_CPU_LINE=''
                 LOG_NORMAL_BOOT=("$LOG_NO_LONG_MODE") ;;
     esac
     RESULT_TAG="[$1] "
@@ -737,12 +738,15 @@ test_boot_exit_status() {
     fi
 }
 
-# One boot, stopped at _start and then at kmain's first instruction. Reports
-# three results: stack, GDT and segments, arguments and EFLAGS.
+# One boot, stopped at _start and then at kmain's first instruction, in the
+# higher half. Reports three results: stack, GDT and segments, arguments and
+# EFLAGS. x86-64 System V: the arguments are in RDI and RSI, and at a
+# function's first instruction RSP + 8 is 16-byte aligned (the call pushed an
+# 8-byte return address). RBP = 0 ends the frame-pointer chain (ROADMAP X.2).
 test_kmain_entry_state() {
-    local n_stack="kmain entry: ESP inside the kernel stack, 16-byte aligned at the call"
-    local n_gdt="kmain entry: GDTR = boot_gdt, CS = 0x08 and data segments = 0x10, flat 4 GiB"
-    local n_args="kmain entry: arguments = GRUB's EAX and EBX; EFLAGS IF = 0 and DF = 0"
+    local n_stack="kmain entry: RSP inside the kernel stack, 16-byte aligned at the call (RSP + 8); RBP = 0"
+    local n_gdt="kmain entry: GDTR = boot_gdt; CS = 0x08, 64-bit (L = 1, D = 0); data segments = 0x10; base 0, limit 4 GiB"
+    local n_args="kmain entry: RDI = GRUB's EAX and RSI = GRUB's EBX, zero-extended; EFLAGS IF = 0 and DF = 0"
     local start kmain bottom top gdt log="$BOOT_DIR/kmain-entry"
     start="$(symbol_addr _start)"; kmain="$(symbol_addr kmain)"
     bottom="$(symbol_addr kernel_stack_bottom)"; top="$(symbol_addr kernel_stack_top)"
@@ -758,31 +762,35 @@ test_kmain_entry_state() {
         'continue' \
         'printf "START eax=0x%lx ebx=0x%lx\n", $eax, $ebx' \
         'delete' \
-        'hbreak *kmain' \
+        "hbreak *$kmain" \
         'continue' \
-        'printf "KMAIN pc=0x%lx esp=0x%lx arg0=0x%x arg1=0x%x\n", $pc, $esp, *(unsigned int *)($esp + 4), *(unsigned int *)($esp + 8)' \
+        'printf "KMAIN pc=0x%lx rsp=0x%lx rbp=0x%lx rdi=0x%lx rsi=0x%lx eflags=0x%lx\n", $pc, $rsp, $rbp, $rdi, $rsi, $eflags' \
         'monitor info registers'
     local gdb_status=$?
     finish_qemu 0
 
-    local s_eax s_ebx pc esp arg0 arg1
+    local s_eax s_ebx pc rsp rbp rdi rsi efl
     s_eax="$(tagged_value "$log.gdb" START eax)"; s_ebx="$(tagged_value "$log.gdb" START ebx)"
-    pc="$(tagged_value "$log.gdb" KMAIN pc)"; esp="$(tagged_value "$log.gdb" KMAIN esp)"
-    arg0="$(tagged_value "$log.gdb" KMAIN arg0)"; arg1="$(tagged_value "$log.gdb" KMAIN arg1)"
+    pc="$(tagged_value "$log.gdb" KMAIN pc)"; rsp="$(tagged_value "$log.gdb" KMAIN rsp)"
+    rbp="$(tagged_value "$log.gdb" KMAIN rbp)"; efl="$(tagged_value "$log.gdb" KMAIN eflags)"
+    rdi="$(tagged_value "$log.gdb" KMAIN rdi)"; rsi="$(tagged_value "$log.gdb" KMAIN rsi)"
     if [ -z "$pc" ] || [ -z "$s_eax" ] || (( pc != kmain )); then
-        local why="did not stop at kmain (GDB status $gdb_status; see $log.gdb, $log.qemu)"
+        local why="did not stop at kmain $kmain (GDB status $gdb_status; see $log.gdb, $log.qemu)"
         fail "$n_stack" "$why"; fail "$n_gdt" "$why"; fail "$n_args" "$why"; return
     fi
 
-    # Stack: the call pushed the return address, so ESP + 4 is the caller's ESP.
-    if (( esp < bottom || esp >= top )); then fail "$n_stack" "ESP $esp outside $bottom-$top"
-    elif (( (esp + 4) % 16 != 0 )); then fail "$n_stack" "ESP + 4 = $((esp + 4)) not 16-byte aligned"
-    else pass "$n_stack (ESP=$esp, $((top - esp)) bytes used)"
+    # Stack. Both ends are higher-half addresses, negative in bash's 64-bit
+    # arithmetic, so the signed comparisons keep their order.
+    if (( rsp < bottom || rsp >= top )); then fail "$n_stack" "RSP $rsp outside $bottom-$top"
+    elif (( (rsp + 8) & 15 )); then fail "$n_stack" "RSP + 8 = $(printf '0x%x' $((rsp + 8))) not 16-byte aligned"
+    elif (( rbp != 0 )); then fail "$n_stack" "RBP = $rbp, expected 0"
+    else pass "$n_stack (RSP=$rsp, $((top - rsp)) bytes used, RBP=$rbp)"
     fi
 
-    # GDT and segments, from QEMU's register dump: "GDT=     <base> <limit>" and
-    # "CS =<selector> <base> <limit> <flags> ...".
-    local gdt_base gdt_limit problems="" seg line sel base limit want
+    # GDT and segments, from QEMU's register dump in 64-bit mode: "GDT= <base>
+    # <limit>" and "CS =<selector> <base> <limit> <flags> ...", bases in 16
+    # digits. CS flags: L (bit 21) = 1 and D (bit 22) = 0, as in test_long_mode_switch.
+    local gdt_base gdt_limit problems="" seg line sel base limit flags want
     read -r gdt_base gdt_limit <<< "$(grep -m1 '^GDT=' "$log.gdb" | sed 's/^GDT=//')"
     if [ -z "${gdt_base:-}" ]; then problems+=" no GDT line in the register dump;"
     else
@@ -791,25 +799,26 @@ test_kmain_entry_state() {
     fi
     for seg in CS DS ES FS GS SS; do
         line="$(grep -m1 -E "^$seg *=" "$log.gdb" | sed -E 's/^[A-Z]+ *=//')"
-        read -r sel base limit _ <<< "$line"
+        sel="" base="" limit="" flags=""
+        read -r sel base limit flags _ <<< "$line"
         if [ "$seg" = CS ]; then want=0008; else want=0010; fi
-        if [ "${sel:-}" != "$want" ] || [ "${base:-}" != 00000000 ] || [ "${limit:-}" != ffffffff ]; then
+        if [ "$sel" != "$want" ] || [[ ! $base =~ ^0+$ ]] || [ "$limit" != ffffffff ]; then
             problems+=" $seg = '${sel:-?} ${base:-?} ${limit:-?}';"
+        elif [ "$seg" = CS ] && { [[ ! $flags =~ ^[0-9a-f]{8}$ ]] || (( ((0x$flags >> 21) & 3) != 1 )); }; then
+            problems+=" CS flags '$flags' (expected L = 1, D = 0);"
         fi
     done
     if [ -n "$problems" ]; then fail "$n_gdt" "$problems"
     else pass "$n_gdt (GDT=0x$gdt_base limit 0x$gdt_limit)"
     fi
 
-    # Arguments and EFLAGS (IF = bit 9, DF = bit 10).
-    local efl
-    efl="$(grep -m1 -o 'EFL=[0-9a-f]*' "$log.gdb" | sed 's/EFL=/0x/')"
-    if (( arg0 != MB2_BOOT_MAGIC || arg0 != s_eax )); then
-        fail "$n_args" "magic argument $arg0, EAX at _start $s_eax"
-    elif (( arg1 != s_ebx )); then fail "$n_args" "boot info argument $arg1, EBX at _start $s_ebx"
-    elif [ -z "$efl" ]; then fail "$n_args" "no EFL in the register dump"
+    # Arguments, all 64 bits, and EFLAGS (IF = bit 9, DF = bit 10).
+    if (( s_eax != MB2_BOOT_MAGIC || rdi != s_eax )); then
+        fail "$n_args" "RDI $rdi, EAX at _start $s_eax"
+    elif (( rsi != s_ebx )); then fail "$n_args" "RSI $rsi, EBX at _start $s_ebx"
+    elif [ -z "$efl" ]; then fail "$n_args" "no EFLAGS"
     elif (( efl & 0x600 )); then fail "$n_args" "EFLAGS $efl has IF or DF set"
-    else pass "$n_args (magic=$arg0 boot_info=$arg1 EFLAGS=$efl)"
+    else pass "$n_args (RDI=$rdi RSI=$rsi EFLAGS=$efl)"
     fi
 }
 
@@ -848,13 +857,13 @@ test_debug_exit_without_device() {
     if [ -z "$func" ]; then fail "$name" "no valk::drivers::qemu_debug_exit symbol"; return; fi
 
     # No -device isa-debug-exit, as in `make run`. At the function's first
-    # instruction [ESP] is the return address and [ESP + 4] the code argument.
+    # instruction [RSP] is the 8-byte return address and DIL the code argument.
     start_qemu_paused "$log"
     run_gdb "$log" \
         "hbreak *$func" \
         'continue' \
-        'printf "EXITCALL code=0x%x ret=0x%x\n", *(unsigned char *)($esp + 4), *(unsigned int *)$esp' \
-        'set $ret = *(unsigned int *)$esp' \
+        'printf "EXITCALL code=0x%x ret=0x%lx\n", $rdi & 0xff, *(unsigned long *)$rsp' \
+        'set $ret = *(unsigned long *)$rsp' \
         'delete' \
         'hbreak *$ret' \
         'continue' \
@@ -917,13 +926,13 @@ test_check_x86_64_rejects_truncation() {
 }
 
 # Stops when kmain calls qemu_debug_exit (after the CPUID check) and reads
-# valk::core::cpu_long_mode, which must be the CPU model's expected value (1
-# under qemu64, 0 under qemu32). Then the boot must still end with status 33: a
-# CPU without long mode is not an error for the 32-bit kernel.
+# valk::core::cpu_long_mode, which must be the CPU model's expected value. Since
+# X.2 kmain runs only under qemu64 (a CPU without long mode stops in the
+# bootstrap): the value is 1, and the boot then ends with status 33.
 test_long_mode_detection() {
     local expected=$CPU_LONG_MODE word=absent
     if (( expected )); then word=present; fi
-    local name="Long mode $word (cpu_long_mode = $expected); boot still ends with status 33"
+    local name="Long mode $word (cpu_long_mode = $expected); boot ends with status 33"
     local func flag log="$BOOT_DIR/long-mode"
     func="$(function_addr valk::drivers::qemu_debug_exit)"
     flag="$(object_addr valk::core::cpu_long_mode)"
@@ -956,7 +965,8 @@ test_long_mode_detection() {
 # ---- ROADMAP 1.5 -------------------------------------------------------------
 
 # The C runtime memory functions are defined in the kernel, and their objects
-# (i686 and x86_64) carry no relocation outside debug information. A call or jump
+# (the kernel's and check-x86_64's, both x86_64 since ROADMAP X.1) carry no
+# relocation outside debug information. A call or jump
 # to any global symbol needs one (GAS keeps relocations against global ELF
 # symbols), so this also rules out GCC turning a loop back into a call to memset
 # or memcpy.
@@ -1003,14 +1013,14 @@ test_boot_without_serial() {
     func="$(function_addr valk::drivers::Uart16550::init)"
     if [ -z "$func" ]; then fail "$name" "no valk::drivers::Uart16550::init symbol"; return; fi
 
-    # At the first instruction [ESP] is the return address and [ESP + 4] `this`,
-    # whose first member is the port base (uint16_t).
+    # At the first instruction [RSP] is the 8-byte return address and RDI
+    # `this`, whose first member is the port base (uint16_t).
     start_qemu_paused "$log" --no-serial -device "$DEBUG_EXIT_DEVICE"
     run_gdb "$log" \
         "hbreak *$func" \
         'continue' \
-        'printf "UARTINIT base=0x%x ret=0x%x\n", *(unsigned short *)(*(unsigned int *)($esp + 4)), *(unsigned int *)$esp' \
-        'set $ret = *(unsigned int *)$esp' \
+        'printf "UARTINIT base=0x%x ret=0x%lx\n", *(unsigned short *)$rdi, *(unsigned long *)$rsp' \
+        'set $ret = *(unsigned long *)$rsp' \
         'delete' \
         'hbreak *$ret' \
         'continue' \
@@ -1053,8 +1063,8 @@ test_bad_magic_panics() {
         'delete' \
         "hbreak *$panic" \
         'continue' \
-        'printf "PANICCALL ret=0x%x\n", *(unsigned int *)$esp' \
-        'info symbol *(unsigned int *)$esp' \
+        'printf "PANICCALL ret=0x%lx\n", *(unsigned long *)$rsp' \
+        'info symbol *(unsigned long *)$rsp' \
         'delete' \
         'continue'
     local gdb_status=$?
@@ -1097,7 +1107,7 @@ test_panic_halts_without_device() {
         'delete' \
         "hbreak *$panic" \
         'continue' \
-        'printf "PANICCALL ret=0x%x\n", *(unsigned int *)$esp' \
+        'printf "PANICCALL ret=0x%lx\n", *(unsigned long *)$rsp' \
         'delete' \
         'detach'
     local gdb_status=$?
@@ -1148,7 +1158,7 @@ test_drivers_do_not_translate() {
 # text, the colours and the hardware cursor. Also saves a screenshot, <log>.png,
 # for review.
 test_vga_boot_screen() {
-    local n_addr="VGA address: TextDisplay::init gets phys_to_virt(0xB8000) = 0xB8000, the virt address the vga: line logs"
+    local n_addr="VGA address: TextDisplay::init gets phys_to_virt(0xB8000) = $VGA_BUFFER_VIRT, the virt address the vga: line logs"
     local n_text="VGA text: firmware text cleared; the rows hold exactly the serial log lines (banner, boot log), the rest is blank"
     local n_attr="VGA colours: banner rules light cyan (0x0B), the name white (0x0F), every other cell light grey on black (0x07)"
     local n_cursor="VGA hardware cursor: on, scan lines 14-15, at column 0 of the row after the last line"
@@ -1162,13 +1172,13 @@ test_vga_boot_screen() {
 
     rm -f "$log.vga" "$log.png"
     set_vga_gdb_commands "$log.vga"
-    # At TextDisplay::init's first instruction [ESP + 4] is `this` and [ESP + 8]
-    # the buffer reference, passed as an address.
+    # At TextDisplay::init's first instruction RDI is `this` and RSI the buffer
+    # reference, passed as an address.
     start_qemu_paused "$log" -device "$DEBUG_EXIT_DEVICE"
     run_gdb "$log" \
         "hbreak *$init" \
         'continue' \
-        'printf "VGAINIT buffer=0x%x\n", *(unsigned int *)($esp + 8)' \
+        'printf "VGAINIT buffer=0x%lx\n", $rsi' \
         'delete' \
         "hbreak *$exit_fn" \
         'continue' \
@@ -1185,7 +1195,7 @@ test_vga_boot_screen() {
     virt="$(tr -d '\r' < "$log.serial" 2>/dev/null | sed -n 's/^vga: .* virt \(0x[0-9A-F]*\)$/\1/p')"
     if [ -z "$buffer" ]; then
         fail "$n_addr" "TextDisplay::init was not called (GDB status $gdb_status; see $log.gdb)"
-    elif (( buffer != VGA_BUFFER )); then fail "$n_addr" "init got buffer $buffer"
+    elif (( buffer != VGA_BUFFER_VIRT )); then fail "$n_addr" "init got buffer $buffer"
     elif [ -z "$virt" ] || (( virt != buffer )); then
         fail "$n_addr" "the log says virt '$virt', init got $buffer"
     elif [ "$qemu_status" != "$EXIT_STATUS_SUCCESS" ]; then
@@ -1244,7 +1254,7 @@ test_vga_scrolling() {
         'delete' \
         "hbreak *$write" \
         'continue' \
-        'set $vga = (valk::drivers::vga::TextDisplay *) *(unsigned int *)($esp + 4)' \
+        'set $vga = (valk::drivers::vga::TextDisplay *) $rdi' \
         "set var \$vga->m_grid.m_row = $((VGA_ROWS - 1))" \
         'printf "ROWSET row=0x%x\n", $vga->m_grid.m_row' \
         'delete' \
@@ -1402,7 +1412,7 @@ test_make_run_config() {
         -qmp "tcp:127.0.0.1:$GDB_PORT,server=on,wait=off" \
         < /dev/null > "$log.serial" 2> "$log.qemu" &
     qemu_pid=$!
-    # Waits for the last line of the expected boot log (in X.1 a single line).
+    # Waits for the last line of the expected boot log of the CPU model.
     for (( i = 0; i < BOOT_TIMEOUT * 10; i++ )); do
         grep -qE "^${LOG_NORMAL_BOOT[-1]}" "$log.serial" 2>/dev/null && break
         kill -0 "$qemu_pid" 2>/dev/null || break
@@ -1436,11 +1446,6 @@ test_make_run_config() {
 # 0x-prefixed hex ("CR0=80000011" gives 0x80000011); empty if missing.
 dump_reg() {
     grep -m1 -o "$2=[0-9a-f]*" "$1" | sed 's/.*=/0x/'
-}
-
-# Selector of segment register <seg> in the dump in <gdb log>, e.g. "0010".
-dump_selector() {
-    grep -m1 -E "^$2 *=" "$1" | sed -E 's/^[A-Z]+ *=//' | awk '{ print $1 }'
 }
 
 # qemu64: one boot, stopped at _start (GRUB's EAX and EBX) and then at
@@ -1528,64 +1533,6 @@ test_long_mode_switch() {
     elif (( (rdi & 0xffffffff) != s_eax )); then fail "$n_regs" "RDI = $rdi, EAX at _start = $s_eax"
     elif (( (rsi & 0xffffffff) != s_ebx )); then fail "$n_regs" "RSI = $rsi, EBX at _start = $s_ebx"
     else pass "$n_regs (EDI=$s_eax ESI=$s_ebx)"
-    fi
-}
-
-# qemu64 without the isa-debug-exit device, as in `make run`: GDB records
-# GRUB's EAX and EBX at _start, then detaches, and the machine runs on its own
-# for 2 seconds. QEMU must still be running, and a second GDB session must find
-# the CPU stopped right after a hlt in long_mode_halt with interrupts disabled,
-# the data segments loaded, RSP in the boot stack, and RDI/RSI equal to EAX/EBX
-# in all 64 bits (the upper halves are undefined after the mode switch unless
-# the bootstrap clears them).
-test_long_mode_halt() {
-    local name="Long mode without the device: CPU halted after hlt in long_mode_halt, IF = 0, DS-SS = 0x10, RSP in the boot stack, RDI/RSI = GRUB's EAX/EBX zero-extended; QEMU keeps running"
-    local start bottom top log="$BOOT_DIR/long-mode-halt"
-    start="$(symbol_addr _start)"
-    bottom="$(symbol_addr boot_stack_bottom)"; top="$(symbol_addr boot_stack_top)"
-    if [ -z "$start" ] || [ -z "$bottom" ] || [ -z "$top" ]; then
-        fail "$name" "missing symbol (_start, boot_stack_bottom, boot_stack_top)"; return
-    fi
-
-    start_qemu_paused "$log"
-    run_gdb "$log" \
-        "hbreak *$start if \$eax == $MB2_BOOT_MAGIC" \
-        'continue' \
-        'printf "START eax=0x%lx ebx=0x%lx\n", $eax, $ebx' \
-        'delete' \
-        'detach'
-    local gdb_status=$?
-    sleep 2
-    local alive=no
-    if kill -0 "$qemu_pid" 2>/dev/null; then alive=yes; fi
-    run_gdb "$log.after" \
-        'printf "HALTED pc=0x%lx eflags=0x%lx prev=0x%x rsp=0x%lx rdi=0x%lx rsi=0x%lx\n", $pc, $eflags, *(unsigned char *)($pc - 1), $rsp, $rdi, $rsi' \
-        'info symbol $pc' \
-        'monitor info registers'
-    finish_qemu 0
-
-    local s_eax s_ebx pc efl prev rsp rdi rsi where seg sel problems=""
-    s_eax="$(tagged_value "$log.gdb" START eax)"; s_ebx="$(tagged_value "$log.gdb" START ebx)"
-    pc="$(tagged_value "$log.after.gdb" HALTED pc)"; efl="$(tagged_value "$log.after.gdb" HALTED eflags)"
-    prev="$(tagged_value "$log.after.gdb" HALTED prev)"; rsp="$(tagged_value "$log.after.gdb" HALTED rsp)"
-    rdi="$(tagged_value "$log.after.gdb" HALTED rdi)"; rsi="$(tagged_value "$log.after.gdb" HALTED rsi)"
-    where="$(grep -m1 ' in section ' "$log.after.gdb")"
-    if [ -z "$s_eax" ]; then fail "$name" "no stop at _start (GDB status $gdb_status; see $log.gdb)"; return
-    elif [ "$alive" != yes ]; then fail "$name" "QEMU exited (see $log.qemu)"; return
-    elif [ -z "$pc" ]; then fail "$name" "second GDB session saw no state (see $log.after.gdb)"; return
-    fi
-    [[ "$where" == long_mode_halt* ]] || problems+=" CPU at $pc: '$where';"
-    (( prev == 0xf4 )) || problems+=" the byte before $pc is $prev, not hlt (0xf4);"
-    (( efl & 0x200 )) && problems+=" EFLAGS $efl has IF set;"
-    for seg in DS ES FS GS SS; do
-        sel="$(dump_selector "$log.after.gdb" "$seg")"
-        [ "$sel" = 0010 ] || problems+=" $seg = '$sel';"
-    done
-    (( rsp > bottom && rsp <= top )) || problems+=" RSP $rsp outside the boot stack $bottom-$top;"
-    (( rdi == s_eax )) || problems+=" RDI $rdi != EAX at _start $s_eax;"
-    (( rsi == s_ebx )) || problems+=" RSI $rsi != EBX at _start $s_ebx;"
-    if [ -n "$problems" ]; then fail "$name" "$problems"
-    else pass "$name (pc=$pc after hlt, RSP=$rsp, RDI=$rdi RSI=$rsi)"
     fi
 }
 
@@ -1706,18 +1653,13 @@ test_no_long_mode_halts_without_device() {
     fi
 }
 
-# The Day 1 tests that need kmain, with the number of results each reports and
-# what it checks. X.1 does not call kmain (ROADMAP X.2 does), so under qemu64
-# each is pending. Under qemu32 the kernel stops in the bootstrap, before kmain,
-# so they cannot apply. Neither is counted as passed.
-report_kmain_tests() {
-    local report=pending fn n what why
-    if (( ! CPU_LONG_MODE )); then report=not_applicable; fi
+# The tests that need kmain (ROADMAP 1.4a-1.6), with the number of results each
+# reports and what it checks. Under qemu32 the kernel stops in the bootstrap,
+# before kmain (X.1), so they cannot apply there; they are not counted as passed.
+report_kmain_tests_not_applicable() {
+    local fn n what
     while IFS='|' read -r fn n what; do
-        if [ "$report" = pending ]; then why="$what; needs kmain, which X.1 does not call (ROADMAP X.2)"
-        else why="$what; without long mode the kernel stops before kmain"
-        fi
-        "$report" "$fn" "$n" "$why"
+        not_applicable "$fn" "$n" "$what; without long mode the kernel stops before kmain"
     done <<'EOF'
 test_boot_exit_status|1|status 33 is written by kmain through qemu_debug_exit()
 test_kmain_entry_state|3|stack, GDT and segments, arguments and EFLAGS at kmain's first instruction
@@ -1766,24 +1708,42 @@ test_libgcc_no_red_zone
 # Boot tests: once per CPU model.
 for cpu in $TEST_CPUS; do
     set_cpu_model "$cpu"
-    echo "---- CPU model $TEST_CPU: expects '${LOG_NORMAL_BOOT[*]}'"
+    echo "---- CPU model $TEST_CPU: expects the boot log to end with '${LOG_NORMAL_BOOT[-1]}'"
     # 1.3
     test_grub_handoff
-    # X.1
     if (( CPU_LONG_MODE )); then
+        # X.1
         test_long_mode_switch
-        test_long_mode_halt
+        # 1.4a, ported to x86-64 in X.2
+        test_boot_exit_status
+        test_kmain_entry_state
+        test_bad_magic_fails
+        test_debug_exit_without_device
+        # 1.4b
+        test_long_mode_detection
+        # 1.5
+        test_serial_boot_log
+        test_boot_without_serial
+        test_bad_magic_panics
+        test_panic_halts_without_device
+        # 1.6
+        test_vga_boot_screen
+        test_vga_scrolling
+        test_vga_without_serial
+        test_bad_magic_before_vga
     else
+        # X.1
         test_no_long_mode
         test_no_long_mode_without_serial
         test_no_long_mode_halts_without_device
     fi
-    # 1.7, with the X.1 boot log
+    # 1.7
     test_make_run_config
-    # 1.4a-1.6: they need kmain
-    report_kmain_tests
+    if (( ! CPU_LONG_MODE )); then
+        report_kmain_tests_not_applicable
+    fi
 done
 RESULT_TAG=""
 
-echo "$tests_run tests, $failures failed; not run: $pending_count pending (ROADMAP X.2), $not_applicable_count not applicable (CPU models: $TEST_CPUS)"
+echo "$tests_run tests, $failures failed; not run: $not_applicable_count not applicable (CPU models: $TEST_CPUS)"
 (( failures == 0 ))

@@ -23,7 +23,7 @@ is a demonstrable prototype built in a seven-day sprint.
 | Feature | Priority | Status |
 |---|---|---|
 | Multiboot2 boot via GRUB into a 32-bit protected-mode kernel | P0 | Planned |
-| x86_64 migration: own long-mode switch, higher-half kernel | P0 | In progress: x86_64 build and long-mode switch (X.1); 64-bit `kmain` next (X.2) |
+| x86_64 migration: own long-mode switch, higher-half kernel | P0 | In progress: long-mode switch (X.1) done; 64-bit higher-half `kmain` (X.2) implemented, test suite not yet run |
 | Serial, VGA text and framebuffer consoles | P0 | In progress: serial and VGA text output |
 | GDT, IDT, CPU exception reporting, PIC + PIT interrupts | P0 | Planned |
 | PS/2 keyboard driver | P0 | Planned |

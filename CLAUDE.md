@@ -16,7 +16,7 @@ unverified claims.
 |---|---|
 | Target | Day 1: 32-bit protected mode, paging off. Then the x86_64 migration to long mode (ARCHITECTURE.md §12). Single CPU, QEMU `qemu-system-x86_64` |
 | Kernel | Monolithic. Day 1: linked and loaded at 1 MiB. After the migration: higher-half, linked at `0xFFFFFFFF80000000`, loaded at 1 MiB physical |
-| Boot | GRUB 2 → Multiboot2 → **32-bit protected-mode** `_start` (`boot/entry32.asm`) → our own long-mode switch (ROADMAP X.1) → `kmain` (64-bit from X.2; until then the bootstrap prints `boot: long mode active` and halts) |
+| Boot | GRUB 2 → Multiboot2 → **32-bit protected-mode** `_start` (`boot/entry32.asm`) → our own long-mode switch (ROADMAP X.1) → higher half, kernel stack → 64-bit `kmain` (`boot/entry64.asm`, ROADMAP X.2) |
 | Toolchain | `x86_64-elf-g++` (C++20; x86_64 flags since ROADMAP X.1, `-m32` only in `make check-i686`), `nasm -f elf64`, GNU ld via g++ with the no-red-zone libgcc, GNU Make, all inside WSL2 Ubuntu. Day 1's 32-bit build is tag `day1-32bit` |
 | Docs | Plan: [docs/ROADMAP.md](docs/ROADMAP.md) · Design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · Tools: [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) |
 

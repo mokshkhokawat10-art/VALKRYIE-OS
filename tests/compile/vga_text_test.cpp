@@ -135,8 +135,12 @@ constexpr bool buffer_translates() {
     return ok && out.value() == valk::mm::kPhysMapOffset + 0xB8000;
 }
 static_assert(buffer_translates());
-// Day 1: the identity mapping (compared with the constants in memory_address_test).
-static_assert(valk::mm::kPhysMapOffset == 0);
+// The address the boot log's vga: line prints: the higher-half alias on x86_64
+// (ROADMAP X.2), the identity on i686 (Day 1). The mapping constants themselves
+// are checked in memory_address_test.cpp.
+constexpr uintptr_t kTextBufferVirt =
+    sizeof(void*) == 8 ? static_cast<uintptr_t>(0xFFFF'FFFF'800B'8000) : uintptr_t{0xB8000};
+static_assert(valk::mm::kPhysMapOffset + 0xB8000 == kTextBufferVirt);
 // The whole buffer lies below 1 GiB, inside the x86_64 boot mapping (ARCHITECTURE.md §3).
 static_assert(kTextBufferPhys.value() + sizeof(TextBuffer) <= uint64_t{1} << 30);
 

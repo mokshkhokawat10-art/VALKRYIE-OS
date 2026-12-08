@@ -1,7 +1,7 @@
 // Compile-time tests for include/memory/address.hpp and include/memory/phys_map.hpp
 // (ROADMAP 1.4b). Every check is a static_assert. The file is compiled, never
-// linked or run, with the kernel's 32-bit flags (make check-i686) and with the
-// x86_64 flags (make check-x86_64), so every check holds in both modes.
+// linked or run, with Day 1's 32-bit flags (make check-i686) and with the
+// kernel's x86_64 flags (make check-x86_64), so every check holds in both modes.
 // <type_traits> is not available in the kernel (CLAUDE.md), so type properties
 // use GCC's built-in traits and C++20 concepts.
 
@@ -114,10 +114,34 @@ constexpr bool rejects(uint64_t base, uint64_t length) {
     return !t.m_ok && t.m_virt == kUntouched;
 }
 
-// Day 1 mapping: the identity below 4 GiB. The x86_64 migration (ROADMAP X.2)
-// changes these checks; every case below is written against the constants.
-static_assert(kPhysMapOffset == 0 && kPhysMapLimit == kFourGiB);
-static_assert(translate(0xB8000, 4000).m_ok && translate(0xB8000, 4000).m_virt == 0xB8000);
+// The mapping each mode must use (ARCHITECTURE.md §4, §12). x86_64 (the kernel
+// since ROADMAP X.2): physical 0-1 GiB at the kernel's link base, the higher-half
+// part of the boot mapping (boot/entry32.asm, linker/kernel.ld). i686 (Day 1's
+// paging-off kernel, compiled by check-i686 only): the identity below 4 GiB.
+// The expected addresses are uintptr_t, like the values they are compared with;
+// on i686 the 64-bit constants sit only in the branch of ?: that is not taken.
+// Every case after this block is written against the constants and holds in
+// both modes.
+constexpr bool kX86_64 = sizeof(void*) == 8;
+constexpr uint64_t kOneGiB = uint64_t{1} << 30;
+constexpr uintptr_t kExpectedOffset =
+    kX86_64 ? static_cast<uintptr_t>(0xFFFF'FFFF'8000'0000) : uintptr_t{0};
+constexpr uint64_t kExpectedLimit = kX86_64 ? kOneGiB : kFourGiB;
+static_assert(kPhysMapOffset == kExpectedOffset);
+static_assert(kPhysMapLimit == kExpectedLimit);
+
+// The last mapped byte's virtual address does not wrap past the top of the
+// address space (x86_64: 0xFFFFFFFFBFFFFFFF).
+static_assert(kPhysMapLimit - 1 <= UINTPTR_MAX - kPhysMapOffset);
+
+// The VGA text buffer translates to the address the boot log's vga: line prints.
+constexpr uintptr_t kVgaVirt =
+    kX86_64 ? static_cast<uintptr_t>(0xFFFF'FFFF'800B'8000) : uintptr_t{0xB8000};
+static_assert(translate(0xB8000, 4000).m_ok && translate(0xB8000, 4000).m_virt == kVgaVirt);
+
+// The 1 GiB boundary: outside the x86_64 boot mapping, inside Day 1's identity.
+static_assert(kX86_64 ? rejects(kOneGiB, 0x1000) : maps(kOneGiB, 0x1000));
+static_assert(kX86_64 ? rejects(kOneGiB - 0x1000, 0x1001) : maps(kOneGiB - 0x1000, 0x1001));
 
 // Accepted ranges.
 static_assert(maps(1, 1));                            // lowest translatable address

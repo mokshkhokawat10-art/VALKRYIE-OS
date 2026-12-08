@@ -114,12 +114,14 @@ sequenceDiagram
 ```
 
 **After the x86_64 migration**, `_start` switches to long mode before it calls `kmain`.
-ROADMAP X.1 implements the steps up to the far jump (`boot/entry32.asm`). Until X.2,
-`long_mode_entry` (`boot/entry64.asm`) reloads the data segments, prints
-`boot: long mode active` on COM1 and halts. From the first instructions of `_start`,
-EDI holds the Multiboot2 magic and ESI the boot-information address. They are the
-first two arguments in the x86-64 System V ABI, and every bootstrap routine
-preserves them.
+ROADMAP X.1 implements the steps up to the far jump (`boot/entry32.asm`), X.2 the
+rest (`boot/entry64.asm`). `long_mode_entry`, still identity-mapped, reloads the data
+segments and jumps through an absolute address to `higher_half_entry` at the kernel's
+link address. That code loads RSP with the top of the 16 KiB kernel stack (in
+`.bss`, 16-byte aligned), clears RBP so that frame-pointer backtraces end there, and
+calls `kmain`. From the first instructions of `_start`, EDI holds the Multiboot2
+magic and ESI the boot-information address. They are the first two arguments in the
+x86-64 System V ABI, and every bootstrap routine preserves them.
 
 ```mermaid
 sequenceDiagram
@@ -257,8 +259,10 @@ C++ code reaches physical memory only through
 (`include/memory/phys_map.hpp`), and `VirtAddr::as_ptr<T>()` turns the result into a
 pointer. The function returns `false`, leaving `out` unchanged, for an empty range, a
 range that starts at physical address 0, or one that does not end at or below the
-mapped limit. Callers decide how to report that. Day 1 maps the identity below 4 GiB;
-the migration switches to the higher-half offset and the 1 GiB boot mapping (§3).
+mapped limit. Callers decide how to report that. Since ROADMAP X.2 the offset is
+`0xFFFFFFFF80000000` and the limit 1 GiB: the higher-half part of the boot mapping
+(§3). The i686 build, compiled only by `make check-i686`, keeps Day 1's identity
+below 4 GiB; `sizeof(void*)` selects the pair.
 The function is header-only and `constexpr`, so the compile-time tests (§11) check
 its edge cases in both modes.
 
@@ -436,7 +440,7 @@ flowchart TB
 | Level | What | How |
 |---|---|---|
 | Host unit tests | Pure logic: bitmap allocator, formatting, ring buffer, tokenizer, USTAR parser | `tests/unit/`, built with host `g++`; the code under test has no hardware access |
-| Boot tests | Kernel reaches milestones | QEMU `-display none -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04`. The kernel prints markers and exits with a status code; a script checks both. QEMU's default CPU model is `qemu64`; the long-mode tests also boot under `-cpu qemu32` (ROADMAP 1.4b), and the whole suite runs under both from ROADMAP 1.7. VGA text memory is read through GDB, the CRTC cursor registers through the QEMU monitor's port I/O commands (`monitor o`, `monitor i`), and a normal boot saves a screenshot with `monitor screendump` (ROADMAP 1.6). The test of `make run`'s QEMU configuration reads the VM run state through QMP (ROADMAP 1.7). While X.1 is done and X.2 is not, the kernel stops before `kmain`: the boot tests that need `kmain` print `PEND` (pending) under `-cpu qemu64` and `N/A` under `-cpu qemu32`. Both are counted apart from passes and failures, in the summary line |
+| Boot tests | Kernel reaches milestones | QEMU `-display none -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04`. The kernel prints markers and exits with a status code; a script checks both. QEMU's default CPU model is `qemu64`; the long-mode tests also boot under `-cpu qemu32` (ROADMAP 1.4b), and the whole suite runs under both from ROADMAP 1.7. VGA text memory is read through GDB, the CRTC cursor registers through the QEMU monitor's port I/O commands (`monitor o`, `monitor i`), and a normal boot saves a screenshot with `monitor screendump` (ROADMAP 1.6). The test of `make run`'s QEMU configuration reads the VM run state through QMP (ROADMAP 1.7). Under `-cpu qemu32` the kernel stops in the bootstrap, before `kmain` (ROADMAP X.1): the boot tests that need `kmain` print `N/A` there, counted apart from passes and failures in the summary line |
 | Compile-time tests | Pure `constexpr` logic: address types, `phys_to_virt()` edge cases, the VGA screen logic | `tests/compile/*.cpp`, `static_assert` only; compiled with the 32-bit flags (`make check-i686`) and the x86_64 flags (`make check-x86_64`), never linked |
 | Portability checks | Headers and compile-time tests stay valid in both modes; until X.1, also the 32-bit kernel's C++ for x86_64 | `make check-x86_64` compiles every kernel C++ source to an object with the x86_64 flags, plus every header in `include/` on its own and the compile-time tests (compile only, `-Werror`); `make check-i686` compiles the headers and the compile-time tests with the 32-bit flags. Part of `make test`, where boot tests also check that the objects are ELF64 and that a pointer stored in a `uint32_t` is rejected |
 | Manual | Display, keyboard and mouse behaviour | `make run`; results are recorded in ROADMAP.md with evidence |
@@ -508,11 +512,11 @@ Migrating before Day 2 means they are written once, for x86_64.
 2. Add the long-mode switch to `_start` (§3). Under `-cpu qemu32` the kernel now
    stops with a "no long mode" error. (X.1, done.)
 3. Add the 64-bit entry: jump to the higher half, kernel stack, `call kmain`.
-   `phys_to_virt()` gains the higher-half offset. (X.2.)
+   `phys_to_virt()` gains the higher-half offset. (X.2, implemented.)
 4. Run the Day 1 boot tests again under `-cpu qemu64`. Their GDB probes move to the
    x86-64 ABI (arguments in registers, 8-byte return addresses), and the expected
    lines change only where the mode shows: the banner's CPU-mode label and the
-   `vga:` virtual address. (X.2.)
+   `vga:` virtual address. (X.2: probes ported; not run yet.)
 
 What the migration changes: the `boot/` entry, `kernel.ld`, the Makefile flags
 (`CXXFLAGS` switches to `CXXFLAGS_X86_64`) and the two constants behind
