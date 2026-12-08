@@ -20,6 +20,7 @@ NM            ?= $(CROSS)nm
 NASM          ?= nasm
 GRUB_MKRESCUE ?= grub-mkrescue
 GRUB_FILE     ?= grub-file
+XORRISO       ?= xorriso
 QEMU          ?= qemu-system-x86_64
 GDB           ?= gdb
 
@@ -98,9 +99,14 @@ LDLIBS  :=
 
 # ---- QEMU --------------------------------------------------------------------
 # -no-reboot/-no-shutdown: stop on triple fault instead of rebooting in a loop.
+# QEMU_CPU is the CPU model of `make run` and `make debug`: qemu64 is QEMU's
+# default, qemu32 has no long mode. `make test` runs every boot test once per
+# model in TEST_CPUS (ROADMAP 1.7); a subset is quicker but is not the Day 1 gate.
 QEMU_MEM   ?= 256M
+QEMU_CPU   ?= qemu64
 QEMU_FLAGS ?= -m $(QEMU_MEM) -serial stdio -no-reboot -no-shutdown
 QEMU_EXTRA ?=
+TEST_CPUS  ?= qemu64 qemu32
 
 # ---- Targets -----------------------------------------------------------------
 .PHONY: all iso run debug test check-i686 check-x86_64 check-toolchain clean help
@@ -160,18 +166,20 @@ $(ISO): $(KERNEL_ELF) $(GRUB_CFG)
 	$(GRUB_MKRESCUE) -o $@ $(ISO_ROOT)
 
 run: $(ISO)
-	$(QEMU) -cdrom $< $(QEMU_FLAGS) $(QEMU_EXTRA)
+	$(QEMU) -cdrom $< -cpu $(QEMU_CPU) $(QEMU_FLAGS) $(QEMU_EXTRA)
 
 debug: $(ISO)
 	@echo "QEMU paused, GDB stub on :1234. In another shell:"
 	@echo "  $(GDB) -ex 'set architecture i386:x86-64' -ex 'file $(KERNEL_ELF)' -ex 'target remote :1234'"
 	@echo "(the stub always reports 64-bit registers, so the architecture is set before the 32-bit ELF loads)"
-	$(QEMU) -cdrom $< $(QEMU_FLAGS) $(QEMU_EXTRA) -s -S
+	$(QEMU) -cdrom $< -cpu $(QEMU_CPU) $(QEMU_FLAGS) $(QEMU_EXTRA) -s -S
 
 # Portability checks first, then the headless boot tests: no window, stdin
-# detached, every QEMU run under a timeout.
+# detached, every QEMU run under a timeout. Each boot test runs once per model in
+# TEST_CPUS; QEMU_FLAGS goes along for the test of `make run`'s configuration.
 test: $(ISO) check-i686 check-x86_64
-	KERNEL_ELF='$(KERNEL_ELF)' ISO='$(ISO)' TEST_DIR='$(BUILD_DIR)/test' \
+	KERNEL_ELF='$(KERNEL_ELF)' ISO='$(ISO)' GRUB_CFG='$(GRUB_CFG)' TEST_DIR='$(BUILD_DIR)/test' \
+	TEST_CPUS='$(TEST_CPUS)' QEMU_FLAGS='$(QEMU_FLAGS)' XORRISO='$(XORRISO)' \
 	QEMU='$(QEMU)' GDB='$(GDB)' READELF='$(READELF)' NM='$(NM)' GRUB_FILE='$(GRUB_FILE)' \
 	CXX='$(CXX)' CHECK_I686_FLAGS='$(CHECK_I686_FLAGS)' CHECK_X86_64_FLAGS='$(CHECK_X86_64_FLAGS)' \
 	CHECK64_DIR='$(CHECK64_DIR)' CXX_SRCS='$(CXX_SRCS)' \
@@ -179,7 +187,7 @@ test: $(ISO) check-i686 check-x86_64
 
 check-toolchain:
 	@missing=0; \
-	for t in $(CXX) $(NASM) $(GRUB_MKRESCUE) $(GRUB_FILE) xorriso mformat $(QEMU) $(GDB); do \
+	for t in $(CXX) $(NASM) $(GRUB_MKRESCUE) $(GRUB_FILE) $(XORRISO) mformat $(QEMU) $(GDB); do \
 	  if p=$$(command -v $$t 2>/dev/null); then printf '  %-24s ok       %s\n' "$$t" "$$p"; \
 	  else printf '  %-24s MISSING\n' "$$t"; missing=1; fi; \
 	done; \
@@ -194,13 +202,14 @@ clean:
 help:
 	@echo "make                  build $(KERNEL_ELF)"
 	@echo "make iso              build bootable $(ISO) (GRUB, Multiboot2)"
-	@echo "make run              boot the ISO in QEMU (serial on stdio)"
+	@echo "make run              boot the ISO in QEMU (serial on stdio; CPU model QEMU_CPU)"
 	@echo "make debug            boot paused with GDB stub on :1234"
-	@echo "make test             portability checks + headless boot tests (tests/boot/boot_test.sh)"
+	@echo "make test             portability checks + headless boot tests under each model in TEST_CPUS"
 	@echo "make check-x86_64     compile all kernel C++ with the x86_64 flags (never linked)"
 	@echo "make check-i686       compile headers and compile-time tests with the kernel's flags"
 	@echo "make check-toolchain  verify required tools are installed"
 	@echo "make clean            remove $(BUILD_DIR)/"
-	@echo "Variables: CROSS=$(CROSS) OPT=$(OPT) WERROR=$(WERROR) QEMU_MEM=$(QEMU_MEM) QEMU_EXTRA=..."
+	@echo "Variables: CROSS=$(CROSS) OPT=$(OPT) WERROR=$(WERROR) QEMU_MEM=$(QEMU_MEM) QEMU_CPU=$(QEMU_CPU)"
+	@echo "           TEST_CPUS='$(TEST_CPUS)' QEMU_EXTRA=..."
 
 -include $(DEPS)

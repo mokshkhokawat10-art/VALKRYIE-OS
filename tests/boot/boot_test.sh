@@ -5,6 +5,12 @@
 # status is 1 if any failed. The Makefile passes tools and paths through the
 # environment. QEMU always runs headless, with stdin detached, under a timeout.
 #
+# Tests that only inspect files run once. Every boot test runs once per QEMU CPU
+# model in TEST_CPUS (ROADMAP 1.7; the Makefile's default is "qemu64 qemu32"),
+# with that model's expected results. Its results start with the model's name in
+# brackets, and its logs go to $TEST_DIR/<model>/. Only models whose expected
+# results are known (KNOWN_CPUS) are accepted.
+#
 # Tests by ROADMAP task:
 #   1.3   ELF layout, Multiboot2 header placement and checksum, a corrupted
 #         header is rejected, no undefined symbols, GRUB enters _start with the
@@ -37,15 +43,24 @@
 #         tests of 1.5 now expect the banner and the VGA line too. VGA memory is
 #         read through GDB, the CRTC cursor registers through the QEMU monitor's
 #         port I/O commands (`monitor o`, `monitor i`); a normal boot also saves
-#         a screenshot, build/test/vga-screen.png, for review.
+#         a screenshot, build/test/<model>/vga-screen.png, for review.
+#   1.7   The kernel and grub.cfg inside the ISO are byte-identical to the built
+#         kernel and boot/grub.cfg; the boot tests run under every model in
+#         TEST_CPUS (long mode present under qemu64, absent under qemu32); with
+#         `make run`'s configuration (the Makefile's QEMU_FLAGS: serial on stdio,
+#         no debug-exit device) stdout carries exactly the boot log, QEMU writes
+#         nothing to stderr, and a second after the last line QMP reports the VM
+#         as running (a triple fault would stop it without ending QEMU).
 
 set -u -o pipefail
 
 : "${KERNEL_ELF:?set by the Makefile}" "${ISO:?set by the Makefile}" "${TEST_DIR:?set by the Makefile}"
 : "${CXX:?set by the Makefile}" "${CHECK64_DIR:?set by the Makefile}" "${CXX_SRCS:?set by the Makefile}"
 : "${CHECK_I686_FLAGS:?set by the Makefile}" "${CHECK_X86_64_FLAGS:?set by the Makefile}"
+: "${GRUB_CFG:?set by the Makefile}" "${QEMU_FLAGS:?set by the Makefile}"
+: "${TEST_CPUS?set by the Makefile}"   # may be set but empty: check_cpu_models rejects that
 : "${QEMU:=qemu-system-x86_64}" "${GDB:=gdb}" "${READELF:=readelf}" "${NM:=nm}"
-: "${GRUB_FILE:=grub-file}"
+: "${GRUB_FILE:=grub-file}" "${XORRISO:=xorriso}"
 : "${GDB_PORT:=1235}"        # `make debug` uses 1234
 : "${BOOT_TIMEOUT:=60}"      # seconds for one QEMU boot (TCG: SeaBIOS + GRUB)
 
@@ -81,11 +96,13 @@ readonly -a LOG_BANNER=(
     "$LOG_BANNER_RULE"
     ''
 )
-# Every line of a normal boot, on serial and VGA, under -cpu qemu64.
-readonly -a LOG_NORMAL_BOOT=(
-    "${LOG_BANNER[@]}" "$LOG_SERIAL_READY" "$LOG_VGA_READY" "$LOG_MAGIC_OK"
-    'cpu: long mode present' "$LOG_COMPLETE"
-)
+# Set by set_cpu_model for the CPU model under test: its CPUID line, and every
+# line of a normal boot, on serial and VGA.
+LOG_CPU_LINE=""
+LOG_NORMAL_BOOT=()
+
+# QEMU CPU models whose expected results set_cpu_model knows.
+readonly KNOWN_CPUS="qemu64 qemu32"
 
 # VGA text mode (drivers/vga/vga_text.cpp, include/drivers/vga_text.hpp).
 readonly VGA_BUFFER=0xb8000
@@ -101,11 +118,50 @@ readonly ATTR_NAME=0f                # white on black
 
 failures=0
 tests_run=0
+RESULT_TAG=""   # "[<model>] " while the boot tests of one CPU model run
 
-pass() { tests_run=$((tests_run + 1)); printf 'PASS  %s\n' "$1"; }
+pass() { tests_run=$((tests_run + 1)); printf 'PASS  %s%s\n' "$RESULT_TAG" "$1"; }
 fail() {
     tests_run=$((tests_run + 1)); failures=$((failures + 1))
-    printf 'FAIL  %s\n      %s\n' "$1" "$2"
+    printf 'FAIL  %s%s\n      %s\n' "$RESULT_TAG" "$1" "$2"
+}
+
+# ---- Helpers: CPU models ------------------------------------------------------
+
+# Stops the script, before any test runs, unless TEST_CPUS names at least one
+# model and every model it names is in KNOWN_CPUS.
+check_cpu_models() {
+    local cpu
+    if [ -z "${TEST_CPUS// /}" ]; then
+        echo "error: TEST_CPUS is empty; known models: $KNOWN_CPUS" >&2; exit 2
+    fi
+    for cpu in $TEST_CPUS; do
+        case " $KNOWN_CPUS " in
+            *" $cpu "*) ;;
+            *) echo "error: unknown CPU model '$cpu' in TEST_CPUS; known models: $KNOWN_CPUS" >&2
+               exit 2 ;;
+        esac
+    done
+}
+
+# Selects CPU model <cpu> for the boot tests that follow: the -cpu option that
+# the QEMU helpers pass, the expected CPUID result and boot log, the result tag
+# and the log directory. qemu64 reports long mode (CPUID 0x80000001, EDX bit
+# 29); qemu32 does not, which the 32-bit kernel only records.
+TEST_CPU=""
+CPU_LONG_MODE=""
+BOOT_DIR=""
+set_cpu_model() {
+    TEST_CPU=$1
+    case $1 in
+        qemu64) CPU_LONG_MODE=1; LOG_CPU_LINE='cpu: long mode present' ;;
+        qemu32) CPU_LONG_MODE=0; LOG_CPU_LINE='cpu: long mode absent' ;;
+    esac
+    LOG_NORMAL_BOOT=("${LOG_BANNER[@]}" "$LOG_SERIAL_READY" "$LOG_VGA_READY" "$LOG_MAGIC_OK"
+                     "$LOG_CPU_LINE" "$LOG_COMPLETE")
+    RESULT_TAG="[$1] "
+    BOOT_DIR="$TEST_DIR/$1"
+    mkdir -p "$BOOT_DIR"
 }
 
 # ---- Helpers: the kernel file -------------------------------------------------
@@ -155,29 +211,31 @@ elf_header_field() {
 qemu_pid=""
 qemu_status=""
 
-# Starts QEMU headless and paused (-S) with a GDB stub on $GDB_PORT. The serial
-# port writes to <log prefix>.serial; with --no-serial the machine has none.
+# Starts QEMU headless and paused (-S), CPU model $TEST_CPU, with a GDB stub on
+# $GDB_PORT. The serial port writes to <log prefix>.serial; with --no-serial the
+# machine has none.
 # Usage: start_qemu_paused <log prefix> [--no-serial] [extra QEMU arguments...]
 start_qemu_paused() {
     local log=$1 serial; shift
     serial="file:$log.serial"
     if [ "${1:-}" = --no-serial ]; then serial=none; shift; fi
     rm -f "$log.serial"
-    "$QEMU" -cdrom "$ISO" -m "${QEMU_RAM_MIB}M" -display none -no-reboot -no-shutdown \
-        -serial "$serial" -gdb "tcp:127.0.0.1:$GDB_PORT" -S "$@" \
+    "$QEMU" -cdrom "$ISO" -cpu "$TEST_CPU" -m "${QEMU_RAM_MIB}M" -display none -no-reboot \
+        -no-shutdown -serial "$serial" -gdb "tcp:127.0.0.1:$GDB_PORT" -S "$@" \
         < /dev/null > "$log.qemu" 2>&1 &
     qemu_pid=$!
 }
 
-# Boots without GDB until QEMU exits by itself, or kills it after $BOOT_TIMEOUT.
-# The serial port writes to <log prefix>.serial. Sets qemu_status to QEMU's exit
-# status (124 on timeout).
+# Boots without GDB, CPU model $TEST_CPU, until QEMU exits by itself, or kills it
+# after $BOOT_TIMEOUT. The serial port writes to <log prefix>.serial. Sets
+# qemu_status to QEMU's exit status (124 on timeout).
 # Usage: run_qemu <log prefix> [extra QEMU arguments...]
 run_qemu() {
     local log=$1; shift
     rm -f "$log.serial"
-    timeout "$BOOT_TIMEOUT" "$QEMU" -cdrom "$ISO" -m "${QEMU_RAM_MIB}M" -display none \
-        -no-reboot -no-shutdown -serial "file:$log.serial" "$@" < /dev/null > "$log.qemu" 2>&1
+    timeout "$BOOT_TIMEOUT" "$QEMU" -cdrom "$ISO" -cpu "$TEST_CPU" -m "${QEMU_RAM_MIB}M" \
+        -display none -no-reboot -no-shutdown -serial "file:$log.serial" "$@" \
+        < /dev/null > "$log.qemu" 2>&1
     qemu_status=$?
 }
 
@@ -213,6 +271,24 @@ finish_qemu() {
         wait "$qemu_pid" 2>/dev/null
         qemu_status=$?
     fi
+}
+
+# The VM run state ("running", "shutdown", "paused", ...) that the QMP server of
+# a QEMU started with -qmp tcp:127.0.0.1:<port> reports. Prints nothing if it
+# does not answer within 5 s.
+qmp_query_status() {
+    local port=$1 fd line
+    exec {fd}<>"/dev/tcp/127.0.0.1/$port" 2>/dev/null || return 0
+    read -r -t 5 line <&"$fd"                                  # greeting
+    printf '%s\n' '{"execute":"qmp_capabilities"}' >&"$fd"
+    read -r -t 5 line <&"$fd"                                  # {"return": {}}
+    printf '%s\n' '{"execute":"query-status"}' >&"$fd"
+    while read -r -t 5 line <&"$fd"; do                         # skips any event
+        case $line in
+            *'"return"'*'"status"'*) sed -n 's/.*"status": *"\([a-z-]*\)".*/\1/p' <<< "$line"; break ;;
+        esac
+    done
+    exec {fd}>&-
 }
 
 # Value of KEY=0x... in the first line of <file> that starts with <tag>.
@@ -459,7 +535,7 @@ test_no_undefined_symbols() {
 
 test_grub_handoff() {
     local name="GRUB enters _start with EAX = Multiboot2 magic (QEMU + GDB)"
-    local start expected log="$TEST_DIR/handoff"
+    local start expected log="$BOOT_DIR/handoff"
     start="$(symbol_addr _start)"
     if [ -z "$start" ]; then fail "$name" "no _start symbol"; return; fi
     expected="$(text_bytes "$start" 6)"
@@ -515,10 +591,10 @@ test_stack_layout() {
 
 test_boot_exit_status() {
     local name="Boot ends with QEMU exit status 33 through isa-debug-exit (magic accepted)"
-    local log="$TEST_DIR/exit-status" status
-    timeout "$BOOT_TIMEOUT" "$QEMU" -cdrom "$ISO" -m "${QEMU_RAM_MIB}M" -display none \
-        -no-reboot -no-shutdown -serial "file:$log.serial" -device "$DEBUG_EXIT_DEVICE" \
-        < /dev/null > "$log.qemu" 2>&1
+    local log="$BOOT_DIR/exit-status" status
+    timeout "$BOOT_TIMEOUT" "$QEMU" -cdrom "$ISO" -cpu "$TEST_CPU" -m "${QEMU_RAM_MIB}M" \
+        -display none -no-reboot -no-shutdown -serial "file:$log.serial" \
+        -device "$DEBUG_EXIT_DEVICE" < /dev/null > "$log.qemu" 2>&1
     status=$?
     if (( status == EXIT_STATUS_SUCCESS )); then pass "$name"
     elif (( status == 124 )); then fail "$name" "no exit within ${BOOT_TIMEOUT}s"
@@ -532,7 +608,7 @@ test_kmain_entry_state() {
     local n_stack="kmain entry: ESP inside the kernel stack, 16-byte aligned at the call"
     local n_gdt="kmain entry: GDTR = boot_gdt, CS = 0x08 and data segments = 0x10, flat 4 GiB"
     local n_args="kmain entry: arguments = GRUB's EAX and EBX; EFLAGS IF = 0 and DF = 0"
-    local start kmain bottom top gdt log="$TEST_DIR/kmain-entry"
+    local start kmain bottom top gdt log="$BOOT_DIR/kmain-entry"
     start="$(symbol_addr _start)"; kmain="$(symbol_addr kmain)"
     bottom="$(symbol_addr kernel_stack_bottom)"; top="$(symbol_addr kernel_stack_top)"
     gdt="$(symbol_addr boot_gdt)"
@@ -604,7 +680,7 @@ test_kmain_entry_state() {
 
 test_bad_magic_fails() {
     local name="Wrong magic (EAX zeroed at _start through GDB): QEMU exit status 35"
-    local start log="$TEST_DIR/bad-magic"
+    local start log="$BOOT_DIR/bad-magic"
     start="$(symbol_addr _start)"
     if [ -z "$start" ]; then fail "$name" "no _start symbol"; return; fi
 
@@ -632,7 +708,7 @@ test_bad_magic_fails() {
 
 test_debug_exit_without_device() {
     local name="Without the device: qemu_debug_exit(0x10) returns into kmain, QEMU keeps running"
-    local func log="$TEST_DIR/no-device"
+    local func log="$BOOT_DIR/no-device"
     func="$(function_addr valk::drivers::qemu_debug_exit)"
     if [ -z "$func" ]; then fail "$name" "no valk::drivers::qemu_debug_exit symbol"; return; fi
 
@@ -705,23 +781,22 @@ test_check_x86_64_rejects_truncation() {
     fi
 }
 
-# Boots under QEMU CPU model <cpu>, stops when kmain calls qemu_debug_exit (after
-# the CPUID check) and reads valk::core::cpu_long_mode, which must equal
-# <expected>. Then the boot must still end with status 33: a CPU without long
-# mode is not an error for the 32-bit kernel.
-# Usage: test_long_mode_detection <cpu> <expected 0|1>
+# Stops when kmain calls qemu_debug_exit (after the CPUID check) and reads
+# valk::core::cpu_long_mode, which must be the CPU model's expected value (1
+# under qemu64, 0 under qemu32). Then the boot must still end with status 33: a
+# CPU without long mode is not an error for the 32-bit kernel.
 test_long_mode_detection() {
-    local cpu=$1 expected=$2 word=absent
+    local expected=$CPU_LONG_MODE word=absent
     if (( expected )); then word=present; fi
-    local name="Long mode $word under -cpu $cpu (cpu_long_mode = $expected); boot still ends with status 33"
-    local func flag log="$TEST_DIR/long-mode-$cpu"
+    local name="Long mode $word (cpu_long_mode = $expected); boot still ends with status 33"
+    local func flag log="$BOOT_DIR/long-mode"
     func="$(function_addr valk::drivers::qemu_debug_exit)"
     flag="$(object_addr valk::core::cpu_long_mode)"
     if [ -z "$func" ] || [ -z "$flag" ]; then
         fail "$name" "missing symbol (qemu_debug_exit, cpu_long_mode)"; return
     fi
 
-    start_qemu_paused "$log" -cpu "$cpu" -device "$DEBUG_EXIT_DEVICE"
+    start_qemu_paused "$log" -device "$DEBUG_EXIT_DEVICE"
     run_gdb "$log" \
         "hbreak *$func" \
         'continue' \
@@ -767,19 +842,16 @@ test_runtime_memory_functions() {
     if [ -n "$problems" ]; then fail "$name" "$problems"; else pass "$name"; fi
 }
 
-# A normal boot under QEMU CPU model <cpu>: the serial log holds exactly the boot
-# log lines, in order, each ending in CR LF, and QEMU exits with status 33.
-# From ROADMAP 1.6 the banner and the VGA line come first.
-# Usage: test_serial_boot_log <cpu> <present|absent>
+# A normal boot: the serial log holds exactly the boot log lines, in order, each
+# ending in CR LF, and QEMU exits with status 33. From ROADMAP 1.6 the banner and
+# the VGA line come first; the CPU line depends on the CPU model.
 test_serial_boot_log() {
-    local cpu=$1 word=$2
-    local name="Serial log under -cpu $cpu: banner, COM1 ready, VGA ready, magic ok, long mode $word, init complete (CR LF), status 33"
-    local log="$TEST_DIR/serial-log-$cpu" problem
-    run_qemu "$log" -cpu "$cpu" -device "$DEBUG_EXIT_DEVICE"
+    local name="Serial log: banner, COM1 ready, VGA ready, magic ok, '$LOG_CPU_LINE', init complete (CR LF), status 33"
+    local log="$BOOT_DIR/serial-log" problem
+    run_qemu "$log" -device "$DEBUG_EXIT_DEVICE"
     if (( qemu_status != EXIT_STATUS_SUCCESS )); then
         fail "$name" "QEMU exit status $qemu_status (see $log.qemu, $log.serial)"
-    elif ! problem="$(check_serial_log "$log.serial" "${LOG_BANNER[@]}" "$LOG_SERIAL_READY" \
-                      "$LOG_VGA_READY" "$LOG_MAGIC_OK" "cpu: long mode $word" "$LOG_COMPLETE")"; then
+    elif ! problem="$(check_serial_log "$log.serial" "${LOG_NORMAL_BOOT[@]}")"; then
         fail "$name" "$problem"
     else
         pass "$name"
@@ -792,7 +864,7 @@ test_serial_boot_log() {
 # and the bool returned in AL at the return address.
 test_boot_without_serial() {
     local name="No serial port: Uart16550::init() at COM1 returns false, boot still ends with status 33"
-    local func log="$TEST_DIR/no-serial"
+    local func log="$BOOT_DIR/no-serial"
     func="$(function_addr valk::drivers::Uart16550::init)"
     if [ -z "$func" ]; then fail "$name" "no valk::drivers::Uart16550::init symbol"; return; fi
 
@@ -831,7 +903,7 @@ test_boot_without_serial() {
 # log ends with the panic message, and QEMU exits with status 35.
 test_bad_magic_panics() {
     local name="Wrong magic: kmain calls panic(), the serial log ends with the panic message, status 35"
-    local start panic log="$TEST_DIR/bad-magic-panic" problem
+    local start panic log="$BOOT_DIR/bad-magic-panic" problem
     start="$(symbol_addr _start)"
     panic="$(function_addr valk::core::panic)"
     if [ -z "$start" ] || [ -z "$panic" ]; then
@@ -875,7 +947,7 @@ test_bad_magic_panics() {
 # right after a hlt instruction inside panic(), with interrupts disabled.
 test_panic_halts_without_device() {
     local name="panic() without the device: the CPU halts inside panic() with IF = 0, QEMU keeps running"
-    local start panic log="$TEST_DIR/panic-halt"
+    local start panic log="$BOOT_DIR/panic-halt"
     start="$(symbol_addr _start)"
     panic="$(function_addr valk::core::panic)"
     if [ -z "$start" ] || [ -z "$panic" ]; then
@@ -936,16 +1008,16 @@ test_drivers_do_not_translate() {
     fi
 }
 
-# One normal boot under QEMU's default CPU model (qemu64), stopped where kmain
-# calls qemu_debug_exit, after the last log line. Reports four results: the
-# buffer address the driver got, the screen text, the colours and the hardware
-# cursor. Also saves a screenshot, <log>.png, for review.
+# One normal boot, stopped where kmain calls qemu_debug_exit, after the last log
+# line. Reports four results: the buffer address the driver got, the screen
+# text, the colours and the hardware cursor. Also saves a screenshot, <log>.png,
+# for review.
 test_vga_boot_screen() {
     local n_addr="VGA address: TextDisplay::init gets phys_to_virt(0xB8000) = 0xB8000, the virt address the vga: line logs"
     local n_text="VGA text: firmware text cleared; the rows hold exactly the serial log lines (banner, boot log), the rest is blank"
     local n_attr="VGA colours: banner rules light cyan (0x0B), the name white (0x0F), every other cell light grey on black (0x07)"
     local n_cursor="VGA hardware cursor: on, scan lines 14-15, at column 0 of the row after the last line"
-    local init exit_fn log="$TEST_DIR/vga-screen"
+    local init exit_fn log="$BOOT_DIR/vga-screen"
     init="$(function_addr valk::drivers::vga::TextDisplay::init)"
     exit_fn="$(function_addr valk::drivers::qemu_debug_exit)"
     if [ -z "$init" ] || [ -z "$exit_fn" ]; then
@@ -1020,7 +1092,7 @@ test_vga_scrolling() {
     local lines=${#LOG_NORMAL_BOOT[@]}
     local top=$((VGA_ROWS - 1 - lines))
     local name="VGA scrolling: cursor set to row 24 after init; the $lines lines scroll up to rows $top-$((VGA_ROWS - 2)) with their colours, the other rows blank, cursor on row 24"
-    local init write exit_fn log="$TEST_DIR/vga-scroll"
+    local init write exit_fn log="$BOOT_DIR/vga-scroll"
     init="$(function_addr valk::drivers::vga::TextDisplay::init)"
     write="$(function_addr valk::drivers::vga::TextDisplay::write)"
     exit_fn="$(function_addr valk::drivers::qemu_debug_exit)"
@@ -1071,7 +1143,7 @@ test_vga_scrolling() {
 # banner and the boot log, with the line that says serial is missing.
 test_vga_without_serial() {
     local name="No serial port: the VGA screen shows the banner, 'serial: no UART at COM1' and the boot log; status 33"
-    local exit_fn log="$TEST_DIR/vga-no-serial" problem
+    local exit_fn log="$BOOT_DIR/vga-no-serial" problem
     exit_fn="$(function_addr valk::drivers::qemu_debug_exit)"
     if [ -z "$exit_fn" ]; then fail "$name" "no valk::drivers::qemu_debug_exit symbol"; return; fi
 
@@ -1092,7 +1164,7 @@ test_vga_without_serial() {
     elif [ "$qemu_status" != "$EXIT_STATUS_SUCCESS" ]; then
         fail "$name" "QEMU status '$qemu_status' (see $log.gdb, $log.qemu)"
     elif ! problem="$(check_vga_rows "$log.vga" 0 "${LOG_BANNER[@]}" "$LOG_SERIAL_MISSING" \
-                      "$LOG_VGA_READY" "$LOG_MAGIC_OK" 'cpu: long mode present' "$LOG_COMPLETE")"; then
+                      "$LOG_VGA_READY" "$LOG_MAGIC_OK" "$LOG_CPU_LINE" "$LOG_COMPLETE")"; then
         fail "$name" "$problem"
     else
         pass "$name"
@@ -1105,7 +1177,7 @@ test_vga_without_serial() {
 # kernel's lines (the firmware's text stays).
 test_bad_magic_before_vga() {
     local name="Wrong magic: panic() runs before the VGA display is initialized; no kernel line on screen; status 35"
-    local start init panic exit_fn log="$TEST_DIR/vga-bad-magic"
+    local start init panic exit_fn log="$BOOT_DIR/vga-bad-magic"
     start="$(symbol_addr _start)"
     init="$(function_addr valk::drivers::vga::TextDisplay::init)"
     panic="$(function_addr valk::core::panic)"
@@ -1154,42 +1226,126 @@ test_bad_magic_before_vga() {
     fi
 }
 
+# ---- ROADMAP 1.7 -------------------------------------------------------------
+
+# The ISO holds what the build produced: xorriso extracts /boot/valkryie.elf and
+# /boot/grub/grub.cfg, which must be byte-identical to the kernel and to
+# boot/grub.cfg (`make iso` copies them into the image).
+test_iso_contents() {
+    local name="ISO: /boot/valkryie.elf and /boot/grub/grub.cfg byte-identical to $KERNEL_ELF and $GRUB_CFG"
+    local dir="$TEST_DIR/iso-extract"
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    if ! "$XORRISO" -osirrox on -indev "$ISO" \
+            -extract /boot/valkryie.elf "$dir/valkryie.elf" \
+            -extract /boot/grub/grub.cfg "$dir/grub.cfg" > "$dir/xorriso.log" 2>&1; then
+        fail "$name" "xorriso could not extract them (see $dir/xorriso.log)"
+    elif ! cmp -s "$dir/valkryie.elf" "$KERNEL_ELF"; then
+        fail "$name" "the ISO's kernel differs from $KERNEL_ELF"
+    elif ! cmp -s "$dir/grub.cfg" "$GRUB_CFG"; then
+        fail "$name" "the ISO's grub.cfg differs from $GRUB_CFG"
+    else
+        pass "$name (ISO $(stat -c %s "$ISO") bytes)"
+    fi
+}
+
+# `make run`'s configuration: the ISO booted with the Makefile's QEMU_FLAGS
+# (serial on stdio, -no-reboot -no-shutdown, no debug-exit device), plus the CPU
+# model, -display none and a QMP socket that only observes. stdout must carry
+# exactly the boot log, QEMU must write nothing to stderr, and a second after
+# the last line the VM must still be running. Checking that the QEMU process is
+# alive is not enough: under -no-reboot -no-shutdown a triple fault stops the VM
+# (QMP status "shutdown") and QEMU keeps running (found by a planted triple
+# fault in ROADMAP 1.7), so the test asks QMP for the run state.
+test_make_run_config() {
+    local name="make run configuration (QEMU_FLAGS, -display none): exactly the boot log on stdio, nothing on stderr, VM still running (QMP) 1 s after the last line"
+    local log="$BOOT_DIR/make-run" i alive=no vm_status="" err_bytes problem
+    rm -f "$log.serial" "$log.qemu"
+    # $QEMU_FLAGS is unquoted on purpose: it holds a list of options. This test
+    # uses no GDB, so the QMP server takes the GDB port.
+    "$QEMU" -cdrom "$ISO" -cpu "$TEST_CPU" $QEMU_FLAGS -display none \
+        -qmp "tcp:127.0.0.1:$GDB_PORT,server=on,wait=off" \
+        < /dev/null > "$log.serial" 2> "$log.qemu" &
+    qemu_pid=$!
+    for (( i = 0; i < BOOT_TIMEOUT * 10; i++ )); do
+        grep -q "^$LOG_COMPLETE" "$log.serial" 2>/dev/null && break
+        kill -0 "$qemu_pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    sleep 1
+    if kill -0 "$qemu_pid" 2>/dev/null; then
+        alive=yes
+        vm_status="$(qmp_query_status "$GDB_PORT")"
+    fi
+    # Measured before the test stops QEMU, which then reports the signal on stderr.
+    err_bytes=$(stat -c %s "$log.qemu")
+    finish_qemu 0
+
+    if [ "$alive" != yes ]; then
+        fail "$name" "QEMU ended with status $qemu_status (see $log.serial, $log.qemu)"
+    elif [ "$vm_status" != running ]; then
+        fail "$name" "QMP reports VM status '${vm_status:-no answer}', expected 'running' (a triple fault reads 'shutdown')"
+    elif ! problem="$(check_serial_log "$log.serial" "${LOG_NORMAL_BOOT[@]}")"; then
+        fail "$name" "$problem"
+    elif (( err_bytes > 0 )); then
+        fail "$name" "QEMU wrote to stderr: $(head -c "$err_bytes" "$log.qemu" | head -c 200 | tr '\n' ' ')"
+    else
+        pass "$name"
+    fi
+}
+
 # ---- Run ---------------------------------------------------------------------
 
+check_cpu_models
 mkdir -p "$TEST_DIR"
-echo "VALKRYIE boot tests: $KERNEL_ELF, $ISO"
+echo "VALKRYIE boot tests: $KERNEL_ELF, $ISO; CPU models: $TEST_CPUS"
 
+# Tests that only inspect files: once.
 # 1.3
 test_elf_header
 test_load_segments
 test_multiboot2_header
 test_corrupt_header_rejected
 test_no_undefined_symbols
-test_grub_handoff
 # 1.4a
 test_stack_layout
-test_boot_exit_status
-test_kmain_entry_state
-test_bad_magic_fails
-test_debug_exit_without_device
 # 1.4b
 test_check_x86_64_objects
 test_check_x86_64_rejects_truncation
-test_long_mode_detection qemu64 1
-test_long_mode_detection qemu32 0
 # 1.5
 test_runtime_memory_functions
-test_serial_boot_log qemu64 present
-test_serial_boot_log qemu32 absent
-test_boot_without_serial
-test_bad_magic_panics
-test_panic_halts_without_device
 # 1.6
 test_drivers_do_not_translate
-test_vga_boot_screen
-test_vga_scrolling
-test_vga_without_serial
-test_bad_magic_before_vga
+# 1.7
+test_iso_contents
 
-echo "$tests_run tests, $failures failed"
+# Boot tests: once per CPU model.
+for cpu in $TEST_CPUS; do
+    set_cpu_model "$cpu"
+    echo "---- CPU model $TEST_CPU: expects '$LOG_CPU_LINE'"
+    # 1.3
+    test_grub_handoff
+    # 1.4a
+    test_boot_exit_status
+    test_kmain_entry_state
+    test_bad_magic_fails
+    test_debug_exit_without_device
+    # 1.4b
+    test_long_mode_detection
+    # 1.5
+    test_serial_boot_log
+    test_boot_without_serial
+    test_bad_magic_panics
+    test_panic_halts_without_device
+    # 1.6
+    test_vga_boot_screen
+    test_vga_scrolling
+    test_vga_without_serial
+    test_bad_magic_before_vga
+    # 1.7
+    test_make_run_config
+done
+RESULT_TAG=""
+
+echo "$tests_run tests, $failures failed (CPU models: $TEST_CPUS)"
 (( failures == 0 ))

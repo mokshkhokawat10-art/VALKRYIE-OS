@@ -128,10 +128,10 @@ make check-toolchain
 Build, test and run:
 
 ```bash
-make test     # portability checks, then the headless boot tests
+make test     # portability checks, then the headless boot tests (CPU models qemu64, qemu32)
 make check-x86_64  # compile all kernel C++ for x86_64 as well (never linked)
 make iso      # build/valkryie.iso
-make run      # boot in QEMU
+make run      # boot in QEMU (QEMU_CPU=qemu32: a CPU without long mode)
 ```
 
 Details and the current machine audit: [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md).

@@ -33,9 +33,9 @@ in the `Ubuntu-24.04` distro. From Windows, prefix commands with
 |---|---|
 | `make` | Build `build/valkryie.elf` |
 | `make iso` | Build `build/valkryie.iso`; checks the Multiboot2 header with `grub-file` |
-| `make run` | Boot in QEMU (window via WSLg, serial on stdio). Blocks: do not use it for automated checks |
+| `make run` | Boot in QEMU (window via WSLg, serial on stdio; CPU model `QEMU_CPU`, default `qemu64`). Blocks: do not use it for automated checks |
 | `make debug` | QEMU paused with a GDB stub on `:1234`; prints the GDB command to use |
-| `make test` | `check-i686` and `check-x86_64`, then the headless boot tests (`tests/boot/boot_test.sh`); exit 0 only if all pass |
+| `make test` | `check-i686` and `check-x86_64`, then the headless boot tests (`tests/boot/boot_test.sh`), each boot test once per CPU model in `TEST_CPUS` (default `qemu64 qemu32`); exit 0 only if all pass |
 | `make check-x86_64` | Compile every kernel C++ source (to objects, never linked), every header in `include/` on its own and the compile-time tests with the x86_64 flags |
 | `make check-i686` | Compile every header on its own and the compile-time tests with the kernel's 32-bit flags |
 | `make check-toolchain` | Verify that the required tools are installed |
@@ -120,7 +120,10 @@ Do not rewrite working modules without a clear technical reason. Keep explanatio
 - Claude Code runs on Windows. Never install or change system software (WSL distros, apt packages, VS Code extensions) without explicit permission.
 - Line endings are LF (`.gitattributes`). Do not introduce CRLF into sources, scripts or the Makefile.
 - GDB with QEMU: `qemu-system-x86_64`'s stub always reports 64-bit registers. With the 32-bit kernel, run `set architecture i386:x86-64` *before* loading the ELF, or GDB fails with `Remote 'g' packet reply is too long` (verified in ROADMAP 1.3; `make debug` prints the command). Across the later 32→64-bit switch, use `hbreak` on a 64-bit symbol.
-- Triple faults: `make run QEMU_EXTRA="-d int,cpu_reset -D build/qemu.log"`.
+- Triple faults: `make run QEMU_EXTRA="-d int,cpu_reset -D build/qemu.log"`. With
+  `make run`'s `-no-reboot -no-shutdown`, a triple fault stops the VM but QEMU keeps
+  running (QMP status `shutdown`, verified in ROADMAP 1.7), so a frozen window or a
+  live QEMU process does not prove a clean halt.
 - Screen state without a display (verified in ROADMAP 1.6): through the GDB stub,
   `dump binary memory <file> 0xb8000 0xb8fa0` saves VGA text memory;
   `monitor o /b 0x3d4 <reg>` then `monitor i /b 0x3d5` reads a CRTC register (cursor:

@@ -111,8 +111,9 @@ repository and no kernel code.
 | `mformat` creates a FAT image; `mdir` lists it | Pass |
 
 Since ROADMAP 1.3, building the kernel and GRUB's handoff to it are verified by
-`make test`. Not yet verified: the `make run` window through WSLg (the kernel draws
-nothing until ROADMAP 1.6; the GTK backend is installed).
+`make test`. The `make run` window through WSLg was confirmed in ROADMAP 1.6. Since
+ROADMAP 1.7, `make test` also boots `make run`'s QEMU configuration headlessly, under
+`-cpu qemu64` and `-cpu qemu32`.
 
 ## Workflow notes
 
