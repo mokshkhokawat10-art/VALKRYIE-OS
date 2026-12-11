@@ -14,6 +14,7 @@
 #include "drivers/qemu_debug_exit.hpp"
 #include "drivers/vga_text.hpp"
 #include "interrupts/idt.hpp"
+#include "interrupts/irq.hpp"
 #include "interrupts/vectors.hpp"
 #include "memory/address.hpp"
 #include "memory/phys_map.hpp"
@@ -173,6 +174,13 @@ extern "C" void kmain(uint32_t magic, uint32_t boot_info_phys) {
     idt::init();
     log::info("idt: %u interrupt gates loaded, exceptions 0-%u report and halt, #DF on IST%u",
               intr::kVectorCount, intr::kExceptionCount - 1, gdt::kDoubleFaultIst);
+
+    // 7. The PICs, remapped past the exceptions with every line masked. Drivers
+    //    register a handler and unmask their line; interrupts stay off until
+    //    kmain's sti (ARCHITECTURE.md §3, §5).
+    irq::init();
+    log::info("irq: 8259 PICs remapped to vectors %u-%u, all lines masked", intr::kIrqVectorBase,
+              intr::kIrqVectorBase + intr::kIrqCount - 1);
 
     log::info("kmain: initialization complete");
     log::flush();

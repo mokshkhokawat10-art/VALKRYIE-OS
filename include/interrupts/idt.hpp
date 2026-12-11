@@ -13,4 +13,7 @@ namespace valk::idt {
 // that holds that stack. Interrupts stay as they are: off during kmain.
 void init();
 
+// True once init() has loaded IDTR.
+[[nodiscard]] bool ready();
+
 }  // namespace valk::idt

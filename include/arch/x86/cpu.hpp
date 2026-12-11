@@ -11,6 +11,10 @@ inline void disable_interrupts() {
     asm volatile("cli" : : : "memory");
 }
 
+inline void enable_interrupts() {
+    asm volatile("sti" : : : "memory");
+}
+
 // RFLAGS (EFLAGS in 32-bit mode), through the stack: no instruction moves it
 // to a register. The kernel has no red zone, so the push overwrites nothing.
 [[nodiscard]] inline uintptr_t read_rflags() {
@@ -18,6 +22,33 @@ inline void disable_interrupts() {
     asm volatile("pushf\n\tpop %0" : "=r"(value));
     return value;
 }
+
+// RFLAGS.IF: the CPU accepts maskable interrupts.
+inline constexpr uintptr_t kRflagsInterruptEnable = uintptr_t{1} << 9;
+
+[[nodiscard]] inline bool interrupts_enabled() {
+    return (read_rflags() & kRflagsInterruptEnable) != 0;
+}
+
+// A critical section against interrupt handlers (ARCHITECTURE.md §2): disables
+// interrupts for its lifetime, then restores IF as it found it, so guards nest
+// and a guard in code that already runs with interrupts off changes nothing.
+// One CPU, so that is all the exclusion the kernel needs.
+class InterruptGuard {
+public:
+    InterruptGuard() : m_was_enabled(interrupts_enabled()) { disable_interrupts(); }
+    ~InterruptGuard() {
+        if (m_was_enabled) {
+            enable_interrupts();
+        }
+    }
+
+    InterruptGuard(const InterruptGuard&) = delete;
+    InterruptGuard& operator=(const InterruptGuard&) = delete;
+
+private:
+    bool m_was_enabled;
+};
 
 // The control registers. CR2 holds the address of the last page fault.
 [[nodiscard]] inline uintptr_t read_cr0() {

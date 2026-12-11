@@ -17,4 +17,13 @@ inline void outb(uint16_t port, uint8_t value) {
     return value;
 }
 
+// Port 0x80 takes the BIOS POST codes; nothing reads it after boot.
+inline constexpr uint16_t kIoDelayPort = 0x80;
+
+// A short delay, about 1 µs, for devices that need time between accesses (the
+// 8259 PIC during its initialization): one write to the POST port.
+inline void io_wait() {
+    outb(kIoDelayPort, 0);
+}
+
 }  // namespace valk::arch

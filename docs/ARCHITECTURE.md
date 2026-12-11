@@ -140,7 +140,8 @@ Module-private headers live next to their `.cpp`. Only interfaces used by other 
   points only and depend on nothing above `lib/`.
 - **Concurrency (prototype).** There is one CPU, and interrupts are the only source
   of concurrency. Critical sections use an RAII `InterruptGuard` that saves and
-  restores RFLAGS.IF. IRQ handlers only enqueue work into single-producer
+  restores RFLAGS.IF (`arch::InterruptGuard`, `include/arch/x86/cpu.hpp`, since
+  ROADMAP 2.7). IRQ handlers only enqueue work into single-producer
   single-consumer ring buffers.
 
 ## 3. Boot sequence
@@ -271,6 +272,9 @@ the kernel GDT and TSS (§5), and a `gdt:` line reports it. Until then `kmain`
 runs on the boot GDT, which has the same kernel selectors. ROADMAP 2.6 adds
 step 5 right after it: `idt::init()` loads the IDT (§5), and an `idt:` line
 reports it. Before that, a CPU exception triple-faults: there is no usable IDT.
+ROADMAP 2.7 adds the PIC half of step 6 after the IDT: `irq::init()` remaps the
+8259 PICs to vectors 32–47 with every line masked (§5), and an `irq:` line
+reports it. Interrupts stay off; the PIT tick is ROADMAP 4.2.
 
 **Boot information (ROADMAP 2.3).** The Multiboot2 information structure is parsed
 once and read by the rest of the kernel through `boot::info()`
@@ -417,8 +421,9 @@ flowchart LR
     DEV["Device"] --> PIC["8259 PIC"] --> CPU["CPU"]
     EXC["CPU exception"] --> CPU
     CPU --> IDT["IDT gate"] --> STUB["NASM stub: push regs,<br/>normalize error code"]
-    STUB --> DISP["C++ dispatch by vector"] --> H["Registered handler"]
-    H --> EOI["EOI to PIC, IRQs only"] --> RET["restore regs, iretq"]
+    STUB --> DISP["C++ dispatch by vector"]
+    DISP --> EXH["Exception report, panic"]
+    DISP --> EOI["IRQs: EOI to the PIC"] --> H["Registered handler"] --> RET["restore regs, iretq"]
 ```
 
 | Vectors | Source | Handling |
@@ -426,9 +431,10 @@ flowchart LR
 | 0–31 | CPU exceptions | Log vector, name and error code, then `panic_with_registers()` with the interrupted registers (2.6). Decoding the #PF and selector error codes: ROADMAP 4.3. P2: a user-mode fault kills only the process |
 | 32 | PIT (IRQ0) | Tick counter, uptime, scheduler preemption (P1) |
 | 33 | PS/2 keyboard (IRQ1) | Read scancode, push to ring buffer |
+| 34 | Cascade (IRQ2) | Never raised by the PICs: an unexpected interrupt (2.7) |
 | 44 | PS/2 mouse (IRQ12) | Assemble packet, push event (P1) |
-| 39 / 47 | Spurious IRQ7/15 | Check PIC ISR, no EOI if spurious |
-| 0x80 | System call (DPL 3) | P2 |
+| 39 / 47 | Spurious IRQ7/15 | Check the chip's ISR. Spurious: no EOI for IRQ7, EOI to the master only for IRQ15 (2.7) |
+| 48–255 | Free | Unexpected interrupt, panic; `0x80` becomes the system call (DPL 3, P2) |
 
 - Handler rules: be short, never allocate, never block, communicate through ring buffers.
 
@@ -471,8 +477,9 @@ needs the TSS. Interrupts stay off: nothing in `kmain` executes `sti` yet.
   exception's name as the headline. The dump's RIP is the faulting instruction
   (the next one for a trap) and its RSP the interrupted stack. Reserved vectors
   (9, 15, 22–27, 31) have names such as `reserved exception 22` and the same
-  path. Vectors 32–255 panic as `unexpected interrupt` until ROADMAP 2.7 routes
-  the PIC's IRQs; nothing can raise one before then.
+  path. Vectors 32–47 go to the IRQ module once `irq::init()` has run (ROADMAP
+  2.7, below). Every other vector, the cascade's 34, and 32–47 before
+  `irq::init()`, panics as `unexpected interrupt` with the interrupted registers.
 - **#DF** takes its own path. Its gate selects IST1, the 16 KiB TSS stack from
   ROADMAP 2.5, so the handler runs even when the interrupted stack is unusable.
   Its log line names the stack and notes that the saved RIP is undefined for #DF.
@@ -483,6 +490,95 @@ needs the TSS. Interrupts stay off: nothing in `kmain` executes `sti` yet.
   that the report of the first one faulted. It skips its own log line and goes
   straight to `panic_with_registers()`, whose nested-panic limit (§2) bounds the
   recursion.
+
+**IRQs and the 8259 PICs (ROADMAP 2.7).** The public interface is
+`include/interrupts/irq.hpp` (`valk::irq`). The handler table and the dispatch
+are in `kernel/interrupts/irq.cpp`, and the 8259 driver is in
+`kernel/interrupts/pic.hpp` and `pic.cpp` (`valk::pic`). The PIC driver is
+private to the module: nothing else programs the PICs, so the APIC (P2) can
+replace them behind the same interface. The vector layout is in
+`include/interrupts/vectors.hpp` (`kIrqVectorBase`, `kIrqCount`,
+`vector_to_irq()`).
+
+| IRQ | Chip, input | Vector | Named line (`irq::k…`) |
+|---|---|---|---|
+| 0–7 | Master, 0–7 | 32–39 | `kTimer` 0, `kKeyboard` 1, `kCascade` 2, `kCom2` 3, `kCom1` 4; 7 is the master's spurious input |
+| 8–15 | Slave, 0–7 | 40–47 | `kRtc` 8, `kMouse` 12, `kPrimaryAta` 14, `kSecondaryAta` 15; 15 is the slave's spurious input |
+
+- **Remap.** The BIOS leaves the master at vector 8, where IRQ0 would look like a
+  #DF, so the PICs move to the first vectors after the exceptions. A
+  `static_assert` keeps the base at 32 or above and a multiple of 8, which ICW2
+  requires. `irq::init()` runs once, in `kmain` right after `idt::init()`, with
+  interrupts off (it asserts all three). `pic::init()` sends to both chips
+  ICW1 `0x11` (edge-triggered, cascade, ICW4 follows), ICW2 the base (32,
+  40), ICW3 (the master's input 2 has a slave, `0x04`; the slave's identity is
+  2) and ICW4 `0x01` (8086 mode, EOI by command, no auto-EOI), with
+  `arch::io_wait()` (a write to port `0x80`) after each word. ICW1 clears both
+  interrupt mask registers, so the masks are written last: every line masked.
+- **Masks and the cascade.** `pic` keeps a 16-bit mask, one bit per IRQ, and
+  writes both IMRs from it. The master's input 2 is never set by hand: it is open
+  while any slave line is open and closed otherwise (`pic::master_imr()`,
+  constexpr). A slave line is thus masked in one place, the slave's IMR.
+- **Registration.** One handler per line, `void (*)(void* context)`, with the
+  context pointer given at registration. ISA lines are edge-triggered and not
+  shared. `register_handler()` and `unregister_handler()` return a
+  `[[nodiscard]] irq::Status`: an IRQ of 16 or more, the cascade line, a null
+  handler, a line that already has a handler, or removing a handler that is not
+  the one installed is refused. A line is registered masked. `unmask()` opens it
+  only while it has a handler, and `unregister_handler()` masks it before it
+  removes the handler. Programming errors are assertions: changing the table
+  from an IRQ handler (`irq::in_interrupt()`), and `mask()`/`unmask()` before
+  `init()`.
+- **Table safety.** One CPU: every change to the table or the masks runs under an
+  `arch::InterruptGuard` (§2), so the dispatcher, which runs with interrupts off,
+  never sees a half-written entry. Handlers may mask and unmask lines; only the
+  table is off limits to them.
+- **Layering.** `irq.hpp` depends on nothing above `lib/` and the vector
+  constants. Drivers and core register through it (§1); no driver touches the PICs.
+
+```mermaid
+flowchart TB
+    V["interrupt_dispatch: vector 32-47, irq::ready()"] --> CAS{"vector 34?"}
+    CAS -- yes --> UNX["unexpected interrupt: panic"]
+    CAS -- no --> SP{"IRQ7 or IRQ15 with<br/>its ISR bit clear?"}
+    SP -- yes --> SPA["count spurious; EOI to the master<br/>for IRQ15 only; return"]
+    SP -- no --> HAS{"handler registered?"}
+    HAS -- no --> UNH["mask the line, count unhandled,<br/>EOI; return"]
+    HAS -- yes --> EOI["EOI: slave then master,<br/>or master only"] --> CALL["handler(context), count handled"]
+```
+
+- **Exceptions stay apart.** `interrupt_dispatch()` sends vectors 0–31 to the
+  exception path before it looks at IRQs. An exception never sends an EOI, and
+  an IRQ never panics unless its vector cannot come from a PIC.
+- **EOI.** The dispatcher sends exactly one acknowledgement per IRQ, and handlers
+  never send one (they cannot reach the PIC). It is a specific EOI (OCW2
+  `0x60 | input`), which clears exactly that input's in-service bit. For IRQ8–15
+  it goes to the slave first, then for input 2 to the master; for IRQ0–7 to the
+  master only. It is sent before the handler runs. The interrupt gate keeps
+  interrupts off until `iretq`, so the PIC can only latch the line's next
+  request, not deliver it. A handler that does not return at once (the
+  scheduler's switch away from the timer IRQ, 5.7) then leaves no line blocked
+  at the PIC.
+- **Spurious IRQs.** When a request goes away before the CPU acknowledges it, a
+  chip delivers its lowest-priority input instead: IRQ7 or IRQ15. The dispatcher
+  reads that chip's in-service register (OCW3 `0x0B`). Without the input's bit,
+  the IRQ is spurious: it is counted and gets no handler. IRQ7 gets no EOI. A
+  spurious IRQ15 gets an EOI to the master only, because the master did serve a
+  request on its cascade input. A real IRQ7 or IRQ15 (its bit set) takes the
+  normal path.
+- **Unhandled IRQs.** A line without a handler cannot be unmasked, so an IRQ that
+  finds none was in flight while its handler was removed, or the hardware
+  misbehaves. The dispatcher masks the line so that it cannot repeat, counts it
+  and sends the EOI. It writes no log line, because the log is not safe in
+  interrupt context (`core/log.hpp`). `irq::stats(irq)` gives each line's
+  handled, unhandled and spurious counts.
+- **Interrupts stay off** after 2.7: every line is masked and `kmain` executes no
+  `sti`. Init step 12 (§3) enables them once a driver has a line to serve (the
+  keyboard, Day 3).
+- **Limits.** `in_interrupt()` counts running handlers. The scheduler (5.7) must
+  keep it right when it switches threads inside the timer handler. A software
+  `INT` to vectors 32–47 would be taken as an IRQ. The gates have DPL 0, so only
+  kernel code could execute one, and none does.
 
 ## 6. Process management
 
@@ -537,6 +633,7 @@ flowchart LR
 | VGA text | `0xB8000`, 80×25; CRTC `0x3D4/0x3D5` for the hardware cursor | MMIO + port I/O | P0 · Day 1 (1.6) |
 | PS/2 keyboard | `0x60/0x64`, IRQ1 | Scancode set 1 → keycode → US layout | P0 · Day 3 |
 | Framebuffer | Multiboot2 tag 8, 32 bpp linear | MMIO; honours pitch and colour masks | P0 · Day 3 |
+| 8259 PIC pair | `0x20/0x21`, `0xA0/0xA1` | Remapped to vectors 32–47, IMR masks, specific EOI. Part of `kernel/interrupts/` (§5), not `drivers/` | P0 · Day 2 (2.7) |
 | PIT 8254 | `0x40–0x43`, IRQ0 | 100 Hz periodic tick | P0 · Day 4 |
 | PS/2 mouse | Aux port, IRQ12 | 3-byte packets | P1 · Day 6 |
 | CMOS RTC | `0x70/0x71` | Polled, BCD decode | P1 |

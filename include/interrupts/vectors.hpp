@@ -1,8 +1,8 @@
 #pragma once
 
 // Interrupt vectors (ARCHITECTURE.md §5). 0-31 are the CPU's exceptions (Intel
-// SDM Vol. 3, table 6-1; AMD APM Vol. 2, 8.2); 32-255 are free for hardware
-// interrupts (the PIC from 32, ROADMAP 2.7) and software interrupts.
+// SDM Vol. 3, table 6-1; AMD APM Vol. 2, 8.2); 32-47 are the 8259 PICs' IRQs
+// (ROADMAP 2.7); 48-255 are free for software interrupts.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -26,6 +26,31 @@ inline constexpr uint64_t kPageFault = 14;
     default:
         return false;
     }
+}
+
+// The 16 IRQ lines of the two cascaded 8259 PICs, remapped to the vectors right
+// after the exceptions: IRQ0-7 (master) to 32-39, IRQ8-15 (slave) to 40-47. The
+// BIOS leaves the master at vector 8, where IRQ0 would look like a #DF.
+inline constexpr size_t kIrqCount = 16;
+inline constexpr uint64_t kIrqVectorBase = 32;
+
+static_assert(kIrqVectorBase >= kExceptionCount, "IRQ vectors overlap the CPU exceptions");
+static_assert(kIrqVectorBase + kIrqCount <= kVectorCount, "IRQ vectors past the IDT");
+// The 8259 takes its base vector without the low 3 bits (ICW2, 8086 mode).
+static_assert(kIrqVectorBase % 8 == 0, "an 8259 base vector is a multiple of 8");
+
+[[nodiscard]] constexpr bool is_irq_vector(uint64_t vector) {
+    return vector >= kIrqVectorBase && vector < kIrqVectorBase + kIrqCount;
+}
+
+// Precondition: is_irq_vector(vector).
+[[nodiscard]] constexpr uint8_t vector_to_irq(uint64_t vector) {
+    return static_cast<uint8_t>(vector - kIrqVectorBase);
+}
+
+// Precondition: irq < kIrqCount.
+[[nodiscard]] constexpr uint64_t irq_to_vector(uint8_t irq) {
+    return kIrqVectorBase + irq;
 }
 
 }  // namespace valk::intr

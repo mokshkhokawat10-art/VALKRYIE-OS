@@ -15,6 +15,8 @@ namespace {
 // In .bss; init() fills it. The CPU never writes to the IDT.
 alignas(16) constinit arch::GateDescriptor idt_table[intr::kVectorCount] = {};
 
+constinit bool loaded = false;
+
 }  // namespace
 
 void init() {
@@ -31,6 +33,11 @@ void init() {
     const arch::DescriptorTablePointer pointer{sizeof(idt_table) - 1,
                                                reinterpret_cast<uintptr_t>(idt_table)};
     arch::load_idt(pointer);
+    loaded = true;
+}
+
+bool ready() {
+    return loaded;
 }
 
 }  // namespace valk::idt
