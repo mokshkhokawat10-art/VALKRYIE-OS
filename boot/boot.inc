@@ -10,7 +10,8 @@
 KERNEL_VIRT_BASE     equ 0xFFFFFFFF80000000 ; KERNEL_VIRT_BASE
 PAGE_SIZE            equ 4096
 
-; Selectors of boot_gdt (boot/entry32.asm).
+; Selectors of boot_gdt (boot/entry32.asm); the kernel GDT keeps them
+; (kKernelCodeSelector, kKernelDataSelector in include/core/gdt.hpp).
 KERNEL_CODE_SELECTOR equ 0x08               ; entry 1: 64-bit code
 KERNEL_DATA_SELECTOR equ 0x10               ; entry 2: data
 

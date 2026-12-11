@@ -24,6 +24,21 @@ public:
     [[nodiscard]] constexpr const char* begin() const { return m_data; }
     [[nodiscard]] constexpr const char* end() const { return m_data + m_size; }
 
+    // Precondition: index < size(). Callers check it; nothing here does.
+    [[nodiscard]] constexpr char operator[](size_t index) const { return m_data[index]; }
+
+    // At most `count` characters from `pos`, clamped to the view: a `pos` past
+    // the end gives an empty view at the end.
+    [[nodiscard]] constexpr StringView substr(size_t pos, size_t count) const {
+        if (pos > m_size) {
+            pos = m_size;
+        }
+        if (count > m_size - pos) {
+            count = m_size - pos;
+        }
+        return StringView{m_data + pos, count};
+    }
+
     // Same characters; where the views point does not matter.
     friend constexpr bool operator==(StringView a, StringView b) {
         if (a.m_size != b.m_size) {

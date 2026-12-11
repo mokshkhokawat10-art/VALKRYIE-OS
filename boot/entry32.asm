@@ -51,7 +51,8 @@ section .boot.rodata progbits alloc noexec nowrite align=8
 
 ; Flat segments, ring 0. The code segment is 64-bit (L = 1, which requires
 ; D = 0). The accessed bit is preset (0x9B, 0x93) so the CPU never writes to
-; the table. ROADMAP 2.5 replaces this GDT with the kernel's own.
+; the table. kmain replaces this GDT with the kernel's own (kernel/core/gdt.cpp,
+; ROADMAP 2.5), which keeps these two selectors.
 boot_gdt:
     dq 0                            ; null descriptor
     dq 0x00AF9B000000FFFF           ; 0x08: 64-bit code, execute/read

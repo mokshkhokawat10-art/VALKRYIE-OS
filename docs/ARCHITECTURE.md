@@ -50,7 +50,8 @@ flowchart TB
 
 **Layering rule:** dependencies point downward only: services → core → drivers → HAL.
 Drivers never call services. Hardware events enter through the IDT and are
-dispatched to handlers that core and drivers have registered.
+dispatched to handlers that core and drivers have registered. The one exception
+is `panic()` and `VALK_ASSERT` (§2): every layer may use them.
 
 | Space | Contains | Prototype | Target |
 |---|---|---|---|
@@ -66,7 +67,9 @@ dispatched to handlers that core and drivers have registered.
 | Directory | Contents |
 |---|---|
 | `boot/` | Multiboot2 header, 32-bit entry `_start`, `grub.cfg`; the long-mode switch from the migration (§12) |
-| `kernel/core/` | `kmain`, init order, panic/assert, logging, C++ runtime support (`mem*`, `__cxa_pure_virtual`), GDT/TSS |
+| `kernel/core/` | `kmain`, init order, panic/assert and the register dump (2.4, §2), logging, C++ runtime support (`mem*`, `__cxa_pure_virtual`), GDT/TSS |
+| `kernel/console/` | Text console and its screen backends: VGA text (2.2), framebuffer (3.3) (§7) |
+| `kernel/boot/` | Boot information: the Multiboot2 parser's kernel side (2.3, §3). The parser itself and the protocol constants are in `include/boot/` |
 | `kernel/memory/` | PMM, VMM/paging, kernel heap |
 | `kernel/interrupts/` | IDT, ISR stubs (NASM), exception handlers, PIC, IRQ dispatch |
 | `kernel/process/` | Tasks, scheduler, context switch (NASM), syscall dispatch (P2) |
@@ -88,8 +91,53 @@ Module-private headers live next to their `.cpp`. Only interfaces used by other 
 - **Explicit initialization.** There are no global constructors. `kmain` calls each
   subsystem's `init()` in dependency order (§3), and every step logs its result over serial.
 - **Error model.** Recoverable errors return a status value (`[[nodiscard]]`).
-  Broken invariants call `panic()`, which disables interrupts, prints a register
-  dump and halts. Nothing fails silently.
+  Broken invariants stop the kernel through `panic(message)` or
+  `VALK_ASSERT(condition)` / `VALK_ASSERT(condition, message)`. Nothing fails silently.
+- **Panic (ROADMAP 2.4).** `include/core/panic.hpp`, `include/core/assert.hpp`,
+  `kernel/core/panic.cpp`. In order:
+  1. Capture the registers (`arch::capture_registers()`,
+     `include/arch/x86/registers.hpp`), then `cli`. RFLAGS is read before the
+     `cli`, so it shows whether interrupts were on.
+  2. Write the report to every log sink. The headline `PANIC: <message>` is in
+     the error colour on the console. A failed assertion with a message adds its
+     condition. Then come the source location of the call and the register dump
+     (`core::dump_registers()`, `include/core/register_dump.hpp`): RIP, RSP and
+     RBP; the 16 general registers; RFLAGS; CR0, CR2, CR3 and CR4; and the segment
+     selectors, all in full-width hexadecimal on 8 lines of at most 71 columns.
+     The report ends with `System halted.`
+  3. Flush the sinks, report failure through isa-debug-exit (QEMU exit status 35)
+     and halt in a `cli; hlt` loop: an NMI resumes after `hlt` and finds the next one.
+
+  ```
+  PANIC: <message>
+    at <file>:<line>, in <function>
+    RIP=<16 hex digits>  RSP=…  RBP=…
+    …                                   (7 more register lines)
+    System halted.
+  ```
+
+  The compiler fills in the location: `lib::SourceLocation`
+  (`include/lib/source_location.hpp`) is a default argument built from
+  `__builtin_FILE`, `__builtin_LINE` and `__builtin_FUNCTION`, which GCC
+  evaluates at the call site. For a software panic, the dump describes the call:
+  RIP is the return address into the caller, and RSP and RBP are the caller's,
+  read through the frame pointer (the kernel is built with
+  `-fno-omit-frame-pointer`). The other general registers hold their values at
+  `panic()`'s entry, so the caller-saved ones mostly hold its arguments. The CPU
+  exception handlers (ROADMAP 2.6) call `panic_with_registers()` with the state
+  that their stub saved, so their dump shows the interrupted code. Every panic
+  halts the CPU in that function.
+
+  A panic while the report is being written (in a sink, say) prints one line,
+  `PANIC: nested panic: <message>`, without registers. A third stops without
+  output. The depth is a plain counter: interrupts are off and there is one CPU.
+
+  `VALK_ASSERT` is always on. When the condition holds, the cost is the condition
+  and one branch. The failure path is a cold, out-of-line call. A check that
+  fails during constant evaluation is a compile error. `core/panic.hpp` and
+  `core/assert.hpp` are the exception to the layering rule (§1): a broken
+  invariant must stop the kernel wherever it is found. Both headers declare entry
+  points only and depend on nothing above `lib/`.
 - **Concurrency (prototype).** There is one CPU, and interrupts are the only source
   of concurrency. Critical sections use an RAII `InterruptGuard` that saves and
   restores RFLAGS.IF. IRQ handlers only enqueue work into single-producer
@@ -189,7 +237,7 @@ absent, the bootstrap halts.
 | 1 | Serial COM1 (early log) | — | P0 |
 | 2 | Parse Multiboot2 info: memory map, framebuffer, modules, cmdline | 1 | P0 |
 | 3 | Console: VGA text, later framebuffer | 2 | P0 |
-| 4 | Kernel GDT (+ TSS for IST and ring 3) | — | P0 (TSS P1) |
+| 4 | Kernel GDT + TSS (§5) | — | P0 |
 | 5 | IDT + exception handlers | 4 | P0 |
 | 6 | PIC remap (32–47), PIT tick | 5 | P0 |
 | 7 | PMM | 2 | P0 |
@@ -211,6 +259,61 @@ Day 1 implements step 1, the magic check and the VGA text part of step 3 (ROADMA
 4. The banner and the status lines go to both outputs. The serial status line is
    written after the banner, so VGA and serial carry the same lines.
 
+ROADMAP 2.3 adds step 2 between the magic check and the display: `boot::init()`
+parses the boot information, silently. A malformed structure stops the kernel
+like a wrong magic, with the reason on serial only (`ERROR: boot: Multiboot2
+boot information at …: <reason>`, then `PANIC`). After the `boot:` status line,
+`boot::log_summary()` prints the boot loader, the command line, the memory map,
+the framebuffer and the modules.
+
+ROADMAP 2.5 adds step 4 after the boot log's `cpu:` line: `gdt::init()` loads
+the kernel GDT and TSS (§5), and a `gdt:` line reports it. Until then `kmain`
+runs on the boot GDT, which has the same kernel selectors. ROADMAP 2.6 adds
+step 5 right after it: `idt::init()` loads the IDT (§5), and an `idt:` line
+reports it. Before that, a CPU exception triple-faults: there is no usable IDT.
+
+**Boot information (ROADMAP 2.3).** The Multiboot2 information structure is parsed
+once and read by the rest of the kernel through `boot::info()`
+(`include/boot/boot_info.hpp`).
+
+```mermaid
+flowchart LR
+    EBX["EBX → ESI → kmain: physical address"] --> INIT["boot::init(): check alignment, phys_to_virt() header, then total_size"]
+    INIT --> PARSE["boot::parse() (constexpr): walk tags over a Span of bytes"]
+    PARSE --> BI["BootInfo (global): memory map, cmdline, loader, framebuffer, modules"]
+    BI --> USERS["boot::info(): PMM (4.1), framebuffer console (3.2), initrd (5.5)"]
+```
+
+- **Addresses.** GRUB passes a 32-bit physical address; `kmain` keeps it as a
+  `PhysAddr`. `init()` checks the 8-byte alignment, maps the 8-byte header with
+  `phys_to_virt()` to read `total_size` (16 bytes to 1 MiB), then maps the whole
+  structure. Everything is reached through the higher-half alias of the boot
+  mapping (§12), never through the identity map.
+- **Parsing.** `parse()` takes the bytes as a `lib::Span<const char>` and reads
+  every field byte by byte, little-endian. That avoids unaligned or aliasing
+  loads, and lets the parser run in constant evaluation. Before any read it
+  checks that the bytes are inside the span. Each tag must be at least 8 bytes
+  and must end within `total_size`. The next tag starts at the next multiple
+  of 8. The walk stops at the end tag; running out of bytes before one is an
+  error.
+- **Tags read:** command line (1), boot loader name (2), modules (3, up to 8;
+  more are counted), basic memory information (4), memory map (6), and the
+  framebuffer (8, with the RGB field layout). All other tags, known or not,
+  are skipped by their size and counted. A known tag too short for its fields,
+  a string without its NUL inside the tag, a memory map entry size below 24 or
+  not a multiple of 8, or a module ending before its start is an error
+  (`ParseStatus`). GRUB never produces any of these, so a kernel that sees one
+  stops rather than guess.
+- **Memory map.** `MemoryMap` is a view of the tag's entries, which may be
+  larger than 24 bytes (later versions append fields). It is iterable and yields
+  `MemoryRegion {base, length, type}`. Only type 1 is free RAM; every other type,
+  including ones not listed, is reserved. `available_bytes()` and
+  `available_end()` give the PMM its totals and its extent.
+- **Lifetime.** Strings and the memory map point into the structure, so it must
+  stay intact. `info().phys_address()` and `size()` give its range for the PMM
+  to reserve (§4). `BootInfo` lives in a global, not on the stack: it is larger
+  than the 512-byte limit.
+
 UEFI note (P2): GRUB on UEFI uses the same 32-bit entry unless we add the
 Multiboot2 EFI tags, but VGA text mode does not exist there, so the
 framebuffer console is mandatory.
@@ -227,9 +330,11 @@ flowchart LR
 ```
 
 **Physical (P0).** A bitmap frame allocator is built from the Multiboot2 memory
-map (tag 6). It always reserves physical memory below 1 MiB, the kernel image
-(`__kernel_phys_start`–`__kernel_phys_end` from `kernel.ld`), the boot information,
-modules and the framebuffer. The API is `alloc_frame()`, `free_frame()` and
+map (tag 6), read through `boot::info().memory_map()` (§3). It always reserves
+physical memory below 1 MiB, the kernel image
+(`__kernel_phys_start`–`__kernel_phys_end` from `kernel.ld`), the boot information
+(`boot::info().phys_address()`, `size()`), the modules (`modules()`) and the
+framebuffer (`framebuffer()`). The API is `alloc_frame()`, `free_frame()` and
 `alloc_contiguous(n)`.
 
 **Virtual layout**
@@ -271,6 +376,42 @@ It backs `operator new/delete`. It is never called from interrupt context.
 
 ## 5. Interrupt management
 
+**GDT and TSS (ROADMAP 2.5).** Long mode ignores segment bases and limits,
+except the FS and GS bases, but it still needs a GDT. The CPU takes the
+privilege level and the 64-bit mode from the code segment, and interrupt stacks
+from the TSS. The kernel's tables are in `include/core/gdt.hpp` and
+`kernel/core/gdt.cpp`. The descriptor encoders, the TSS layout and the load
+instructions are in `include/arch/x86/descriptors.hpp`.
+
+| Selector | Entry | Descriptor |
+|---|---|---|
+| `0x00` | 0 | Null |
+| `0x08` | 1 | Kernel code: 64-bit (L = 1, D = 0), DPL 0 |
+| `0x10` | 2 | Kernel data, DPL 0 |
+| `0x1B` | 3 | User data, DPL 3 (RPL 3 in the selector) |
+| `0x23` | 4 | User code: 64-bit, DPL 3 |
+| `0x28` | 5–6 | 64-bit TSS: a 16-byte system descriptor |
+
+- The kernel selectors are the boot GDT's (`boot/boot.inc`), so whatever relies
+  on them, the boot tests included, holds before and after the switch. Nothing
+  loads the user segments until ring 3 (P2). User data comes before user code
+  because `SYSRET` takes SS and CS from consecutive entries in that order. System
+  calls use `int 0x80` (§9), but the order keeps `SYSCALL` possible.
+- The table is in `.data`, in the higher half. It must be writable because `ltr`
+  sets the busy bit in the TSS descriptor. The code and data descriptors have
+  their accessed bits preset, so the CPU writes nothing else. Its higher-half
+  address does not depend on the identity part of the boot mapping (§4).
+- `gdt::init()` writes the TSS descriptor, whose base is known only at run time.
+  It then loads GDTR, reloads CS through a far return (`lretq`), loads DS, ES, FS,
+  GS and SS with `0x10`, and loads the task register. It runs once: a second
+  `ltr` of the busy descriptor would raise #GP, and a `VALK_ASSERT` stops a second call.
+- **TSS.** In long mode the TSS holds only stack pointers. IST1
+  (`gdt::kDoubleFaultIst`) points to the top of a 16 KiB stack in `.bss` for #DF.
+  RSP0 is the stack for an interrupt that arrives in ring 3. It stays 0 until
+  ring 3 exists; then the scheduler sets it for each thread with
+  `gdt::set_kernel_stack()` (§6). The I/O bitmap offset equals the TSS size, so
+  there is no bitmap, and port I/O from ring 3 faults.
+
 ```mermaid
 flowchart LR
     DEV["Device"] --> PIC["8259 PIC"] --> CPU["CPU"]
@@ -282,18 +423,66 @@ flowchart LR
 
 | Vectors | Source | Handling |
 |---|---|---|
-| 0–31 | CPU exceptions | Print name, error code, RIP, RSP and CR2 for #PF, then panic. P2: a user-mode fault kills only the process |
+| 0–31 | CPU exceptions | Log vector, name and error code, then `panic_with_registers()` with the interrupted registers (2.6). Decoding the #PF and selector error codes: ROADMAP 4.3. P2: a user-mode fault kills only the process |
 | 32 | PIT (IRQ0) | Tick counter, uptime, scheduler preemption (P1) |
 | 33 | PS/2 keyboard (IRQ1) | Read scancode, push to ring buffer |
 | 44 | PS/2 mouse (IRQ12) | Assemble packet, push event (P1) |
 | 39 / 47 | Spurious IRQ7/15 | Check PIC ISR, no EOI if spurious |
 | 0x80 | System call (DPL 3) | P2 |
 
-- All 256 IDT entries are 64-bit interrupt gates. Each NASM stub builds the same
-  `InterruptFrame` (it pushes a dummy error code where the CPU pushes none).
-- #DF (and later NMI) runs on its own IST stack through the TSS (P1), so a kernel
-  stack overflow still produces a report instead of a triple fault.
 - Handler rules: be short, never allocate, never block, communicate through ring buffers.
+
+**IDT and exceptions (ROADMAP 2.6).** The IDT (`include/interrupts/idt.hpp`,
+`kernel/interrupts/idt.cpp`) has 256 entries. Every entry is a 64-bit interrupt
+gate (the CPU clears IF on entry) through `gdt::kKernelCodeSelector`, with DPL 0,
+to that vector's entry stub. `idt::init()` fills the table and loads IDTR right
+after `gdt::init()`; a `VALK_ASSERT` checks that order, because the #DF gate
+needs the TSS. Interrupts stay off: nothing in `kmain` executes `sti` yet.
+
+- **Entry stubs** (`kernel/interrupts/isr_stubs.asm`, generated by `%rep`). Stub N
+  pushes a 0 where the CPU pushes no error code, then N, and jumps to
+  `isr_common`. `isr_common` pushes the 15 general registers, clears DF (the ABI
+  needs DF = 0), and calls `interrupt_dispatch(InterruptFrame*)`. On return it
+  restores the registers, drops the vector and error code, and executes `iretq`.
+  The exceptions with an error code are #DF, #TS, #NP, #SS, #GP, #PF, #AC, #CP,
+  #VC and #SX. The stub file and `exception_has_error_code()`
+  (`include/interrupts/vectors.hpp`) list the same vectors. `isr_stub_table`
+  gives `idt::init()` the stubs' addresses.
+- **`InterruptFrame`** (`include/interrupts/interrupt_frame.hpp`): 22 quadwords,
+  176 bytes, lowest address first.
+
+  | Offset | Fields | Pushed by |
+  |---|---|---|
+  | `0x00`–`0x70` | R15, R14, R13, R12, R11, R10, R9, R8, RBP, RDI, RSI, RDX, RCX, RBX, RAX | `isr_common` |
+  | `0x78`, `0x80` | vector, error code (the CPU's, or 0) | the vector's stub |
+  | `0x88`–`0xA8` | RIP, CS, RFLAGS, RSP, SS | the CPU |
+
+  In 64-bit mode the CPU aligns RSP to 16 bytes before its own pushes, and 176 is
+  a multiple of 16, so RSP is aligned at the call into C++ (a `static_assert`
+  checks the size). `intr::to_register_state()` turns a frame into the
+  `RegisterState` of the panic report (§2). The control registers, CR2
+  included, and DS, ES, FS and GS are read at that point, because an interrupt
+  does not change them. It is the first thing an exception handler does, before
+  anything else can fault and overwrite CR2.
+- **Dispatch** (`kernel/interrupts/dispatch.cpp`). Vectors 0–31 go to
+  `intr::handle_exception()` (`kernel/interrupts/exceptions.cpp`). It logs
+  `ERROR: cpu: exception <vector> (<name>)`, with `, error code 0x<code>` for the
+  exceptions that have one, then calls `panic_with_registers()` with the
+  exception's name as the headline. The dump's RIP is the faulting instruction
+  (the next one for a trap) and its RSP the interrupted stack. Reserved vectors
+  (9, 15, 22–27, 31) have names such as `reserved exception 22` and the same
+  path. Vectors 32–255 panic as `unexpected interrupt` until ROADMAP 2.7 routes
+  the PIC's IRQs; nothing can raise one before then.
+- **#DF** takes its own path. Its gate selects IST1, the 16 KiB TSS stack from
+  ROADMAP 2.5, so the handler runs even when the interrupted stack is unusable.
+  Its log line names the stack and notes that the saved RIP is undefined for #DF.
+  A kernel stack overflow becomes a #DF report instead of a triple fault once guard
+  pages make the overflow fault (VMM, ROADMAP 4.5). NMI and #MC stay on the
+  current stack for now.
+- **Nesting.** Every exception ends in a panic. A second exception therefore means
+  that the report of the first one faulted. It skips its own log line and goes
+  straight to `panic_with_registers()`, whose nested-panic limit (§2) bounds the
+  recursion.
 
 ## 6. Process management
 
@@ -354,10 +543,75 @@ flowchart LR
 | ATA PIO | `0x1F0` | Polled block reads | P2 |
 | QEMU debug exit | `isa-debug-exit` at `0xF4` | Test harness only | P0 · Day 1 |
 
-**Day 1 (ROADMAP 1.6).** The early log (`kernel/core/log.cpp`) is the only fan-out:
-it writes the same text to COM1 and, once `kmain` attaches it, to the VGA text
-display. Colours apply on VGA only. ROADMAP 2.1 turns the two fixed outputs into
-registered sinks. The VGA driver (`include/drivers/vga_text.hpp`) keeps its screen
+**Kernel log (ROADMAP 2.1).** The log (`include/core/log.hpp`, `kernel/core/log.cpp`)
+is the only fan-out. Code calls `log::debug/info/warn/error(format, args...)` for a
+one-line message, or `log::print`/`log::write` for raw text. The log sends every
+piece of text to each registered **sink** (`log::Sink`, at most `kMaxSinks` = 4, a
+fixed array). Registration order is output order, and nothing is allocated.
+
+```mermaid
+flowchart LR
+    CALL["log::info(fmt, args...)"] --> FS["FormatString: checked at compile time"]
+    FS --> FMT["lib::format_to (constexpr)"] --> REG["Sink registry"]
+    REG --> SS["SerialSink: COM1, CR LF"]
+    REG --> CS["ConsoleSink: colour by level"] --> CON["Console"]
+    CON --> VSCR["VgaScreen: VGA text driver"]
+    CON -. "ROADMAP 3.4" .-> FSCR["Framebuffer screen"]
+```
+
+- **Levels.** `kDebug < kInfo < kWarn < kError`. Messages below the minimum level
+  (`set_min_level`, default `kInfo`) are dropped before their arguments are
+  formatted. Raw output is never dropped. A message starts on a fresh line and
+  ends with one. Its tag is `DEBUG: `, `WARN: ` or `ERROR: `; `kInfo` has none,
+  so the boot log reads as plain lines, unchanged since Day 1.
+- **Formatting.** `lib/format.hpp` provides `%d %i %u %x %X %c %s %p %%`, the
+  `-` and `0` flags and a field width. Each argument keeps its type (a
+  type-erased `FormatArg`), so there are no varargs or length modifiers. An
+  integer is printed as its value and never reinterpreted. A `consteval`
+  `FormatString` checks every format string against its argument types: a
+  wrong conversion, count or type is a compile error that names the problem.
+  The engine is `constexpr` and covered by compile-time tests.
+- **Sinks.** A sink may style text by level but must not change it, so all
+  sinks carry the same lines. `SerialSink` sends '\n' as CR LF.
+  `ConsoleSink` (ROADMAP 2.2; 2.1 had a `VgaSink` on the driver) writes to the
+  kernel console. `kDebug` is dark grey, `kWarn` yellow and `kError` light red;
+  raw and `kInfo` text use the console's colours, which `kmain` sets for the
+  banner. The sinks live in core (`include/core/log_sinks.hpp`), above the
+  driver and the console they use. `kmain` owns the instances and registers
+  serial first, then the console. Without a UART, the serial sink is not
+  registered.
+- **Limits.** The log is polled and synchronous, and works with interrupts off
+  and inside `panic()`. It is not yet interrupt-safe (`core/log.hpp`).
+
+**Console (ROADMAP 2.2).** The console (`include/console/`, `kernel/console/`,
+namespace `valk::console`) is the text output that the log, and later the
+terminal and the shell (3.5, Day 5), write to. It has two layers, so that the
+framebuffer console can replace VGA (3.4) without changing its users:
+
+- **`Screen`**, the backend: a grid of character cells with a cursor. It draws
+  text, moves to the next row on '\n' and at the end of a row, returns to
+  column 0 on '\r', scrolls, clears and places the cursor. `VgaScreen` adapts
+  the VGA text driver (80×25), whose `TextGrid` already does all of this. A
+  framebuffer screen (3.3) implements the same interface. The VGA driver's
+  screen logic stays where it is (its compile-time and boot tests depend on
+  it). The framebuffer screen will need the same logic for a grid whose size
+  is known only at run time, so 3.3 generalizes `TextGrid` rather than copying it.
+- **`Console`**, the front end: whatever does not depend on the screen. '\b' moves
+  the cursor one cell back without erasing, from column 0 to the end of the
+  row above (so "\b \b" erases, also across a wrapped line); '\t' writes spaces
+  to the next multiple of 8 columns, the end of the row being a stop. It keeps
+  the colours (a 16-colour palette in VGA order) across `attach()` of another
+  screen, and it formats screen-only text with `print()` (the log's formatter).
+  It does nothing until a screen is attached. Its logic is `constexpr` and
+  covered by compile-time tests on the VGA grid logic over an array.
+- **With the log.** The log's `ConsoleSink` and other code share the
+  console's cursor. When a log line starts while other output has left the
+  cursor inside a row, the sink starts a new row first.
+
+`kmain` owns one console, `kernel_console`, on a `VgaScreen` over the mapped
+text buffer.
+
+The VGA driver (`include/drivers/vga_text.hpp`) keeps its screen
 logic (cursor, wrap, scrolling, colours) in `constexpr` code that the compile-time
 tests run on a plain array; the driver runs the same code on the mapped buffer.
 It relies on the colour text mode that the BIOS and GRUB leave behind and does not
@@ -441,7 +695,7 @@ flowchart TB
 |---|---|---|
 | Host unit tests | Pure logic: bitmap allocator, formatting, ring buffer, tokenizer, USTAR parser | `tests/unit/`, built with host `g++`; the code under test has no hardware access |
 | Boot tests | Kernel reaches milestones | QEMU `-display none -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04`. The kernel prints markers and exits with a status code; a script checks both. QEMU's default CPU model is `qemu64`; the long-mode tests also boot under `-cpu qemu32` (ROADMAP 1.4b), and the whole suite runs under both from ROADMAP 1.7. VGA text memory is read through GDB, the CRTC cursor registers through the QEMU monitor's port I/O commands (`monitor o`, `monitor i`), and a normal boot saves a screenshot with `monitor screendump` (ROADMAP 1.6). The test of `make run`'s QEMU configuration reads the VM run state through QMP (ROADMAP 1.7). Under `-cpu qemu32` the kernel stops in the bootstrap, before `kmain` (ROADMAP X.1): the boot tests that need `kmain` print `N/A` there, counted apart from passes and failures in the summary line |
-| Compile-time tests | Pure `constexpr` logic: address types, `phys_to_virt()` edge cases, the VGA screen logic | `tests/compile/*.cpp`, `static_assert` only; compiled with the 32-bit flags (`make check-i686`) and the x86_64 flags (`make check-x86_64`), never linked |
+| Compile-time tests | Pure `constexpr` logic: address types, `phys_to_virt()` edge cases, the VGA screen logic, the formatter and its format-string check, the console's control characters | `tests/compile/*.cpp`, `static_assert` only; compiled with the 32-bit flags (`make check-i686`) and the x86_64 flags (`make check-x86_64`), never linked |
 | Portability checks | Headers and compile-time tests stay valid in both modes; until X.1, also the 32-bit kernel's C++ for x86_64 | `make check-x86_64` compiles every kernel C++ source to an object with the x86_64 flags, plus every header in `include/` on its own and the compile-time tests (compile only, `-Werror`); `make check-i686` compiles the headers and the compile-time tests with the 32-bit flags. Part of `make test`, where boot tests also check that the objects are ELF64 and that a pointer stored in a `uint32_t` is rejected |
 | Manual | Display, keyboard and mouse behaviour | `make run`; results are recorded in ROADMAP.md with evidence |
 
@@ -488,6 +742,14 @@ arrives with the migration, because long mode requires paging.
    exceptions in C++ are the two constants in `include/memory/phys_map.hpp` (§4)
    and the banner's CPU-mode label in `kernel/core/kmain.cpp`, which `sizeof(void*)`
    selects so that it needs no edit at the migration; no C++ file tests `__x86_64__`.
+   After the migration, code that exists only in long mode is written for x86_64
+   alone. The first such code is the register state of ROADMAP 2.4
+   (`include/arch/x86/registers.hpp`, with R8–R15 and 64-bit register names in its
+   asm). Then came the descriptors of 2.5 and 2.6 (`include/arch/x86/descriptors.hpp`:
+   segments, the TSS, interrupt gates) and the interrupt frame of 2.6
+   (`include/interrupts/interrupt_frame.hpp`). Every header still
+   compiles on its own under `make check-i686`, which checks syntax only and never
+   assembles.
 2. `extern "C" void kmain(uint32_t magic, uint32_t boot_info_phys)` keeps the same
    signature in both modes, because GRUB passes a 32-bit address in EBX either way.
 3. C++ code reaches physical memory only through `phys_to_virt()` (§4), and holds
