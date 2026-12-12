@@ -19,6 +19,8 @@ using log::Level;
 // interrupts first and there is one CPU, so a plain counter is enough.
 constinit uint32_t panic_depth = 0;
 
+constinit PanicHook panic_hook = nullptr;
+
 // Captures the registers for a report about the call to the function this is
 // inlined into, then disables interrupts. RFLAGS is read before the cli, so it
 // shows whether interrupts were on. RIP, RSP and RBP are then replaced by the
@@ -85,6 +87,9 @@ void panic_with_registers(const PanicReport& report, const arch::RegisterState& 
     ++panic_depth;
 
     if (panic_depth == 1) {
+        if (panic_hook != nullptr) {
+            panic_hook();
+        }
         write_report(report, registers);
         log::flush();
     } else if (panic_depth == 2) {
@@ -101,6 +106,11 @@ void panic_with_registers(const PanicReport& report, const arch::RegisterState& 
     drivers::qemu_debug_exit(drivers::DebugExitCode::kFailure);
     // cli; hlt in a loop: an NMI resumes after hlt and finds the next one.
     arch::halt_forever();
+}
+
+void set_panic_hook(PanicHook hook) {
+    const arch::InterruptGuard guard;
+    panic_hook = hook;
 }
 
 namespace detail {

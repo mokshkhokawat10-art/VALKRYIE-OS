@@ -90,6 +90,12 @@ public:
     // bit 7 the leftmost pixel: set bits in `fg`, clear bits in `bg`. Clipped.
     void draw_bitmap8(uint32_t x, uint32_t y, lib::Span<const uint8_t> rows, Pixel fg, Pixel bg);
 
+    // Copies `pixels`, colours in 0x00RRGGBB form, into row `y` from column
+    // `x`, each converted to the mode's format; clipped. The GUI's display
+    // presents its back buffer with it (ROADMAP 6.4). A 32 bpp mode with that
+    // very layout takes the pixels as they are.
+    void write_rgb_row(uint32_t x, uint32_t y, lib::Span<const uint32_t> pixels);
+
 private:
     // The byte offset of pixel (x, y). Precondition: x < width, y < height.
     [[nodiscard]] size_t offset_of(uint32_t x, uint32_t y) const;
@@ -102,6 +108,7 @@ private:
     Format m_format;
     uint8_t m_bytes_per_pixel = 0;
     bool m_aligned_base = false;  // base 4-byte aligned: aligned pixels take one store
+    bool m_xrgb8888 = false;      // 32 bpp with red at 16, green at 8, blue at 0
 };
 
 }  // namespace valk::drivers::fb

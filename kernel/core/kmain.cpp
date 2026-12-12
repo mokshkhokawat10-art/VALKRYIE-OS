@@ -1,5 +1,6 @@
 #include "kmain.hpp"
 
+#include "about/about.hpp"
 #include "arch/x86/cpu.hpp"
 #include "arch/x86/cpuid.hpp"
 #include "boot/boot_info.hpp"
@@ -16,6 +17,7 @@
 #include "drivers/framebuffer.hpp"
 #include "drivers/keyboard.hpp"
 #include "drivers/ps2_keyboard.hpp"
+#include "drivers/ps2_mouse.hpp"
 #include "drivers/qemu_debug_exit.hpp"
 #include "drivers/rtc.hpp"
 #include "drivers/vga_text.hpp"
@@ -24,6 +26,7 @@
 #include "fs/ramfs.hpp"
 #include "fs/ustar.hpp"
 #include "fs/vfs.hpp"
+#include "gui/desktop.hpp"
 #include "interrupts/idt.hpp"
 #include "interrupts/irq.hpp"
 #include "interrupts/vectors.hpp"
@@ -35,9 +38,11 @@
 #include "memory/phys_map.hpp"
 #include "memory/pmm.hpp"
 #include "memory/vmm.hpp"
+#include "monitor/monitor.hpp"
 #include "process/scheduler.hpp"
 #include "services/services.hpp"
 #include "shell/shell.hpp"
+#include "sys/system.hpp"
 #include "terminal/terminal.hpp"
 #include "time/timer.hpp"
 
@@ -70,6 +75,14 @@ constinit valk::log::ConsoleSink console_sink{kernel_console};
 // Input: the PS/2 keyboard and the terminal on the kernel console (ROADMAP 3.1, 3.5).
 constinit valk::drivers::ps2::Keyboard keyboard;
 constinit valk::terminal::Terminal terminal{kernel_console};
+
+// The graphical desktop (ROADMAP Day 6): the PS/2 mouse, and the applications
+// its start menu and icons launch, each as a kernel thread.
+constinit valk::drivers::ps2::Mouse mouse;
+constexpr valk::gfx::desktop::App kDesktopApps[] = {
+    {"monitor", "System Monitor", "Monitor", valk::gfx::Icon::kMonitor, &valk::monitor::main},
+    {"about", "About VALKRYIE", "About", valk::gfx::Icon::kAbout, &valk::about::main},
+};
 
 // kmain registers fewer sinks than log::kMaxSinks, so a full registry is a bug.
 void attach_sink(valk::log::Sink& sink) {
@@ -270,6 +283,107 @@ void start_shell(bool keyboard_ok) {
     log::info("sched: thread %u \"shell\" started; thread 0 becomes the idle thread", id);
 }
 
+// Whether the kernel command line has `word` as one of its space-separated words.
+[[nodiscard]] bool command_line_has(StringView word) {
+    const StringView line = valk::boot::info().command_line();
+    size_t start = 0;
+    while (start < line.size()) {
+        size_t end = start;
+        while (end < line.size() && line[end] != ' ') {
+            ++end;
+        }
+        if (line.substr(start, end - start) == word) {
+            return true;
+        }
+        start = end + 1;
+    }
+    return false;
+}
+
+// The PS/2 mouse on IRQ12 (ROADMAP 6.6). False, with the reason logged, if
+// there is none: the desktop then works from the keyboard alone.
+bool start_mouse() {
+    namespace ps2 = valk::drivers::ps2;
+    namespace irq = valk::irq;
+    namespace log = valk::log;
+
+    if (const ps2::MouseStatus status = mouse.init(); status != ps2::MouseStatus::kOk) {
+        log::warn("mouse: %s, no pointer", ps2::status_name(status));
+        return false;
+    }
+    const irq::Status registered =
+        irq::register_handler(irq::kMouse, &ps2::Mouse::irq_handler, &mouse);
+    VALK_ASSERT(registered == irq::Status::kOk, "irq: the mouse line is taken");
+    const irq::Status unmasked = irq::unmask(irq::kMouse);
+    VALK_ASSERT(unmasked == irq::Status::kOk, "irq: cannot unmask the mouse line");
+    log::info("mouse: PS/2 mouse on IRQ%u, %s", irq::kMouse,
+              mouse.has_wheel() ? StringView{"with wheel"} : StringView{"3 buttons"});
+    return true;
+}
+
+// Once the desktop has the display, a panic would be written into the
+// terminal window, which nothing redraws any more: the console goes back to
+// the whole framebuffer first.
+void restore_console_on_panic() {
+    if (framebuffer_screen.init(framebuffer)) {
+        kernel_console.attach(framebuffer_screen);
+    }
+}
+
+void desktop_reboot() {
+    valk::sys::reboot();
+}
+
+void desktop_shutdown() {
+    valk::sys::shutdown();
+}
+
+// The graphical desktop (ROADMAP Day 6) on the framebuffer, as the "desktop"
+// thread; the console moves into its terminal window. Not on VGA text, nor
+// with "nodesktop" on the kernel command line. Without it, the shell stays on
+// the full-screen console as before.
+void start_desktop(bool on_framebuffer, bool keyboard_ok) {
+    using namespace valk;
+    if (!on_framebuffer) {
+        log::info("desktop: not started, no framebuffer");
+        return;
+    }
+    if (command_line_has("nodesktop")) {
+        log::info("desktop: not started (\"nodesktop\" on the command line)");
+        return;
+    }
+    const bool mouse_ok = start_mouse();
+
+    gfx::desktop::Config config;
+    config.m_keyboard = keyboard_ok ? &keyboard : nullptr;
+    config.m_mouse = mouse_ok ? &mouse : nullptr;
+    config.m_console = &kernel_console;
+    config.m_terminal_keys = &services::deliver_key;
+    config.m_reboot = &desktop_reboot;
+    config.m_shutdown = &desktop_shutdown;
+    config.m_apps = lib::Span<const gfx::desktop::App>{kDesktopApps};
+    if (const gfx::desktop::Status status = gfx::desktop::init(framebuffer, config);
+        status != gfx::desktop::Status::kOk) {
+        log::warn("desktop: %s; staying on the text console", gfx::desktop::status_name(status));
+        return;
+    }
+    const gfx::desktop::Info info = gfx::desktop::info();
+    log::info("desktop: %dx%d, back buffer %u KiB, terminal %ux%u", info.m_width, info.m_height,
+              info.m_back_buffer_bytes >> 10, info.m_terminal_columns, info.m_terminal_rows);
+
+    sched::ThreadId id = 0;
+    if (!sched::spawn("desktop", &gfx::desktop::run, nullptr, id)) {
+        // The console is in a window nothing will draw: back to the screen.
+        restore_console_on_panic();
+        log::error("desktop: no memory for its thread; staying on the text console");
+        return;
+    }
+    core::set_panic_hook(&restore_console_on_panic);
+    if (keyboard_ok) {
+        services::route_keys();
+    }
+}
+
 // Banner lines are at most 78 characters, narrower than the screen: a full
 // 80-column row wraps before its '\n' and would leave an empty row.
 constexpr size_t kBannerWidth = 78;
@@ -449,8 +563,12 @@ extern "C" void kmain(uint32_t magic, uint32_t boot_info_phys) {
     // status 33. Without it (`make run`, real hardware) the call returns.
     drivers::qemu_debug_exit(drivers::DebugExitCode::kSuccess);
 
-    // 14. The shell thread, then thread 0 becomes the idle thread and the
-    //     scheduler runs (the first code with interrupts on).
+    // 14. The desktop, which takes the framebuffer, the mouse and the keyboard
+    //     and moves the console into its terminal window (ROADMAP Day 6); the
+    //     shell thread; then thread 0 becomes the idle thread and the scheduler
+    //     runs (the first code with interrupts on). After the debug exit, so
+    //     the boot tests end before any of it.
+    start_desktop(on_framebuffer, keyboard_ok);
     start_shell(keyboard_ok);
     sched::run_idle();
 }

@@ -47,4 +47,11 @@ struct PanicReport {
 [[noreturn, gnu::cold]] void panic_with_registers(const PanicReport& report,
                                                   const arch::RegisterState& registers);
 
+// A function the first panic calls, with interrupts off, before it writes the
+// report: kmain's puts the console back on a screen that shows it once the
+// desktop, whose thread will not run again, has taken the display (ROADMAP
+// 6.3). It must not block or allocate. A panic inside it is a nested panic.
+using PanicHook = void (*)();
+void set_panic_hook(PanicHook hook);
+
 }  // namespace valk::core

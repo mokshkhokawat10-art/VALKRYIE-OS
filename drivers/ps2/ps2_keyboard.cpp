@@ -3,100 +3,21 @@
 #include <stdint.h>
 
 #include "arch/x86/io.hpp"
+#include "i8042.hpp"
 
 namespace valk::drivers::ps2 {
 
+// The controller's ports, commands and bounded waits are shared with the
+// mouse driver (ROADMAP 6.6): i8042.hpp.
+using namespace i8042;
+
 namespace {
-
-// The 8042 controller: data at 0x60; status (read) and commands (write) at 0x64.
-constexpr uint16_t kDataPort = 0x60;
-constexpr uint16_t kStatusPort = 0x64;
-constexpr uint16_t kCommandPort = 0x64;
-
-constexpr uint8_t kStatusOutputFull = 0x01;  // a byte waits at kDataPort
-constexpr uint8_t kStatusInputFull = 0x02;   // the controller has not taken the last write
-constexpr uint8_t kStatusAuxData = 0x20;     // the waiting byte is from the second port
-
-constexpr uint8_t kCommandReadConfig = 0x20;
-constexpr uint8_t kCommandWriteConfig = 0x60;
-constexpr uint8_t kCommandDisablePort2 = 0xA7;
-constexpr uint8_t kCommandSelfTest = 0xAA;
-constexpr uint8_t kCommandTestPort1 = 0xAB;
-constexpr uint8_t kCommandDisablePort1 = 0xAD;
-constexpr uint8_t kCommandEnablePort1 = 0xAE;
-
-constexpr uint8_t kSelfTestPassed = 0x55;
-constexpr uint8_t kPortTestPassed = 0x00;
-
-// The controller configuration byte.
-constexpr uint8_t kConfigPort1Interrupt = 0x01;
-constexpr uint8_t kConfigPort2Interrupt = 0x02;
-constexpr uint8_t kConfigPort1ClockOff = 0x10;
-constexpr uint8_t kConfigPort2ClockOff = 0x20;
-constexpr uint8_t kConfigTranslation = 0x40;  // set 2 from the keyboard becomes set 1
 
 // Commands to the keyboard itself, through the data port, and its replies.
 constexpr uint8_t kKeyboardEnableScanning = 0xF4;
-constexpr uint8_t kKeyboardAck = 0xFA;
-constexpr uint8_t kKeyboardResend = 0xFE;
+constexpr uint8_t kKeyboardAck = kDeviceAck;
+constexpr uint8_t kKeyboardResend = kDeviceResend;
 constexpr int kMaxResends = 3;
-
-// Status reads before a wait gives up: about 0.1 s on real hardware.
-constexpr uint32_t kMaxPolls = 100000;
-// Stale bytes drained at most, so that a stuck "output full" cannot hang init().
-constexpr int kMaxStaleBytes = 16;
-
-[[nodiscard]] bool wait_until_writable() {
-    for (uint32_t i = 0; i < kMaxPolls; ++i) {
-        if ((arch::inb(kStatusPort) & kStatusInputFull) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
-[[nodiscard]] bool wait_until_readable() {
-    for (uint32_t i = 0; i < kMaxPolls; ++i) {
-        if ((arch::inb(kStatusPort) & kStatusOutputFull) != 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
-[[nodiscard]] bool send_command(uint8_t command) {
-    if (!wait_until_writable()) {
-        return false;
-    }
-    arch::outb(kCommandPort, command);
-    return true;
-}
-
-[[nodiscard]] bool write_data(uint8_t value) {
-    if (!wait_until_writable()) {
-        return false;
-    }
-    arch::outb(kDataPort, value);
-    return true;
-}
-
-[[nodiscard]] bool read_data(uint8_t& value) {
-    if (!wait_until_readable()) {
-        return false;
-    }
-    value = arch::inb(kDataPort);
-    return true;
-}
-
-[[nodiscard]] bool write_config(uint8_t config) {
-    return send_command(kCommandWriteConfig) && write_data(config);
-}
-
-void drain_output() {
-    for (int i = 0; i < kMaxStaleBytes && (arch::inb(kStatusPort) & kStatusOutputFull) != 0; ++i) {
-        static_cast<void>(arch::inb(kDataPort));
-    }
-}
 
 // Sends a command byte to the keyboard; true once it answers ACK. A resend
 // request repeats it, a few times.
@@ -203,10 +124,13 @@ void Keyboard::handle_irq() {
     if ((status & kStatusOutputFull) == 0) {
         return;  // nothing to read: the byte was taken already
     }
-    const uint8_t byte = arch::inb(kDataPort);
     if ((status & kStatusAuxData) != 0) {
-        return;  // from the second port, which is off: not a key
+        // A mouse byte (ROADMAP 6.6): left for the IRQ12 handler, which the
+        // controller has raised for it. Port 2 is off unless the mouse driver
+        // runs, so no such byte waits otherwise.
+        return;
     }
+    const uint8_t byte = arch::inb(kDataPort);
     static_cast<void>(m_bytes.push(byte));  // a full queue counts the drop
 }
 

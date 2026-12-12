@@ -78,8 +78,8 @@ is `panic()` and `VALK_ASSERT` (§2): every layer may use them.
 | `kernel/services/` | The system service API's kernel side (5.1, §9): console, system, file and thread services |
 | `drivers/` | One subdirectory or file pair per device |
 | `filesystem/` | VFS, ramfs, initrd unpacking (5.5, §8). The path logic and the USTAR reader are constexpr headers in `include/fs/` |
-| `gui/` | Surfaces, drawing primitives, font (8×16, 3.3), compositor, window manager, desktop |
-| `userspace/` | Shell (`userspace/shell/`, 5.2–5.5) and future applications. May only include `include/sys/` (the service API) and the header-only `include/lib/` |
+| `gui/` | Surfaces and drawing primitives, icons, font (8×16, 3.3), display (double buffering), window manager, terminal window, desktop (Day 6, §10) |
+| `userspace/` | Shell (`userspace/shell/`, 5.2–5.5) and the graphical applications `userspace/monitor/` and `userspace/about/` (6.7). May only include `include/sys/` (the service API) and the header-only `include/lib/` |
 | `initrd/` | The initrd's files; `make iso` packs them into a USTAR archive (§8) |
 | `include/` | Public cross-module headers: `arch/x86/`, `lib/` (freestanding utilities), `sys/` (service API), `memory/` (address types and `phys_to_virt()`, §4), other `<module>/` interfaces |
 | `linker/` | `kernel.ld` (memory layout and section rules) |
@@ -328,6 +328,16 @@ replaces the terminal loop:
 - **Last step:** `kmain` spawns the `shell` thread (only with a keyboard) and calls
   `sched::run_idle()`, which never returns: thread 0 becomes the idle thread, and
   the first switch to the shell is where interrupts are first enabled.
+
+Day 6 (ROADMAP 6.3, 6.6) puts the desktop before the shell in the last step, after
+the debug exit, so the boot tests never reach it. On the framebuffer, and unless
+the command line has the word `nodesktop`, `kmain` initializes the PS/2 mouse
+(`mouse:` line, or a warning; IRQ12 unmasked), builds the desktop (back buffer,
+window manager, terminal window; the console moves into the window, `desktop:`
+line) and spawns the `desktop` thread. It then installs the panic hook (§10) and
+routes the keyboard: from here on the desktop thread reads the keyboard driver and
+`sys::read_line()` reads the keys it forwards. If any of this fails, the console
+stays on the full screen and the shell starts as before.
 
 **Boot information (ROADMAP 2.3).** The Multiboot2 information structure is parsed
 once and read by the rest of the kernel through `boot::info()`
@@ -777,7 +787,7 @@ flowchart LR
 | Framebuffer | Multiboot2 tag 8, linear, 16/24/32 bpp | MMIO through the direct map; honours pitch and colour field layout; clipped drawing | P0 · Day 3 (3.2) |
 | 8259 PIC pair | `0x20/0x21`, `0xA0/0xA1` | Remapped to vectors 32–47, IMR masks, specific EOI. Part of `kernel/interrupts/` (§5), not `drivers/` | P0 · Day 2 (2.7) |
 | PIT 8254 | `0x40–0x43`, IRQ0 | Channel 0, mode 2, divisor 11932 (99.998 Hz). The driver (`drivers/pit/`) only programs the rate; the timer service (`kernel/time/`) owns IRQ0, counts 64-bit ticks and gives `uptime_ms()` from the exact rate and `sleep_ms()` (halts between ticks) | P0 · Day 4 (4.2) |
-| PS/2 mouse | Aux port, IRQ12 | 3-byte packets | P1 · Day 6 |
+| PS/2 mouse | 8042 second port (`0xD4` prefix), IRQ12 | Port test and enable, defaults, IntelliMouse wheel detection, 100 samples/s; IRQ12 handler queues bytes, `poll()` decodes 3- or 4-byte packets → `MouseEvent` (`drivers/ps2/ps2_mouse.cpp`) | P1 · Day 6 (6.6) |
 | CMOS RTC | `0x70/0x71` | Polled. Each register read with interrupts off and NMI masked (bit 7 of `0x70`); waits out update-in-progress (bounded); reads until two agree; BCD or binary, 12/24 h, century register `0x32` (`drivers/rtc/`) | P1 · Day 5 (5.6) |
 | Power control | 8042 `0x64`; emulator ports `0x604`, `0xB004`, `0x4004` | Reset: 8042 pulse `0xFE`, then a triple fault. Power-off: the QEMU, Bochs and VirtualBox ports only; real ACPI is P2 (`drivers/power/`) | P0 · Day 5 (5.3) |
 | ATA PIO | `0x1F0` | Polled block reads | P2 |
@@ -905,9 +915,20 @@ flowchart LR
   resend retried), then the configuration: translation on, IRQ1 on, port 2 (the
   mouse, ROADMAP 6.6) off. Every wait is a bounded poll, so a missing or dead
   controller returns a `Status` and the boot goes on without a keyboard.
-- **Interrupt side.** The handler reads one byte, drops bytes from the second
-  port, and pushes it into the ring (`include/lib/ring_buffer.hpp`). A full ring
-  drops the byte and counts it. Nothing is decoded in interrupt context.
+- **Interrupt side.** The handler reads one byte and pushes it into the ring
+  (`include/lib/ring_buffer.hpp`). A full ring drops the byte and counts it.
+  Nothing is decoded in interrupt context. A byte from the second port is left in
+  the controller for the mouse's IRQ12 handler (since 6.6).
+- **Shared controller code (6.6).** `drivers/ps2/i8042.hpp` (private to
+  `drivers/ps2/`) holds the 8042's ports, bits, commands and bounded waits, used
+  by both drivers. The mouse driver runs after the keyboard's: it tests and
+  enables port 2, talks to the mouse through the `0xD4` prefix, tries the
+  IntelliMouse sequence (sample rates 200, 100, 80, then ID 3 means a wheel),
+  enables reporting and only then turns on IRQ12 in the configuration byte; a
+  failure turns port 2 off again. Its constexpr `MousePacketDecoder` drops bytes
+  until one has bit 3 set (the first byte of a packet), sign-extends the 9-bit
+  movements, zeroes them on overflow, flips Y so that down is positive, and takes
+  the wheel from the 4th byte's low nibble.
 - **Decoding.** `ScancodeDecoder` is `constexpr` and has no hardware access. It
   handles set 1 make and break codes with the US layout, E0 extended keys (arrows,
   navigation block, right Ctrl and Alt, keypad Enter and /), and the E1 Pause
@@ -943,7 +964,7 @@ ring, no empty lines or repeats of the newest; the line being typed is kept as a
 draft and comes back after the newest entry.
 
 Interfaces: a **character sink** (`write(bytes)`) for serial and the consoles; an
-**input event stream** (`drivers::KeyEvent` today; mouse events later) shared by
+**input event stream** (`drivers::KeyEvent`, `drivers::MouseEvent`) shared by
 the terminal and the GUI; a **block device** (`read_blocks`, P2).
 
 ## 8. Filesystem architecture
@@ -999,7 +1020,20 @@ flowchart TB
   return), and data is copied into the caller's plain structures, never shared by
   pointer. `kernel/services/` implements it over the kernel modules and maps their
   statuses; `services::init()` receives the console, terminal and keyboard from
-  `kmain`, and `services::keyboard_irq` is IRQ1's handler.
+  `kmain`, and `services::keyboard_irq` is IRQ1's handler. When the desktop runs,
+  `services::route_keys()` makes `read_line()` read a queue that the desktop
+  thread fills with `services::deliver_key()` (the terminal window's keys).
+- **Graphical services (ROADMAP 6.7).** `include/sys/gui.hpp`, `valk::sys::gui`:
+  `create_window`, `destroy_window`, `set_title`, `client_size`, drawing in client
+  coordinates (`fill_rect`, `draw_rect`, `draw_line`, `draw_text`, `draw_icon`),
+  `present`, and `poll_event`/`wait_event` (keys, mouse, resize, close, focus).
+  Windows are handles; the key, event and icon types mirror the kernel's, checked
+  by `static_assert` in `kernel/services/gui_service.cpp`, which maps each call
+  onto the window manager (§10). `kUnsupported` means there is no desktop.
+- **Graphical applications (6.7).** Kernel threads that the desktop starts, on
+  `include/sys/` only: the System Monitor (`userspace/monitor/`, `monitor::main`)
+  and About (`userspace/about/`, `about::main`). Each keeps its state on its own
+  stack, so several instances can run.
 - **Shell (5.2–5.5).** A kernel thread (`shell::main`, `include/shell/shell.hpp`):
   prompt `valkryie:<current directory>> ` → `sys::read_line()` (the terminal edits
   the line, §7) → tokenizer (`userspace/shell/tokenizer.hpp`, constexpr: spaces,
@@ -1012,37 +1046,103 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-    INPUT["Input event queue"] --> WM
-    subgraph GUI["gui/"]
-        DESK["Desktop session: wallpaper, taskbar, clock"]
-        TW["Terminal window: hosts the shell"]
-        WM["Window manager: z-order, focus, decorations"]
-        COMP["Compositor: back buffer, flush"]
-        PRIM["Drawing primitives on Surface: fill, line, blit, text"]
-        FONT["8x16 bitmap font"]
+    KBD["PS/2 keyboard (IRQ1)"] --> DT
+    MOU["PS/2 mouse (IRQ12)"] --> DT
+    subgraph GUI["gui/ (valk::gfx)"]
+        DT["Desktop thread: input routing, frame loop"]
+        DESK["Desktop: wallpaper, icons, taskbar, start menu, clock"]
+        WM["Window manager: windows, z-order, focus, decorations, events"]
+        TS["Terminal window: console Screen"]
+        DISP["Display: back buffer, dirty region, present"]
+        SURF["Surface: clipped primitives, text, icons"]
     end
-    DESK --> WM
-    TW --> WM
-    WM --> COMP --> PRIM
-    FONT --> PRIM
-    PRIM --> FBD["Framebuffer driver"] --> HWFB["Linear framebuffer"]
+    DT --> DESK & WM
+    TS --> WM
+    APPS["Applications (userspace/) via sys::gui"] --> WM
+    CON["Kernel console, shell"] --> TS
+    DESK & WM --> SURF --> DISP
+    DISP --> FBD["Framebuffer driver: write_rgb_row"] --> HWFB["Linear framebuffer"]
 ```
 
-- **Mode.** The kernel's Multiboot2 framebuffer tag requests 1024×768×32. The code
-  must honour the pitch, bpp and colour masks that GRUB actually reports.
-- **Surface.** A pixel buffer plus a clip rectangle. All drawing goes through
-  surfaces, so the same code draws to the back buffer or straight to the screen.
-- **Compositor.** A back buffer (1024×768×4 = 3 MiB, contiguous frames from the PMM)
-  is copied to the framebuffer each frame (P1). Before that, drawing goes directly
-  to the framebuffer. Dirty rectangles are P2.
-- **Window manager (P1).** Z-ordered windows with title bars, keyboard focus
-  switching, and mouse dragging once the mouse driver exists.
-- **Desktop (P0).** Wallpaper, a taskbar with uptime/clock, and a terminal window.
-  The terminal widget renders the same text buffer the console uses, so the shell
-  runs unchanged in text mode and in the GUI.
-- **Prototype vs target.** For now everything runs in ring 0. The target keeps the
-  compositor in the kernel and moves applications to ring 3, with window buffers
-  shared through mapped pages. Visual design is mocked up in Claude Design before Day 6.
+The desktop (ROADMAP Day 6) is part of `gui/`, a core module (§1), in namespace
+`valk::gfx`. It calls nothing above it: `kmain` passes in the keyboard, mouse and
+console, the functions to reboot and power off, where the terminal window's keys
+go, and the applications to start. The system services implement `sys::gui` on
+top of it (§9).
+
+- **Coordinates and types (6.1).** Screen coordinates in pixels, origin top left,
+  y down. `Point` and `Rect` (`include/gui/geometry.hpp`) are `int32_t`, and a
+  `Rect` is half-open (`[x, x + width)`), so rectangles that touch do not
+  overlap. A window's client area has its own coordinates, origin at its top left.
+  Colours are `0x00RRGGBB` (`include/gui/color.hpp`). The palette and every
+  measurement are in `include/gui/theme.hpp`; this replaced the mockup that the
+  plan had asked for.
+- **Surface (6.2).** `include/gui/surface.hpp`: a span of pixels with width,
+  height, stride and a clip rectangle that every primitive respects (`ClipScope`
+  narrows it for a block). Lines (Bresenham), rectangles, frames, bevels,
+  gradients, circles, rounded rectangles, triangles, alpha blending, overlap-safe
+  `blit`, and text in the 8×16 font (§7) at integer scales. Icons
+  (`include/gui/icons.hpp`) are shapes on a 32-unit grid, scaled to any size;
+  the mouse pointer is a 12×19 bitmap.
+- **Double buffering (6.4).** `Display` (`include/gui/display.hpp`) owns the back
+  buffer: XRGB8888 at the screen's size (3 MiB at 1024×768), contiguous PMM frames
+  reached through the direct map. The framebuffer is the front buffer. Anything
+  that changes marks a rectangle dirty (`invalidate()`, any thread);
+  `DirtyRegion` keeps up to 16, merging overlaps and collapsing into their bounds
+  when full. A frame takes the dirty list, recomposes each rectangle in the back
+  buffer with its clip set to it, then copies those rectangles to the framebuffer
+  (`Framebuffer::write_rgb_row()`: 32-bit stores for XRGB8888 modes, packed
+  pixels for others). With nothing dirty, a frame draws nothing.
+- **Layers.** Each dirty rectangle is drawn bottom to top: wallpaper (gradient,
+  logo, name), desktop icons, windows from the bottom of the z-order up (shadow,
+  frame, title bar, client), taskbar, start menu, the resize outline, then the
+  pointer. The pointer is drawn last into the back buffer, so it needs no
+  save-under; moving it dirties its old and new 12×19 rectangles.
+- **Window manager (6.5).** `include/gui/window_manager.hpp`, `valk::gfx::wm`.
+  A fixed table of 16 windows; a handle carries a generation, so a stale handle
+  is refused. Each window has two client buffers from the heap: the canvas, which
+  its owner draws into through `paint()`, and the front copy, which the compositor
+  reads; `present()` copies one to the other, so a half-drawn frame never shows.
+  The z-order is bottom first and the top window has the focus. Decorations are
+  drawn by the window manager: shadow, outline, border, title bar gradient
+  (accent when focused), icon, title, and minimize, maximize and close buttons
+  with hover feedback. Dragging the title bar moves the window live;
+  dragging an edge or a corner shows an outline and resizes on release (new
+  buffers, the old content copied, a `kResize` event); double-clicking the title
+  bar maximizes to the work area and back. Each window has an event queue (64
+  events: keys, mouse in client coordinates, resize, close, focus) that its owner
+  reads with `poll_event()` or `wait_event()` (which blocks on a wait queue). A
+  window may instead have a key handler, called with its keys (the terminal).
+  `destroy()` only marks a window; the desktop thread frees its buffers in
+  `reap()` between frames, so no thread ever draws into freed memory.
+- **Locking.** One CPU (§6): the window table, the dirty list and the queues are
+  changed with interrupts off (`arch::InterruptGuard`). Drawing into a canvas
+  happens inside `paint()` under the same guard, and the compositor snapshots
+  the window list at the start of a frame. Only the desktop thread resizes or
+  frees buffers.
+- **Desktop thread (6.3).** `gfx::desktop::run()`, every 10 ms: `wm::reap()`;
+  keys (Ctrl+Esc start menu, Alt+Tab next window, Alt+F4 close; with the menu
+  open, its keys; otherwise the focused window); mouse reports (the start menu
+  first, then the taskbar, then the window manager, then the desktop icons, with
+  double-click opening an icon); once a second, the clock and the CPU and memory
+  figures (the idle thread's share of the ticks; PMM statistics); then the frame.
+  The clock reads the RTC once a minute and adds the uptime in between.
+- **Terminal window (6.3).** `TerminalScreen` (`include/gui/terminal_screen.hpp`)
+  is a `console::Screen` (§7) that keeps the cells in the same `TextGrid` as the
+  framebuffer screen and draws changed cells into its window's canvas, then
+  presents the changed rectangle. `kmain` attaches the kernel console to it, so
+  the log and the shell run unchanged. Its size is fixed when the desktop starts
+  (up to 80×30); it can be minimized but not resized or closed. Its keys go to
+  `services::deliver_key()` (§9).
+- **Panic.** Once the desktop owns the screen, nothing redraws the terminal window
+  after a panic. `kmain` installs a panic hook (`core::set_panic_hook()`) that
+  puts the console back on the whole framebuffer before the report is written.
+- **Text mode.** On VGA text, or with `nodesktop` on the kernel command line
+  (`grub.cfg`'s second entry), the desktop does not start and the shell runs on
+  the full-screen console, as before Day 6.
+- **Prototype vs target.** Everything runs in ring 0, applications included. The
+  target keeps the compositor in the kernel and moves applications to ring 3, with
+  window buffers shared through mapped pages and `sys::gui` as system calls.
 
 ## 11. Testing architecture
 

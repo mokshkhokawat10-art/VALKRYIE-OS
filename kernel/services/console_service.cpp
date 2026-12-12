@@ -9,6 +9,7 @@
 #include "core/assert.hpp"
 #include "core/log.hpp"
 #include "drivers/keyboard.hpp"
+#include "lib/ring_buffer.hpp"
 #include "process/scheduler.hpp"
 #include "services/services.hpp"
 #include "sys/console.hpp"
@@ -22,6 +23,21 @@ constinit bool initialized = false;
 
 // Threads in sys::read_line() waiting for a key.
 constinit sched::WaitQueue input_waiters;
+
+// Keys typed into the desktop's terminal window (ROADMAP 6.3). Once
+// route_keys() has run, read_line() reads these instead of the keyboard
+// driver: the desktop thread owns the driver then and pushes the keys meant
+// for the shell. One producer (the desktop thread), one consumer (the shell).
+constinit lib::RingBuffer<drivers::KeyEvent, 128> routed_keys;
+constinit bool keys_routed = false;
+
+[[nodiscard]] bool key_waiting() {
+    return keys_routed ? !routed_keys.empty() : devices.m_keyboard->has_input();
+}
+
+[[nodiscard]] bool next_key(drivers::KeyEvent& out) {
+    return keys_routed ? routed_keys.pop(out) : devices.m_keyboard->poll(out);
+}
 
 constexpr bool same_value(sys::Color a, console::Color b) {
     return static_cast<uint8_t>(a) == static_cast<uint8_t>(b);
@@ -40,7 +56,7 @@ static_assert(same_value(sys::Color::kBlue, console::Color::kBlue) &&
 // ends the sleep.
 void wait_for_input() {
     arch::disable_interrupts();
-    if (!devices.m_keyboard->has_input()) {
+    if (!key_waiting()) {
         if (sched::running()) {
             sched::wait(input_waiters);
         } else {
@@ -66,6 +82,16 @@ bool ready() {
 
 void keyboard_irq(void* context) {
     drivers::ps2::Keyboard::irq_handler(context);
+    sched::wake_all(input_waiters);
+}
+
+void route_keys() {
+    const arch::InterruptGuard guard;
+    keys_routed = true;
+}
+
+void deliver_key(const drivers::KeyEvent& event) {
+    static_cast<void>(routed_keys.push(event));
     sched::wake_all(input_waiters);
 }
 
@@ -122,7 +148,7 @@ Status read_line(lib::StringView prompt, lib::Span<char> buffer, size_t& length)
     drivers::KeyEvent event;
     for (;;) {
         services::wait_for_input();
-        while (services::devices.m_keyboard->poll(event)) {
+        while (services::next_key(event)) {
             if (terminal.handle_key(event)) {
                 const lib::StringView line = terminal.line();
                 for (size_t i = 0; i < line.size(); ++i) {

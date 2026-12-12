@@ -67,6 +67,10 @@ Status Framebuffer::init(volatile uint8_t* base, size_t size, const Format& form
     m_bytes_per_pixel = static_cast<uint8_t>(format.m_bpp / 8);
     // Aligned pixels take one wide store; that needs an aligned base.
     m_aligned_base = (reinterpret_cast<uintptr_t>(base) & 3) == 0;
+    m_xrgb8888 = format.m_bpp == 32 && format.m_red.m_position == 16 &&
+                 format.m_red.m_size == 8 && format.m_green.m_position == 8 &&
+                 format.m_green.m_size == 8 && format.m_blue.m_position == 0 &&
+                 format.m_blue.m_size == 8;
     m_base = base;
     return Status::kOk;
 }
@@ -119,6 +123,29 @@ void Framebuffer::draw_bitmap8(uint32_t x, uint32_t y, lib::Span<const uint8_t> 
             store(offset, (bits & (0x80u >> column)) != 0 ? fg : bg);
             offset += m_bytes_per_pixel;
         }
+    }
+}
+
+void Framebuffer::write_rgb_row(uint32_t x, uint32_t y, lib::Span<const uint32_t> pixels) {
+    if (!ready() || x >= m_format.m_width || y >= m_format.m_height) {
+        return;
+    }
+    const size_t room = m_format.m_width - x;
+    const size_t count = pixels.size() < room ? pixels.size() : room;
+    size_t offset = offset_of(x, y);
+    if (m_xrgb8888 && m_aligned_base && (offset & 3) == 0) {
+        // The pixels are already in the mode's format: one store each.
+        auto* const row = reinterpret_cast<volatile uint32_t*>(m_base + offset);
+        for (size_t i = 0; i < count; ++i) {
+            row[i] = pixels[i];
+        }
+        return;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const uint32_t value = pixels[i];
+        store(offset, pack(Rgb{static_cast<uint8_t>(value >> 16), static_cast<uint8_t>(value >> 8),
+                               static_cast<uint8_t>(value)}));
+        offset += m_bytes_per_pixel;
     }
 }
 
