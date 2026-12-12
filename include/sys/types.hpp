@@ -1,0 +1,80 @@
+#pragma once
+
+// The system service API (ROADMAP 5.1, ARCHITECTURE.md §9): what system
+// services such as the shell (userspace/) may call. They include include/sys/
+// and the header-only utilities of include/lib/, nothing else.
+//
+// The functions have the shape of the future system calls (int 0x80, P2):
+// plain data in and out, copied, never a pointer into the kernel; a Status
+// whose error values are negative, as the syscall ABI returns them in rax.
+// Moving a service to ring 3 then means replacing the implementation
+// (kernel/services/) with syscall stubs, not rewriting its callers.
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "lib/string_view.hpp"
+
+namespace valk::sys {
+
+enum class Status : int32_t {
+    kOk = 0,
+    kNotFound = -1,         // no such file, directory or entry
+    kNotDirectory = -2,     // a path component, or the target, is not a directory
+    kIsDirectory = -3,      // a file operation on a directory
+    kExists = -4,           // the name is taken
+    kInvalidArgument = -5,  // a malformed path, flag or value
+    kNameTooLong = -6,      // a name or path beyond kMaxName or kMaxPath
+    kNoMemory = -7,         // the kernel heap or physical memory ran out
+    kBadHandle = -8,        // a handle that is not open, or open for something else
+    kTooManyHandles = -9,   // every handle is in use
+    kUnsupported = -10,     // the hardware or the service is not there
+    kNotReady = -11,        // the service has not been started
+};
+
+[[nodiscard]] constexpr lib::StringView status_name(Status status) {
+    switch (status) {
+    case Status::kOk:
+        return "ok";
+    case Status::kNotFound:
+        return "no such file or directory";
+    case Status::kNotDirectory:
+        return "not a directory";
+    case Status::kIsDirectory:
+        return "is a directory";
+    case Status::kExists:
+        return "already exists";
+    case Status::kInvalidArgument:
+        return "invalid argument";
+    case Status::kNameTooLong:
+        return "name too long";
+    case Status::kNoMemory:
+        return "out of memory";
+    case Status::kBadHandle:
+        return "bad handle";
+    case Status::kTooManyHandles:
+        return "too many open handles";
+    case Status::kUnsupported:
+        return "not supported";
+    case Status::kNotReady:
+        return "service not ready";
+    }
+    return "unknown error";
+}
+
+// Longest file or directory name, and longest path, in characters.
+inline constexpr size_t kMaxName = 63;
+inline constexpr size_t kMaxPath = 255;
+
+// Copies `text` into `out` with a terminating NUL, cut at N - 1 characters.
+template <size_t N>
+constexpr void copy_string(lib::StringView text, char (&out)[N]) {
+    static_assert(N > 0);
+    const size_t count = text.size() < N - 1 ? text.size() : N - 1;
+    for (size_t i = 0; i < count; ++i) {
+        out[i] = text[i];
+    }
+    out[count] = '\0';
+}
+
+}  // namespace valk::sys

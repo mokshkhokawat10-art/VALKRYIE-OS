@@ -9,46 +9,34 @@ namespace {
 using drivers::Key;
 using drivers::KeyEvent;
 
-constexpr lib::StringView kPrompt = "valkryie> ";
 constexpr console::Color kPromptColor = console::Color::kLightGreen;
 constexpr lib::StringView kSpaces = "        ";  // erasing, a few cells at a time
 
 }  // namespace
 
-void Terminal::set_line_handler(LineHandler handler, void* context) {
-    m_handler = handler;
-    m_context = context;
-}
-
-void Terminal::start() {
+void Terminal::begin_line(lib::StringView text) {
+    m_prompt_size = text.size() < kMaxPrompt ? text.size() : kMaxPrompt;
+    for (size_t i = 0; i < m_prompt_size; ++i) {
+        m_prompt[i] = text[i];
+    }
     if (m_console->cursor_column() != 0) {
         m_console->write("\n");
     }
     m_line.clear();
+    m_history.stop_browsing();
     prompt();
-    m_started = true;
+    m_editing = true;
 }
 
-void Terminal::handle_key(const KeyEvent& event) {
-    if (!m_started || !event.m_pressed) {
-        return;
+bool Terminal::handle_key(const KeyEvent& event) {
+    if (!m_editing || !event.m_pressed) {
+        return false;
     }
     if (event.has(drivers::kModifierCtrl)) {
         if (event.m_key == Key::kCharacter) {
-            switch (event.m_character) {
-            case 'c':
-            case 'C':
-                cancel();
-                break;
-            case 'l':
-            case 'L':
-                redraw_screen();
-                break;
-            default:
-                break;
-            }
+            handle_control(event.m_character);
         }
-        return;
+        return false;
     }
     switch (event.m_key) {
     case Key::kCharacter:
@@ -58,7 +46,7 @@ void Terminal::handle_key(const KeyEvent& event) {
         break;
     case Key::kEnter:
         submit();
-        break;
+        return true;
     case Key::kBackspace:
         erase_before();
         break;
@@ -66,27 +54,62 @@ void Terminal::handle_key(const KeyEvent& event) {
         erase_at();
         break;
     case Key::kLeft:
-        if (m_line.move_left()) {
-            place_cursor(m_line.cursor());
-        }
+        move(m_line.move_left());
         break;
     case Key::kRight:
-        if (m_line.move_right()) {
-            place_cursor(m_line.cursor());
-        }
+        move(m_line.move_right());
         break;
     case Key::kHome:
-        if (m_line.move_home()) {
-            place_cursor(m_line.cursor());
-        }
+        move(m_line.move_home());
         break;
     case Key::kEnd:
-        if (m_line.move_end()) {
-            place_cursor(m_line.cursor());
+        move(m_line.move_end());
+        break;
+    case Key::kUp: {
+        lib::StringView recalled;
+        if (m_history.older(m_line.text(), recalled)) {
+            replace_line(recalled);
         }
         break;
+    }
+    case Key::kDown: {
+        lib::StringView recalled;
+        if (m_history.newer(recalled)) {
+            replace_line(recalled);
+        }
+        break;
+    }
     default:
-        break;  // Tab, Escape, the arrows up and down (history, ROADMAP 5.4), ...
+        break;  // Tab, Escape, Page Up/Down, function keys, ...
+    }
+    return false;
+}
+
+void Terminal::handle_control(char c) {
+    switch (c) {
+    case 'a':
+    case 'A':
+        move(m_line.move_home());
+        break;
+    case 'e':
+    case 'E':
+        move(m_line.move_end());
+        break;
+    case 'u':
+    case 'U':
+        m_history.stop_browsing();
+        replace_line({});
+        break;
+    case 'c':
+    case 'C':
+        cancel();
+        break;
+    case 'l':
+    case 'L':
+        redraw_screen();
+        break;
+    default:
+        break;
     }
 }
 
@@ -95,7 +118,7 @@ void Terminal::prompt() {
     const console::Color fg = m_console->foreground();
     const console::Color bg = m_console->background();
     m_console->set_color(kPromptColor, bg);
-    m_console->write(kPrompt);
+    m_console->write(lib::StringView{m_prompt, m_prompt_size});
     m_console->set_color(fg, bg);
     m_start_row = m_console->cursor_row();
     m_start_column = m_console->cursor_column();
@@ -104,20 +127,15 @@ void Terminal::prompt() {
 void Terminal::submit() {
     place_cursor(m_line.size());
     m_console->write("\n");
-    if (m_handler != nullptr) {
-        m_handler(m_line.text(), m_context);
-    }
-    m_line.clear();
-    if (m_console->cursor_column() != 0) {
-        m_console->write("\n");
-    }
-    prompt();
+    m_history.add(m_line.text());
+    m_editing = false;
 }
 
 void Terminal::cancel() {
     place_cursor(m_line.size());
     m_console->write("^C\n");
     m_line.clear();
+    m_history.stop_browsing();
     prompt();
 }
 
@@ -146,6 +164,19 @@ void Terminal::erase_at() {
     if (m_line.erase_at()) {
         redraw_from(m_line.cursor(), 1);
     }
+}
+
+void Terminal::move(bool moved) {
+    if (moved) {
+        place_cursor(m_line.cursor());
+    }
+}
+
+void Terminal::replace_line(lib::StringView text) {
+    const size_t old_size = m_line.size();
+    m_line.assign(text);
+    const size_t new_size = m_line.size();
+    redraw_from(0, old_size > new_size ? old_size - new_size : 0);
 }
 
 void Terminal::redraw_from(size_t position, size_t erase) {

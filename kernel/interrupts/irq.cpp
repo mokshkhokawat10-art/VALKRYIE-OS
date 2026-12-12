@@ -149,6 +149,15 @@ bool in_interrupt() {
     return handler_depth != 0;
 }
 
+uint32_t nesting() {
+    return handler_depth;
+}
+
+void set_nesting(uint32_t depth) {
+    VALK_ASSERT(!arch::interrupts_enabled(), "irq: set_nesting() with interrupts on");
+    handler_depth = depth;
+}
+
 Stats stats(uint8_t irq) {
     VALK_ASSERT(irq < intr::kIrqCount, "irq: no such IRQ");
     const arch::InterruptGuard guard;

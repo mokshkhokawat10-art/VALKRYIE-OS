@@ -10,6 +10,7 @@
 #include "interrupts/vectors.hpp"
 #include "memory/address.hpp"
 #include "memory/kernel_image.hpp"
+#include "memory/stacks.hpp"
 #include "memory/vmm.hpp"
 
 namespace valk::intr {
@@ -72,10 +73,11 @@ constexpr uint64_t kNullPageEnd = 0x1000;  // accesses below this are null-point
 // be what faults. Interrupts are off and there is one CPU.
 constinit uint32_t exception_depth = 0;
 
-// Whether `address` is in the page below kmain's stack, which the VMM leaves
-// unmapped: an access there is a kernel stack overflow.
+// Whether `address` is in an unmapped guard below a kernel stack: the page
+// below kmain's (thread 0's) stack, or a thread stack's guard (ROADMAP 5.7).
+// An access there is a kernel stack overflow.
 [[nodiscard]] bool in_stack_guard(uint64_t address) {
-    return mm::kernel_stack_guard().contains(address);
+    return mm::kernel_stack_guard().contains(address) || mm::stacks::in_guard(address);
 }
 
 // The selector error code of #TS, #NP, #SS and #GP (Intel SDM Vol. 3, 6.13):

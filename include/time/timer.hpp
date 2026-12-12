@@ -29,6 +29,14 @@ void init();
 [[nodiscard]] uint32_t divisor();
 [[nodiscard]] uint64_t frequency_millihz();
 
+// Called on every tick, in the IRQ0 handler after the count, with interrupts
+// off: the scheduler's preemption (ROADMAP 5.7). One handler; nullptr removes it.
+using TickHandler = void (*)();
+void set_tick_handler(TickHandler handler);
+
+// Whole ticks that cover at least `ms` milliseconds, rounded up.
+[[nodiscard]] uint64_t ticks_for_ms(uint64_t ms);
+
 // Waits at least `ms` milliseconds, halting the CPU between ticks. Normal
 // kernel code with interrupts on: with interrupts off no tick would wake it,
 // so that is a bug and panics.

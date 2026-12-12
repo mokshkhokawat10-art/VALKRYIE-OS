@@ -79,6 +79,13 @@ void init();
 // True while an IRQ handler runs.
 [[nodiscard]] bool in_interrupt();
 
+// How many IRQ handlers are running, nested. For the scheduler only (ROADMAP
+// 5.7): a thread switched away inside the timer handler resumes there later,
+// while the thread switched to may resume in normal code, so the count is
+// saved and restored per thread at each switch.
+[[nodiscard]] uint32_t nesting();
+void set_nesting(uint32_t depth);
+
 // The line's counters. Precondition: irq < intr::kIrqCount.
 [[nodiscard]] Stats stats(uint8_t irq);
 

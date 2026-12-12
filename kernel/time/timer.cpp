@@ -16,10 +16,15 @@ namespace pit = drivers::pit;
 constinit uint64_t tick_count = 0;  // written by on_tick() only
 constinit uint32_t pit_divisor = 0;
 constinit bool initialized = false;
+constinit TickHandler tick_handler = nullptr;
 
-// IRQ0. The PIC has been acknowledged already (irq::dispatch()).
+// IRQ0. The PIC has been acknowledged already (irq::dispatch()), so the tick
+// handler may switch threads and return much later.
 void on_tick(void* /*context*/) {
     __atomic_store_n(&tick_count, tick_count + 1, __ATOMIC_RELAXED);
+    if (tick_handler != nullptr) {
+        tick_handler();
+    }
 }
 
 }  // namespace
@@ -63,15 +68,25 @@ uint64_t frequency_millihz() {
     return initialized ? pit::frequency_millihz(pit_divisor) : 0;
 }
 
+void set_tick_handler(TickHandler handler) {
+    const arch::InterruptGuard guard;
+    tick_handler = handler;
+}
+
+uint64_t ticks_for_ms(uint64_t ms) {
+    VALK_ASSERT(initialized, "timer: ticks_for_ms() before init()");
+    // A tick lasts divisor / kInputFrequencyHz seconds.
+    const uint64_t cycles = ms * pit::kInputFrequencyHz;
+    const uint64_t per_tick_ms = uint64_t{pit_divisor} * 1000;
+    return (cycles + per_tick_ms - 1) / per_tick_ms;
+}
+
 void sleep_ms(uint64_t ms) {
     VALK_ASSERT(initialized, "timer: sleep_ms() before init()");
     VALK_ASSERT(arch::interrupts_enabled(), "timer: sleep_ms() with interrupts off never wakes");
     VALK_ASSERT(!irq::in_interrupt(), "timer: sleep_ms() in an interrupt handler");
-    // Whole ticks covering `ms`, rounded up, plus one: the current tick has
-    // partly elapsed already.
-    const uint64_t cycles = ms * pit::kInputFrequencyHz;
-    const uint64_t per_tick_ms = uint64_t{pit_divisor} * 1000;
-    const uint64_t deadline = ticks() + (cycles + per_tick_ms - 1) / per_tick_ms + 1;
+    // Plus one tick: the current one has partly elapsed already.
+    const uint64_t deadline = ticks() + ticks_for_ms(ms) + 1;
     while (ticks() < deadline) {
         arch::halt();  // the next tick, or any other interrupt, ends it
     }

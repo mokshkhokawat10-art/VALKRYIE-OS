@@ -51,8 +51,12 @@ public:
 
     // Marks frames [first, first + count), clipped to frame_count(). Returns
     // how many changed state.
-    constexpr uint64_t mark_free(uint64_t first, uint64_t count) { return mark(first, count, false); }
-    constexpr uint64_t mark_used(uint64_t first, uint64_t count) { return mark(first, count, true); }
+    constexpr uint64_t mark_free(uint64_t first, uint64_t count) {
+        return mark(first, count, false);
+    }
+    constexpr uint64_t mark_used(uint64_t first, uint64_t count) {
+        return mark(first, count, true);
+    }
 
     // Takes one free frame: the next one at or after the last allocation, then
     // from the start. False, nothing changed, if every frame is used.

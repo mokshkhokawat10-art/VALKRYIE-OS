@@ -17,6 +17,11 @@ inline void outb(uint16_t port, uint8_t value) {
     return value;
 }
 
+// 16-bit port I/O (the ACPI power-management control register, ROADMAP 5.3).
+inline void outw(uint16_t port, uint16_t value) {
+    asm volatile("outw %0, %1" : : "a"(value), "Nd"(port) : "memory");
+}
+
 // Port 0x80 takes the BIOS POST codes; nothing reads it after boot.
 inline constexpr uint16_t kIoDelayPort = 0x80;
 

@@ -1,0 +1,54 @@
+#pragma once
+
+// The shell's built-in commands (ROADMAP 5.3, 5.5, 5.7), private to the shell.
+// Each takes the tokenized line, its own name first. They use the system
+// service API only (include/sys/).
+
+#include <stdint.h>
+
+#include "lib/string_view.hpp"
+#include "sys/types.hpp"
+#include "tokenizer.hpp"
+
+namespace valk::shell {
+
+using CommandFunction = void (*)(const Arguments& args);
+
+struct Command {
+    lib::StringView m_name;
+    lib::StringView m_usage;    // the arguments, as help shows them
+    lib::StringView m_summary;
+    CommandFunction m_run;
+};
+
+// system_commands.cpp
+void run_clear(const Arguments& args);
+void run_echo(const Arguments& args);
+void run_version(const Arguments& args);
+void run_meminfo(const Arguments& args);
+void run_uptime(const Arguments& args);
+void run_date(const Arguments& args);
+void run_cpuinfo(const Arguments& args);
+void run_ps(const Arguments& args);
+void run_sleep(const Arguments& args);
+void run_reboot(const Arguments& args);
+void run_shutdown(const Arguments& args);
+
+// file_commands.cpp
+void run_ls(const Arguments& args);
+void run_cat(const Arguments& args);
+void run_pwd(const Arguments& args);
+void run_cd(const Arguments& args);
+void run_mkdir(const Arguments& args);
+void run_touch(const Arguments& args);
+
+// shell.cpp: an error line in red, "<command>: <message>" or
+// "<command>: <subject>: <status>".
+void report(lib::StringView command, lib::StringView message);
+void report(lib::StringView command, lib::StringView subject, sys::Status status);
+
+// A decimal number. False if `text` is empty, has another character, or
+// overflows.
+[[nodiscard]] bool parse_unsigned(lib::StringView text, uint64_t& out);
+
+}  // namespace valk::shell

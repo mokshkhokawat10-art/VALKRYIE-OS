@@ -21,6 +21,7 @@ NASM          ?= nasm
 GRUB_MKRESCUE ?= grub-mkrescue
 GRUB_FILE     ?= grub-file
 XORRISO       ?= xorriso
+TAR           ?= tar
 QEMU          ?= qemu-system-x86_64
 GDB           ?= gdb
 
@@ -32,6 +33,9 @@ ISO        := $(BUILD_DIR)/valkryie.iso
 ISO_ROOT   := $(BUILD_DIR)/iso_root
 LDSCRIPT   := linker/kernel.ld
 GRUB_CFG   := boot/grub.cfg
+INITRD_DIR := initrd
+INITRD     := $(BUILD_DIR)/initrd.tar
+INITRD_FILES := $(shell find $(INITRD_DIR) -type f 2>/dev/null | sort)
 
 # Everything linked into the kernel image. userspace/ is included because the
 # prototype runs system services (shell) in ring 0 — see ARCHITECTURE.md §9.
@@ -163,12 +167,21 @@ $(CHECK64_DIR)/%.cpp.o: %.cpp
 
 iso: $(ISO)
 
+# The initrd (ROADMAP 5.5, ARCHITECTURE.md §8): initrd/ as a USTAR archive,
+# which GRUB loads as a Multiboot2 module. Sorted names, owner 0 and mtime 0,
+# so the same tree always gives the same bytes.
+$(INITRD): $(INITRD_FILES)
+	@mkdir -p $(@D)
+	$(TAR) --format=ustar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 \
+	  -cf $@ -C $(INITRD_DIR) .
+
 # The Multiboot2 check guarantees grub.cfg (`multiboot2`) and the kernel header agree.
-$(ISO): $(KERNEL_ELF) $(GRUB_CFG)
+$(ISO): $(KERNEL_ELF) $(GRUB_CFG) $(INITRD)
 	$(GRUB_FILE) --is-x86-multiboot2 $(KERNEL_ELF) || { echo "error: $(KERNEL_ELF) has no valid Multiboot2 header" >&2; exit 1; }
 	rm -rf $(ISO_ROOT)
 	mkdir -p $(ISO_ROOT)/boot/grub
 	cp $(KERNEL_ELF) $(ISO_ROOT)/boot/valkryie.elf
+	cp $(INITRD) $(ISO_ROOT)/boot/initrd.tar
 	cp $(GRUB_CFG) $(ISO_ROOT)/boot/grub/grub.cfg
 	$(GRUB_MKRESCUE) -o $@ $(ISO_ROOT)
 
@@ -194,7 +207,7 @@ test: $(ISO) check-i686 check-x86_64
 
 check-toolchain:
 	@missing=0; \
-	for t in $(CXX) $(NASM) $(GRUB_MKRESCUE) $(GRUB_FILE) $(XORRISO) mformat $(QEMU) $(GDB); do \
+	for t in $(CXX) $(NASM) $(GRUB_MKRESCUE) $(GRUB_FILE) $(XORRISO) mformat $(TAR) $(QEMU) $(GDB); do \
 	  if p=$$(command -v $$t 2>/dev/null); then printf '  %-24s ok       %s\n' "$$t" "$$p"; \
 	  else printf '  %-24s MISSING\n' "$$t"; missing=1; fi; \
 	done; \

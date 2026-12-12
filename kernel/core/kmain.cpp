@@ -12,11 +12,18 @@
 #include "core/log.hpp"
 #include "core/log_sinks.hpp"
 #include "core/panic.hpp"
+#include "core/version.hpp"
 #include "drivers/framebuffer.hpp"
 #include "drivers/keyboard.hpp"
 #include "drivers/ps2_keyboard.hpp"
 #include "drivers/qemu_debug_exit.hpp"
+#include "drivers/rtc.hpp"
 #include "drivers/vga_text.hpp"
+#include "fs/initrd.hpp"
+#include "fs/node.hpp"
+#include "fs/ramfs.hpp"
+#include "fs/ustar.hpp"
+#include "fs/vfs.hpp"
 #include "interrupts/idt.hpp"
 #include "interrupts/irq.hpp"
 #include "interrupts/vectors.hpp"
@@ -28,6 +35,9 @@
 #include "memory/phys_map.hpp"
 #include "memory/pmm.hpp"
 #include "memory/vmm.hpp"
+#include "process/scheduler.hpp"
+#include "services/services.hpp"
+#include "shell/shell.hpp"
 #include "terminal/terminal.hpp"
 #include "time/timer.hpp"
 
@@ -123,7 +133,6 @@ valk::mm::VirtAddr attach_vga_console() {
     return buffer;
 }
 
-// The keyboard on IRQ1. False, with the reason logged, if there is none.
 // The PMM, the VMM and the heap, in that order: each is built on the one
 // before. Without memory the kernel cannot go on, so a failure panics.
 void start_memory() {
@@ -158,6 +167,9 @@ void start_memory() {
               heap::stats().m_mapped_bytes >> 10, mm::kHeapMaxSize >> 20);
 }
 
+// The keyboard on IRQ1. False, with the reason logged, if there is none. The
+// line's handler is the services' (ROADMAP 5.1): the driver's, then a wake-up
+// of the threads waiting for input.
 bool start_keyboard() {
     namespace ps2 = valk::drivers::ps2;
     namespace irq = valk::irq;
@@ -168,7 +180,7 @@ bool start_keyboard() {
         return false;
     }
     const irq::Status registered =
-        irq::register_handler(irq::kKeyboard, &ps2::Keyboard::irq_handler, &keyboard);
+        irq::register_handler(irq::kKeyboard, &valk::services::keyboard_irq, &keyboard);
     VALK_ASSERT(registered == irq::Status::kOk, "irq: the keyboard line is taken");
     const irq::Status unmasked = irq::unmask(irq::kKeyboard);
     VALK_ASSERT(unmasked == irq::Status::kOk, "irq: cannot unmask the keyboard line");
@@ -176,34 +188,86 @@ bool start_keyboard() {
     return true;
 }
 
-// Submitted lines, until the shell takes them (ROADMAP Day 5): logged, so they
-// show on the screen and on serial.
-void report_line(StringView line, void* /*context*/) {
-    if (!line.empty()) {
-        valk::log::info("terminal: \"%s\" (no commands yet: the shell is ROADMAP Day 5)", line);
+// The initrd: the module GRUB loaded with the command line "initrd", or else
+// the first module. Empty if there is none or it is outside the direct map.
+[[nodiscard]] valk::lib::Span<const char> find_initrd(StringView& name) {
+    using namespace valk;
+    const lib::Span<const boot::Module> modules = boot::info().modules();
+    if (modules.empty()) {
+        return {};
     }
+    const boot::Module* chosen = &modules[0];
+    for (const boot::Module& module : modules) {
+        if (module.m_command_line == "initrd") {
+            chosen = &module;
+            break;
+        }
+    }
+    name = chosen->m_command_line;
+    const uint64_t size = chosen->m_end.value() - chosen->m_start.value();
+    mm::VirtAddr base;
+    if (size == 0 || !mm::phys_to_virt(chosen->m_start, size, base)) {
+        return {};
+    }
+    return {base.as_ptr<const char>(), static_cast<size_t>(size)};
 }
 
-// The interactive terminal: decodes keys and edits the line, then sleeps until
-// the next interrupt. Interrupts are off while the queue is checked, and the
-// halt re-enables them atomically (arch::enable_interrupts_and_halt()), so a
-// byte that arrives after the check still wakes the loop.
-[[noreturn]] void run_terminal() {
-    namespace arch = valk::arch;
-    terminal.set_line_handler(&report_line);
-    terminal.start();
-    valk::drivers::KeyEvent event;
-    for (;;) {
-        arch::disable_interrupts();
-        if (!keyboard.has_input()) {
-            arch::enable_interrupts_and_halt();
-            continue;
-        }
-        arch::enable_interrupts();
-        while (keyboard.poll(event)) {
-            terminal.handle_key(event);
-        }
+// The root file system (ROADMAP 5.5): an empty ramfs, filled from the initrd
+// if GRUB loaded one. Without it the shell still has an empty, writable root.
+void start_filesystem() {
+    using namespace valk;
+    fs::Node* const root = fs::ramfs::create_root();
+    if (root == nullptr) {
+        core::panic("no memory for the root file system");
     }
+    fs::mount_root(*root);
+
+    StringView name;
+    const lib::Span<const char> archive = find_initrd(name);
+    if (archive.empty()) {
+        log::warn("vfs: ramfs mounted on /, no initrd module: the root is empty");
+        return;
+    }
+    fs::initrd::Result result;  // about 300 bytes, within the stack-object limit
+    const bool unpacked = fs::initrd::unpack(archive, result);
+    if (!unpacked) {
+        log::warn("initrd: unpacking stopped at \"%s\": %s%s", StringView{result.m_failed_path},
+                  result.m_archive_status != fs::ustar::Status::kEnd
+                      ? fs::ustar::status_name(result.m_archive_status)
+                      : StringView{},
+                  result.m_fs_status != fs::Status::kOk ? fs::status_name(result.m_fs_status)
+                                                        : StringView{});
+    }
+    log::info("vfs: ramfs mounted on /; initrd \"%s\" (%u KiB): %u files, %u directories, "
+              "%u bytes",
+              name, archive.size() >> 10, result.m_files, result.m_directories, result.m_bytes);
+}
+
+// The real-time clock, read once for the boot log (ROADMAP 5.6).
+void log_clock() {
+    namespace rtc = valk::drivers::rtc;
+    rtc::DateTime now;
+    if (const rtc::Status status = rtc::read(now); status != rtc::Status::kOk) {
+        valk::log::warn("rtc: %s; date unavailable", rtc::status_name(status));
+        return;
+    }
+    valk::log::info("rtc: %u-%02u-%02u %02u:%02u:%02u (CMOS clock)", now.m_year, now.m_month,
+                    now.m_day, now.m_hour, now.m_minute, now.m_second);
+}
+
+// The shell as a kernel thread (ROADMAP Day 5). It needs the keyboard.
+void start_shell(bool keyboard_ok) {
+    using namespace valk;
+    if (!keyboard_ok) {
+        log::warn("shell: not started, no keyboard");
+        return;
+    }
+    sched::ThreadId id = 0;
+    if (!sched::spawn("shell", &shell::main, nullptr, id)) {
+        log::error("shell: no memory for its thread");
+        return;
+    }
+    log::info("sched: thread %u \"shell\" started; thread 0 becomes the idle thread", id);
 }
 
 // Banner lines are at most 78 characters, narrower than the screen: a full
@@ -212,8 +276,8 @@ constexpr size_t kBannerWidth = 78;
 constexpr StringView kBannerRule =
     "==============================================================================";
 constexpr StringView kBannerIndent = "  ";
-constexpr StringView kBannerName = "VALKRYIE OS";
-constexpr StringView kBannerVersion = " 0.1.0";
+constexpr StringView kBannerName = valk::core::kOsName;
+constexpr StringView kBannerVersionGap = " ";
 // Chosen by pointer width, so the label stays right after the x86_64 migration
 // (ARCHITECTURE.md §12) without an edit.
 constexpr StringView kBannerMode =
@@ -224,7 +288,8 @@ constexpr StringView kBannerSpaces =
     "                                                                              ";
 
 constexpr size_t kBannerTitleWidth =
-    kBannerIndent.size() + kBannerName.size() + kBannerVersion.size() + kBannerMode.size();
+    kBannerIndent.size() + kBannerName.size() + kBannerVersionGap.size() +
+    valk::core::kOsVersion.size() + kBannerMode.size();
 static_assert(kBannerRule.size() == kBannerWidth && kBannerSpaces.size() == kBannerWidth);
 static_assert(kBannerTitleWidth < kBannerWidth && kBannerTagline.size() <= kBannerWidth);
 
@@ -250,7 +315,8 @@ void print_banner() {
     // Name and version on the left, the CPU mode right-aligned to kBannerWidth.
     log::write(kBannerIndent);
     write_colored(Color::kWhite, kBannerName);
-    log::write(kBannerVersion);
+    log::write(kBannerVersionGap);
+    log::write(valk::core::kOsVersion);
     log::write(StringView{kBannerSpaces.data(), kBannerWidth - kBannerTitleWidth});
     log::write(kBannerMode);
     log::write("\n");
@@ -360,8 +426,22 @@ extern "C" void kmain(uint32_t magic, uint32_t boot_info_phys) {
               timer::divisor(), millihz / 1000, millihz % 1000);
 
     // 10. The PS/2 keyboard on IRQ1, its line unmasked; interrupts stay off
-    //     until the terminal's loop (ROADMAP 3.1).
+    //     until the scheduler starts (ROADMAP 3.1).
     const bool keyboard_ok = start_keyboard();
+
+    // 11. The root file system, filled from the initrd (ROADMAP 5.5).
+    start_filesystem();
+
+    // 12. The real-time clock (ROADMAP 5.6).
+    log_clock();
+
+    // 13. Threads (ROADMAP 5.7): kmain becomes thread 0, and the system
+    //     services start on the console, the terminal and the keyboard (5.1).
+    sched::init();
+    services::init(services::Devices{&kernel_console, &::terminal,
+                                     keyboard_ok ? &keyboard : nullptr});
+    log::info("sched: round-robin, %u ms quantum; services ready", sched::kQuantumTicks * 1000 /
+                                                                     timer::kTickHz);
 
     log::info("kmain: initialization complete");
     log::flush();
@@ -369,10 +449,8 @@ extern "C" void kmain(uint32_t magic, uint32_t boot_info_phys) {
     // status 33. Without it (`make run`, real hardware) the call returns.
     drivers::qemu_debug_exit(drivers::DebugExitCode::kSuccess);
 
-    // 11. The interactive terminal (ROADMAP 3.5), the first code that runs
-    //     with interrupts on.
-    if (!keyboard_ok) {
-        arch::halt_forever();
-    }
-    run_terminal();
+    // 14. The shell thread, then thread 0 becomes the idle thread and the
+    //     scheduler runs (the first code with interrupts on).
+    start_shell(keyboard_ok);
+    sched::run_idle();
 }

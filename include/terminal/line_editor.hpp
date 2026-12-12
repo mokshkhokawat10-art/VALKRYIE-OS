@@ -70,6 +70,19 @@ public:
         m_cursor = 0;
     }
 
+    // Replaces the line with the printable characters of `text`, at most
+    // kMaxLength of them (others are skipped), cursor at the end. For a line
+    // recalled from the history (ROADMAP 5.4).
+    constexpr void assign(lib::StringView text) {
+        clear();
+        for (size_t i = 0; i < text.size() && m_size < kMaxLength; ++i) {
+            if (text[i] >= 0x20 && text[i] <= 0x7E) {
+                m_text[m_size++] = text[i];
+            }
+        }
+        m_cursor = m_size;
+    }
+
 private:
     constexpr bool move_to(size_t position) {
         const bool moved = position != m_cursor;

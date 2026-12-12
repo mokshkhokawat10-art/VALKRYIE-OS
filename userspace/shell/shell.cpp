@@ -1,0 +1,181 @@
+// The command shell (ROADMAP 5.2, 5.3; ARCHITECTURE.md §9): prompt, read a
+// line, tokenize it, look the command up in the table, run it. Uses the
+// system service API only.
+
+#include "shell/shell.hpp"
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "commands.hpp"
+#include "lib/span.hpp"
+#include "lib/string_view.hpp"
+#include "sys/sys.hpp"
+#include "tokenizer.hpp"
+
+namespace valk::shell {
+
+namespace {
+
+void run_help(const Arguments& args);
+
+// Sorted by name, as help lists them.
+constexpr Command kCommands[] = {
+    {"cat", "<file>...", "show the contents of files", &run_cat},
+    {"cd", "[directory]", "change the current directory (default /)", &run_cd},
+    {"clear", "", "clear the screen", &run_clear},
+    {"cpuinfo", "", "show the processor and its features", &run_cpuinfo},
+    {"date", "", "show the date and time from the real-time clock", &run_date},
+    {"echo", "[text]...", "print the arguments", &run_echo},
+    {"halt", "", "same as shutdown", &run_shutdown},
+    {"help", "[command]", "list the commands, or explain one", &run_help},
+    {"ls", "[path]...", "list directories", &run_ls},
+    {"meminfo", "", "show physical memory and kernel heap usage", &run_meminfo},
+    {"mkdir", "<directory>...", "create directories", &run_mkdir},
+    {"ps", "", "list the kernel threads", &run_ps},
+    {"pwd", "", "print the current directory", &run_pwd},
+    {"reboot", "", "restart the machine", &run_reboot},
+    {"shutdown", "", "power the machine off", &run_shutdown},
+    {"sleep", "<milliseconds>", "wait, letting other threads run", &run_sleep},
+    {"touch", "<file>...", "create empty files", &run_touch},
+    {"uptime", "", "show the time since boot", &run_uptime},
+    {"version", "", "show the kernel version", &run_version},
+};
+
+constexpr lib::StringView kPromptStart = "valkryie:";
+constexpr lib::StringView kPromptEnd = "> ";
+constexpr size_t kPromptPathLength = 40;  // longer paths show their end only
+
+[[nodiscard]] const Command* find(lib::StringView name) {
+    for (const Command& command : kCommands) {
+        if (command.m_name == name) {
+            return &command;
+        }
+    }
+    return nullptr;
+}
+
+void run_help(const Arguments& args) {
+    if (args.size() > 1) {
+        const Command* const command = find(args[1]);
+        if (command == nullptr) {
+            report("help", args[1], sys::Status::kNotFound);
+            return;
+        }
+        sys::print("usage: %s %s\n  %s\n", command->m_name, command->m_usage, command->m_summary);
+        return;
+    }
+    sys::print("Commands:\n");
+    for (const Command& command : kCommands) {
+        sys::print("  %-9s %s\n", command.m_name, command.m_summary);
+    }
+    sys::print("Keys: Up/Down history, Left/Right/Home/End move, Backspace/Delete erase,\n"
+               "      Ctrl+U clear line, Ctrl+C cancel, Ctrl+L clear screen.\n"
+               "'help <command>' shows a command's arguments.\n");
+}
+
+// "valkryie:<current directory>> ", the directory's end only if it is long.
+[[nodiscard]] lib::StringView make_prompt(char (&out)[64]) {
+    char directory[sys::kMaxPath] = {};
+    size_t directory_length = 0;
+    if (sys::current_directory(directory, directory_length) != sys::Status::kOk) {
+        directory[0] = '?';
+        directory_length = 1;
+    }
+    size_t size = 0;
+    const auto append = [&](lib::StringView text) {
+        for (size_t i = 0; i < text.size() && size < sizeof(out); ++i) {
+            out[size++] = text[i];
+        }
+    };
+    append(kPromptStart);
+    if (directory_length > kPromptPathLength) {
+        append("...");
+        append(lib::StringView{directory + directory_length - kPromptPathLength,
+                               kPromptPathLength});
+    } else {
+        append(lib::StringView{directory, directory_length});
+    }
+    append(kPromptEnd);
+    return lib::StringView{out, size};
+}
+
+void execute(lib::StringView line) {
+    Arguments args;
+    switch (tokenize(line, args)) {
+    case TokenizeStatus::kOk:
+        break;
+    case TokenizeStatus::kTooManyArguments:
+        report("shell", "too many arguments");
+        return;
+    case TokenizeStatus::kUnterminatedQuote:
+        report("shell", "missing closing quote");
+        return;
+    }
+    if (args.empty()) {
+        return;
+    }
+    const Command* const command = find(args[0]);
+    if (command == nullptr) {
+        report(args[0], "command not found; 'help' lists the commands");
+        return;
+    }
+    command->m_run(args);
+}
+
+}  // namespace
+
+void report(lib::StringView command, lib::StringView message) {
+    sys::set_color(sys::Color::kLightRed);
+    sys::print("%s: %s\n", command, message);
+    sys::set_color(sys::Color::kLightGray);
+}
+
+void report(lib::StringView command, lib::StringView subject, sys::Status status) {
+    sys::set_color(sys::Color::kLightRed);
+    sys::print("%s: %s: %s\n", command, subject, sys::status_name(status));
+    sys::set_color(sys::Color::kLightGray);
+}
+
+bool parse_unsigned(lib::StringView text, uint64_t& out) {
+    if (text.empty()) {
+        return false;
+    }
+    uint64_t value = 0;
+    for (const char c : text) {
+        if (c < '0' || c > '9') {
+            return false;
+        }
+        const auto digit = static_cast<uint64_t>(c - '0');
+        if (value > (UINT64_MAX - digit) / 10) {
+            return false;
+        }
+        value = value * 10 + digit;
+    }
+    out = value;
+    return true;
+}
+
+void main(void* /*arg*/) {
+    sys::VersionInfo version;
+    static_cast<void>(sys::version(version));
+    sys::set_color(sys::Color::kWhite);
+    sys::print("%s %s shell.", lib::StringView{version.m_name},
+               lib::StringView{version.m_version});
+    sys::set_color(sys::Color::kLightGray);
+    sys::print(" Type 'help' for the list of commands.\n");
+
+    char line[sys::kMaxLine] = {};
+    char prompt[64] = {};
+    for (;;) {
+        size_t length = 0;
+        const sys::Status status = sys::read_line(make_prompt(prompt), line, length);
+        if (status != sys::Status::kOk) {
+            report("shell", "cannot read input", status);
+            return;
+        }
+        execute(lib::StringView{line, length});
+    }
+}
+
+}  // namespace valk::shell

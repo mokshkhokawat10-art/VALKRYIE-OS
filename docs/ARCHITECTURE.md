@@ -70,15 +70,17 @@ is `panic()` and `VALK_ASSERT` (§2): every layer may use them.
 | `kernel/core/` | `kmain`, init order, panic/assert and the register dump (2.4, §2), logging, C++ runtime support (`mem*`, `__cxa_pure_virtual`), GDT/TSS |
 | `kernel/console/` | Text console and its screen backends: VGA text (2.2), framebuffer (3.3) (§7) |
 | `kernel/boot/` | Boot information: the Multiboot2 parser's kernel side (2.3, §3). The parser itself and the protocol constants are in `include/boot/` |
-| `kernel/terminal/` | The interactive terminal: prompt and line editing on the console (3.5, §7). The line editor itself is in `include/terminal/` |
-| `kernel/memory/` | PMM (4.1), VMM/paging (4.5), kernel heap (4.6), kernel image ranges (§4) |
-| `kernel/time/` | The system tick on the PIT: ticks, uptime, `sleep_ms` (4.2, §7) |
+| `kernel/terminal/` | The terminal, the kernel's line discipline: prompt, line editing and history on the console (3.5, 5.2, 5.4, §7). The line editor and the history are in `include/terminal/` |
+| `kernel/memory/` | PMM (4.1), VMM/paging (4.5), kernel heap (4.6), kernel image ranges, thread stacks (5.7) (§4) |
+| `kernel/time/` | The system tick on the PIT: ticks, uptime, `sleep_ms`, the scheduler's tick hook (4.2, §7) |
 | `kernel/interrupts/` | IDT, ISR stubs (NASM), exception handlers, PIC, IRQ dispatch |
-| `kernel/process/` | Tasks, scheduler, context switch (NASM), syscall dispatch (P2) |
+| `kernel/process/` | Kernel threads, the round-robin scheduler, the context switch (NASM) (5.7, §6); syscall dispatch (P2) |
+| `kernel/services/` | The system service API's kernel side (5.1, §9): console, system, file and thread services |
 | `drivers/` | One subdirectory or file pair per device |
-| `filesystem/` | VFS, ramfs, initrd (USTAR) reader |
+| `filesystem/` | VFS, ramfs, initrd unpacking (5.5, §8). The path logic and the USTAR reader are constexpr headers in `include/fs/` |
 | `gui/` | Surfaces, drawing primitives, font (8×16, 3.3), compositor, window manager, desktop |
-| `userspace/` | Shell and future applications. May only include `include/sys/` (the service API) |
+| `userspace/` | Shell (`userspace/shell/`, 5.2–5.5) and future applications. May only include `include/sys/` (the service API) and the header-only `include/lib/` |
+| `initrd/` | The initrd's files; `make iso` packs them into a USTAR archive (§8) |
 | `include/` | Public cross-module headers: `arch/x86/`, `lib/` (freestanding utilities), `sys/` (service API), `memory/` (address types and `phys_to_virt()`, §4), other `<module>/` interfaces |
 | `linker/` | `kernel.ld` (memory layout and section rules) |
 | `tests/` | Host unit tests (`tests/unit/`), compile-time tests (`tests/compile/`) and QEMU boot tests (`tests/boot/`) |
@@ -312,6 +314,21 @@ unmasks IRQ0. Each of the first three needs the one before it; a failure panics,
 because the kernel cannot run without memory. The first tick arrives after the
 terminal's `sti`.
 
+Day 5 (ROADMAP 5.1–5.7) adds steps after the keyboard, interrupts still off, and
+replaces the terminal loop:
+
+- **Filesystem:** a ramfs is mounted on `/`, then the initrd module (command line
+  `initrd`, else the first module) is unpacked into it (`vfs:` line; `WARN: vfs:`
+  without a module, `WARN: initrd:` for a bad archive). No memory for the root panics.
+- **RTC:** the date is read once (`rtc:` line, or a warning).
+- **Threads and services:** `sched::init()` makes `kmain` thread 0 and hooks the
+  timer tick; `services::init()` gives the services the console, the terminal and
+  the keyboard (`sched:` line). Then `kmain: initialization complete` and
+  `qemu_debug_exit()` as before.
+- **Last step:** `kmain` spawns the `shell` thread (only with a keyboard) and calls
+  `sched::run_idle()`, which never returns: thread 0 becomes the idle thread, and
+  the first switch to the shell is where interrupts are first enabled.
+
 **Boot information (ROADMAP 2.3).** The Multiboot2 information structure is parsed
 once and read by the rest of the kernel through `boot::info()`
 (`include/boot/boot_info.hpp`).
@@ -402,6 +419,7 @@ set = used, next-fit from a hint); `pmm` only supplies its storage and the polic
 | Identity map 0–1 GiB | Bootstrap only: the instructions right after paging is enabled | Migration; gone once `vmm::init()` loads the kernel's tables (4.5) |
 | `0xFFFF800000000000` + phys | Direct map: physical 0–4 GiB, 2 MiB pages, RW, NX (page tables, the PMM bitmap, boot info, VGA, the framebuffer, MMIO through `phys_to_virt()`) | Boot tables since ROADMAP 3.2; the VMM's since 4.5 |
 | `0xFFFFC00000000000`–`+256 MiB` | Kernel heap, grown on demand | ROADMAP 4.6 |
+| `0xFFFFD00000000000`–`+2 MiB` | Thread stacks: 64 slots of 32 KiB, each a 16 KiB unmapped guard below a 16 KiB stack mapped RW/NX on `spawn` and freed when the thread is reaped (`mm::stacks`) | ROADMAP 5.7 |
 | `0xFFFFFFFF80000000` + phys (kernel image at +1 MiB) | Kernel image in 4 KiB pages: `.text` R-X, `.rodata` R--, `.data/.bss` RW-; the kernel stack's guard page unmapped | Migration; per-section permissions since 4.5 |
 
 **VMM (ROADMAP 4.5).** `valk::vmm` (`include/memory/vmm.hpp`) owns 4-level page
@@ -537,8 +555,8 @@ flowchart LR
 gate (the CPU clears IF on entry) through `gdt::kKernelCodeSelector`, with DPL 0,
 to that vector's entry stub. `idt::init()` fills the table and loads IDTR right
 after `gdt::init()`; a `VALK_ASSERT` checks that order, because the #DF gate
-needs the TSS. Interrupts stay off until the terminal loop at the end of `kmain`
-(ROADMAP 3.5).
+needs the TSS. Interrupts stay off until the scheduler starts at the end of
+`kmain` (`sched::run_idle()`, ROADMAP 5.7).
 
 - **Entry stubs** (`kernel/interrupts/isr_stubs.asm`, generated by `%rep`). Stub N
   pushes a 0 where the CPU pushes no error code, then N, and jumps to
@@ -685,11 +703,12 @@ flowchart TB
   interrupt context (`core/log.hpp`). `irq::stats(irq)` gives each line's
   handled, unhandled and spurious counts.
 - **When interrupts come on.** After 2.7 every line is masked and `kmain`
-  executes no `sti`. Since Day 3 the keyboard driver registers IRQ1 and `kmain`
-  unmasks it; the terminal loop (init step 12, §3) is the first code that runs
-  with interrupts on. Every other line stays masked.
-- **Limits.** `in_interrupt()` counts running handlers. The scheduler (5.7) must
-  keep it right when it switches threads inside the timer handler. A software
+  executes no `sti`. Since Day 3 the keyboard registers IRQ1, and since Day 4 the
+  timer IRQ0; since Day 5 the first code that runs with interrupts on is the
+  first thread the scheduler switches to (§3, §6). Every other line stays masked.
+- **Limits.** `in_interrupt()` counts running handlers. The scheduler switches
+  threads inside the timer handler (the EOI is already sent), so it saves and
+  restores that count per thread (`irq::nesting()`/`set_nesting()`). A software
   `INT` to vectors 32–47 would be taken as an IRQ. The gates have DPL 0, so only
   kernel code could execute one, and none does.
 
@@ -706,12 +725,22 @@ stateDiagram-v2
     Terminated --> [*]: reaped
 ```
 
-- **Days 1–5 (P0).** There is one kernel control flow: `kmain` runs an event loop
-  that drains input ring buffers and executes `hlt` when idle.
-- **Prototype (P1).** Kernel threads. Each has a task control block (id, name, state,
-  saved RSP, 16 KiB kernel stack). The scheduler is preemptive round-robin, driven
-  by the PIT (10 ms quantum). The context switch is written in NASM and saves
-  callee-saved registers and swaps RSP. An idle task executes `hlt`.
+- **Days 1–4.** There was one kernel control flow: `kmain` ran the terminal's
+  event loop and executed `hlt` when idle.
+- **Kernel threads (ROADMAP 5.7).** `valk::sched` (`include/process/scheduler.hpp`,
+  `kernel/process/`). Each thread has a control block from the heap (id, name,
+  state, saved RSP, stack range, CPU ticks, wake-up tick, saved IRQ nesting) and a
+  16 KiB stack with an unmapped guard (§4). Thread 0 is `kmain` on the boot stack;
+  after initialization `run_idle()` renames it `idle`, frees finished threads and
+  runs `sti; hlt` while nothing is ready. Scheduling is preemptive round-robin with
+  a 1-tick (10 ms) quantum: the timer's tick hook charges the running thread, wakes
+  sleepers whose tick has come and switches when the quantum is spent. A thread
+  also gives up the CPU in `yield()`, `sleep_ms()` and `wait(WaitQueue&)`, and
+  `wake_all()` readies a queue's waiters (the keyboard IRQ wakes the readers of
+  `sys::read_line()`). `context_switch` (NASM) pushes RBP, RBX and R12–R15, swaps
+  RSP and returns into the other thread; a new thread starts in `thread_start`,
+  which calls the entry with interrupts on and then `exit_thread()`. Everything
+  runs with interrupts off on one CPU, which is the scheduler's only lock.
 - **Target (P2).** A process is an address space (its own PML4 with the shared kernel
   upper half) plus threads. Ring 3 is entered with `iretq`. `TSS.rsp0` points to the
   current thread's kernel stack. Processes are static ELF64 binaries loaded from the VFS.
@@ -749,7 +778,8 @@ flowchart LR
 | 8259 PIC pair | `0x20/0x21`, `0xA0/0xA1` | Remapped to vectors 32–47, IMR masks, specific EOI. Part of `kernel/interrupts/` (§5), not `drivers/` | P0 · Day 2 (2.7) |
 | PIT 8254 | `0x40–0x43`, IRQ0 | Channel 0, mode 2, divisor 11932 (99.998 Hz). The driver (`drivers/pit/`) only programs the rate; the timer service (`kernel/time/`) owns IRQ0, counts 64-bit ticks and gives `uptime_ms()` from the exact rate and `sleep_ms()` (halts between ticks) | P0 · Day 4 (4.2) |
 | PS/2 mouse | Aux port, IRQ12 | 3-byte packets | P1 · Day 6 |
-| CMOS RTC | `0x70/0x71` | Polled, BCD decode | P1 |
+| CMOS RTC | `0x70/0x71` | Polled. Each register read with interrupts off and NMI masked (bit 7 of `0x70`); waits out update-in-progress (bounded); reads until two agree; BCD or binary, 12/24 h, century register `0x32` (`drivers/rtc/`) | P1 · Day 5 (5.6) |
+| Power control | 8042 `0x64`; emulator ports `0x604`, `0xB004`, `0x4004` | Reset: 8042 pulse `0xFE`, then a triple fault. Power-off: the QEMU, Bochs and VirtualBox ports only; real ACPI is P2 (`drivers/power/`) | P0 · Day 5 (5.3) |
 | ATA PIO | `0x1F0` | Polled block reads | P2 |
 | QEMU debug exit | `isa-debug-exit` at `0xF4` | Test harness only | P0 · Day 1 |
 
@@ -899,12 +929,18 @@ back. The line's position is its start cell (row, column). The screen wraps at
 once after its last column, so line position *p* is cell `start_column + p`
 counted from the start row. When writing scrolls the console, the cursor row
 comes back lower than that arithmetic expects, and the start row moves up by the
-difference. Enter hands the line to a `LineHandler` (the Day 5 shell; until then
-`kmain` logs it), Ctrl+C drops it, Ctrl+L clears the screen and redraws.
-`kmain`'s loop disables interrupts, checks the keyboard queue and, when it is
-empty, runs `sti; hlt` (`arch::enable_interrupts_and_halt()`). `sti` takes effect
-after the next instruction, so a key that arrives after the check still ends the
-`hlt`. Otherwise it enables interrupts and feeds each decoded event to the terminal.
+difference. Ctrl+C drops the line, Ctrl+L clears the screen and redraws.
+
+Since Day 5 (ROADMAP 5.2, 5.4) the terminal is pulled, like a line discipline:
+`begin_line(prompt)` starts a line, `handle_key(event)` edits it and returns true
+on Enter, and `line()` gives the result. `sys::read_line()` runs this loop in the
+calling thread. It disables interrupts, checks the keyboard queue and, when it is
+empty, blocks on a wait queue that the keyboard IRQ wakes (before the scheduler
+runs: `sti; hlt`, which cannot miss a key because `sti` takes effect after the
+next instruction). More keys: Ctrl+A/Ctrl+E (Home/End), Ctrl+U (clear the line).
+↑/↓ walk a `History` (`include/terminal/history.hpp`, constexpr): 32 lines in a
+ring, no empty lines or repeats of the newest; the line being typed is kept as a
+draft and comes back after the newest entry.
 
 Interfaces: a **character sink** (`write(bytes)`) for serial and the consoles; an
 **input event stream** (`drivers::KeyEvent` today; mouse events later) shared by
@@ -920,11 +956,26 @@ flowchart TB
     VFS -. "P2" .-> FAT["FAT16"] -.-> ATA["ATA PIO driver"]
 ```
 
-- **VFS (P1).** Node interface: `lookup`, `read`, `write`, `readdir`, `stat`.
-  There is a single root mount and paths are absolute. Per-task file descriptors are P2.
-- **ramfs (P1).** A heap-backed in-memory tree; it needs the heap from Day 4.
-- **initrd (P1).** A USTAR archive that GRUB loads with `module2`; the kernel unpacks
-  it into ramfs at boot. The format is simple, the parser is small, and it can be unit-tested on the host.
+- **VFS (ROADMAP 5.5).** `include/fs/vfs.hpp`, `filesystem/vfs.cpp` (`valk::fs`).
+  Nodes implement the abstract `fs::Node` (`include/fs/node.hpp`): `type`, `name`,
+  `size`, `id`, `read`/`write` at an offset, `truncate`, `lookup`, `child_at`,
+  `create`, with `fs::Status` results. There is a single root mount; the VFS takes
+  normalized absolute paths only. `include/fs/path.hpp` (constexpr) normalizes a
+  path against a base (`.`, `..`, repeated slashes) and limits names to 63 and
+  paths to 255 characters. The file service (`kernel/services/file_service.cpp`)
+  keeps the handle table (16 handles from 3) and the current directory; both are
+  global until processes exist (P2). The VFS is not synchronized, so every file
+  service call runs with interrupts off.
+- **ramfs (5.5).** `filesystem/ramfs.cpp`: directories keep their children sorted
+  by name; a file's data is one heap buffer that doubles as it grows (64 bytes at
+  least). Nodes are never freed: there is no `remove` yet.
+- **initrd (5.5).** `make iso` packs `initrd/` into `build/initrd.tar` with GNU tar
+  (USTAR, sorted names, owner 0, mtime 0, so the bytes depend on the files only),
+  and GRUB loads it with `module2 /boot/initrd.tar initrd`. `include/fs/ustar.hpp`
+  is a constexpr reader (magic, header checksum, octal fields, prefix + name,
+  padding); `filesystem/initrd.cpp` normalizes each entry's path and creates its
+  directories and files in the ramfs, parents first. The module is read in place
+  through the direct map, and its frames stay reserved (the PMM reserves modules).
 - **Persistent storage (P2).** FAT16 over ATA PIO.
 
 ## 9. User-space architecture
@@ -938,9 +989,24 @@ flowchart TB
   (`include/sys/`), which has the same signatures as the future syscall wrappers.
   This keeps the boundary in place: moving the shell to ring 3 later means
   swapping the API implementation for syscall stubs, not rewriting the shell.
-- **Shell.** Line editor → tokenizer → command table → builtins. The P0 commands
-  are `help`, `clear`, `echo`, `version`, `meminfo`, `uptime`, `cpuinfo`, `reboot`
-  and `halt`. File commands (`ls`, `cat`) depend on the P1 VFS.
+- **System service API (ROADMAP 5.1).** `include/sys/`, namespace `valk::sys`:
+  console (`write`, `print`, `set_color`, `clear_screen`, `read_line`), system
+  (`memory_info`, `time_info`, `version`, `date_time`, `cpu_info`, `reboot`,
+  `shutdown`), files (`open`, `close`, `read`, `write`, `read_dir`, `stat`,
+  `make_directory`, `create_file`, `change_directory`, `current_directory`) and
+  threads (`current_thread`, `yield`, `sleep_ms`, `thread_info`). Results are
+  `[[nodiscard]] sys::Status` values (0 or a negative error, as the syscalls will
+  return), and data is copied into the caller's plain structures, never shared by
+  pointer. `kernel/services/` implements it over the kernel modules and maps their
+  statuses; `services::init()` receives the console, terminal and keyboard from
+  `kmain`, and `services::keyboard_irq` is IRQ1's handler.
+- **Shell (5.2–5.5).** A kernel thread (`shell::main`, `include/shell/shell.hpp`):
+  prompt `valkryie:<current directory>> ` → `sys::read_line()` (the terminal edits
+  the line, §7) → tokenizer (`userspace/shell/tokenizer.hpp`, constexpr: spaces,
+  double quotes, 16 arguments) → command table → builtins. Commands: `help`,
+  `clear`, `echo`, `version`, `meminfo`, `uptime`, `date`, `cpuinfo`, `ps`, `sleep`,
+  `reboot`, `shutdown`/`halt`, `ls`, `cat`, `pwd`, `cd`, `mkdir`, `touch`. Errors
+  print in red as `<command>: <subject>: <status>`.
 
 ## 10. Graphical environment architecture
 

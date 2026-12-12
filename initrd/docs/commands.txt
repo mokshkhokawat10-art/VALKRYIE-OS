@@ -1,0 +1,32 @@
+VALKRYIE shell commands
+=======================
+
+System
+  help [command]     list the commands, or show one command's arguments
+  clear              clear the screen
+  echo [text]...     print the arguments ("quoted text" keeps its spaces)
+  version            kernel name, version, architecture and build
+  meminfo            physical memory and kernel heap usage
+  uptime             time since boot and timer ticks
+  date               date and time from the CMOS real-time clock
+  cpuinfo            processor vendor, model and features
+  ps                 kernel threads, their state and CPU time
+  sleep <ms>         wait; other threads keep running
+  reboot             restart the machine
+  shutdown, halt     power off (QEMU, Bochs, VirtualBox), or halt
+
+Files
+  ls [path]...       list directories
+  cat <file>...      show files
+  pwd                print the current directory
+  cd [directory]     change directory (no argument: /)
+  mkdir <dir>...     create directories (in memory)
+  touch <file>...    create empty files (in memory)
+
+Line editing
+  Left/Right, Home/End (Ctrl+A/Ctrl+E)   move the cursor
+  Backspace, Delete                      erase
+  Up/Down                                walk the command history
+  Ctrl+U                                 clear the line
+  Ctrl+C                                 abandon the line
+  Ctrl+L                                 clear the screen

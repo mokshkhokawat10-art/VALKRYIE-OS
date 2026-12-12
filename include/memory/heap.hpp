@@ -16,6 +16,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "lib/new.hpp"
+
 namespace valk::heap {
 
 // Every block is aligned to at least this.
@@ -46,5 +48,23 @@ void init();
 void kfree(void* block);
 
 [[nodiscard]] Stats stats();
+
+// A T constructed from `args` in a kmalloc() block, or nullptr when the heap is
+// exhausted: unlike `new`, which panics then. Free it with destroy().
+template <typename T, typename... Args>
+[[nodiscard]] T* create(Args&&... args) {
+    constexpr size_t alignment = alignof(T) < kMinAlignment ? kMinAlignment : alignof(T);
+    void* const block = kmalloc(sizeof(T), alignment);
+    return block == nullptr ? nullptr : new (block) T(static_cast<Args&&>(args)...);
+}
+
+// Destroys and frees an object from create(). nullptr is ignored.
+template <typename T>
+void destroy(T* object) {
+    if (object != nullptr) {
+        object->~T();
+        kfree(object);
+    }
+}
 
 }  // namespace valk::heap
