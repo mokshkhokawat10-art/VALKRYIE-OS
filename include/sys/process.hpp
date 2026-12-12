@@ -1,7 +1,9 @@
 #pragma once
 
 // Thread services (ROADMAP 5.1, 5.7). Every service runs as a kernel thread of
-// the round-robin scheduler; processes with their own address spaces are P2.
+// the round-robin scheduler. Since ROADMAP 8.1 each thread belongs to a kernel
+// process, and start_program() creates one; processes with their own address
+// spaces are P2.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -57,7 +59,7 @@ void sleep_ms(uint64_t ms);
 [[nodiscard]] Status thread_info(size_t index, ThreadInfo& out);
 
 // Programs that start_program() can run (ROADMAP 7.1): for now the graphical
-// applications in userspace/, each a new kernel thread.
+// applications in userspace/, each a new process with one kernel thread (8.1).
 struct ProgramInfo {
     char m_name[24] = {};
     char m_description[48] = {};
@@ -69,7 +71,7 @@ struct ProgramInfo {
 
 // Starts program `name`; the new thread's id in `out`. kNotFound for no such
 // program, kUnsupported for a graphical one without the desktop, kNoMemory
-// when no thread can be created.
+// when no process or thread can be created.
 [[nodiscard]] Status start_program(lib::StringView name, ThreadId& out);
 
 }  // namespace valk::sys

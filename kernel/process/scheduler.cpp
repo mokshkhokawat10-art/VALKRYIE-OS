@@ -5,11 +5,16 @@
 
 #include "arch/x86/cpu.hpp"
 #include "core/assert.hpp"
+#include "core/gdt.hpp"
 #include "core/panic.hpp"
+#include "interrupts/interrupt_frame.hpp"
 #include "interrupts/irq.hpp"
 #include "memory/heap.hpp"
 #include "memory/kernel_image.hpp"
 #include "memory/stacks.hpp"
+#include "process/process.hpp"
+#include "process/process_manager.hpp"
+#include "process_control_block.hpp"
 #include "time/timer.hpp"
 
 // kernel/process/context_switch.asm.
@@ -17,15 +22,37 @@ extern "C" void context_switch(uint64_t* save_rsp, uint64_t load_rsp);
 extern "C" void thread_start();
 // Called by thread_start with the new thread's Thread*.
 extern "C" [[noreturn]] void sched_thread_entry(void* thread);
+// kernel/interrupts/isr_stubs.asm: the entry stubs' return half. With RSP at an
+// InterruptFrame, it restores the frame's general registers and executes
+// iretq. A new user thread's first context_switch returns into it (ROADMAP 8.4).
+extern "C" void interrupt_return();
 
 namespace valk::sched {
 
-// The task control block.
+static_assert(__is_same(proc::ProcessId, uint32_t), "ThreadInfo::m_process holds a ProcessId");
+
+// A switched-out thread's CPU context: what context_switch pushed on its
+// stack, lowest address first. The thread's m_saved_rsp points at it.
+struct SwitchFrame {
+    uint64_t m_r15 = 0;
+    uint64_t m_r14 = 0;
+    uint64_t m_r13 = 0;
+    uint64_t m_r12 = 0;
+    uint64_t m_rbx = 0;
+    uint64_t m_rbp = 0;
+    uint64_t m_return = 0;  // where context_switch's `ret` goes
+};
+static_assert(sizeof(SwitchFrame) == 7 * sizeof(uint64_t),
+              "context_switch pushes six registers on top of its return address");
+
+// The thread control block. Its process (proc::Process) holds what the thread
+// shares with the process's other threads.
 struct Thread {
-    uint64_t m_saved_rsp = 0;  // while not running: where context_switch left it
+    uint64_t m_saved_rsp = 0;  // while not running: its SwitchFrame
     ThreadId m_id = 0;
-    ThreadState m_state = ThreadState::kReady;
+    ThreadState m_state = ThreadState::kReady;  // changed only by set_state()
     char m_name[kMaxThreadName + 1] = {};
+    proc::Process* m_process = nullptr;  // the process it belongs to, for its whole life
     mm::VirtRange m_stack;  // from mm::stacks, except thread 0's
     ThreadEntry m_entry = nullptr;
     void* m_arg = nullptr;
@@ -38,6 +65,9 @@ struct Thread {
     WaitQueue* m_waiting_on = nullptr;  // kBlocked: the queue it is on
     bool m_on_timer = false;            // on the timer list
     bool m_timed_out = false;           // wait_for() ended by its timeout
+    // It runs in ring 3 (ROADMAP 8.4): created by spawn_user_in(), it never runs
+    // m_entry. Its kernel stack is used only by entries from ring 3.
+    bool m_user = false;
 };
 
 namespace {
@@ -112,11 +142,31 @@ void set_name(Thread& thread, lib::StringView name) {
     return &boot_thread;
 }
 
+// Every change of a thread's state goes through here, so that its process's
+// state follows (proc::detail::thread_state_changed()). Interrupts off.
+void set_state(Thread& thread, ThreadState state) {
+    const ThreadState previous = thread.m_state;
+    thread.m_state = state;
+    if (thread.m_process != nullptr && previous != state) {
+        proc::detail::thread_state_changed(*thread.m_process, previous, state);
+    }
+}
+
 void switch_to(Thread* next) {
     Thread* const previous = current;
-    next->m_state = ThreadState::kRunning;
+    set_state(*next, ThreadState::kRunning);
     previous->m_irq_nesting = irq::nesting();
     irq::set_nesting(next->m_irq_nesting);
+    // The next thread's address space (ROADMAP 8.2). activate() reloads CR3
+    // only if another space is loaded, so a switch between threads of one
+    // process keeps the TLB. This runs on the previous thread's stack, in the
+    // kernel half, which every space maps alike: execution goes on.
+    next->m_process->m_address_space->activate();
+    // The stack the CPU takes on an entry from ring 3 (ROADMAP 8.4): the top of
+    // the next thread's kernel stack, so that an interrupt in its ring-3 code
+    // lands on its own stack, empty while it is in ring 3. Set for every
+    // thread, so that RSP0 never names another thread's stack, or a freed one.
+    gdt::set_kernel_stack(next->m_stack.m_end);
     current = next;
     context_switch(&previous->m_saved_rsp, next->m_saved_rsp);
     // Back in `previous`, switched to by some later schedule().
@@ -128,7 +178,7 @@ void switch_to(Thread* next) {
 void schedule() {
     Thread* const previous = current;
     if (previous->m_state == ThreadState::kRunning) {
-        previous->m_state = ThreadState::kReady;
+        set_state(*previous, ThreadState::kReady);
         if (previous != idle_thread()) {
             push(run_queue, previous);
         }
@@ -139,7 +189,7 @@ void schedule() {
     }
     quantum_left = kQuantumTicks;
     if (next == previous) {
-        previous->m_state = ThreadState::kRunning;
+        set_state(*previous, ThreadState::kRunning);
         return;
     }
     switch_to(next);
@@ -181,7 +231,7 @@ void wake_timers(uint64_t now) {
             thread->m_waiting_on = nullptr;
             thread->m_timed_out = true;
         }
-        thread->m_state = ThreadState::kReady;
+        set_state(*thread, ThreadState::kReady);
         push(run_queue, thread);
     }
 }
@@ -192,6 +242,7 @@ void on_tick() {
         return;
     }
     ++current->m_cpu_ticks;
+    ++current->m_process->m_cpu_ticks;
     wake_timers(timer::ticks());
     if (current == idle_thread()) {
         if (run_queue.m_head != nullptr) {
@@ -229,8 +280,9 @@ void unlink(Thread* thread) {
     }
 }
 
-// Frees what finished threads leave: their stacks and control blocks. In the
-// idle thread, never on the stack being freed.
+// Frees what finished threads leave: their stacks and control blocks, and
+// gives the memory back to their processes. In the idle thread, never on the
+// stack being freed.
 void reap() {
     for (;;) {
         Thread* dead = nullptr;
@@ -243,6 +295,8 @@ void reap() {
             unlink(dead);
         }
         mm::stacks::release(dead->m_stack);
+        proc::detail::release_thread(*dead->m_process, dead->m_stack.size(), sizeof(Thread),
+                                     dead->m_user);
         heap::destroy(dead);
     }
 }
@@ -253,10 +307,17 @@ void init() {
     VALK_ASSERT(!initialized, "sched: init() called twice");
     VALK_ASSERT(!arch::interrupts_enabled(), "sched: init() with interrupts on");
     VALK_ASSERT(timer::ready(), "sched: init() before timer::init()");
+    VALK_ASSERT(proc::ready(), "sched: init() before proc::init()");
     boot_thread.m_id = 0;
-    boot_thread.m_state = ThreadState::kRunning;
     boot_thread.m_stack = mm::kernel_stack();
     set_name(boot_thread, "kmain");
+    // Thread 0 is process 0's first thread. Its control block is static, so
+    // only its stack is charged. It joins ready and starts running at once,
+    // so that process 0 goes through kCreated -> kReady -> kRunning.
+    boot_thread.m_process = &proc::detail::kernel_process();
+    proc::detail::attach_thread(*boot_thread.m_process, boot_thread.m_id, boot_thread.m_state,
+                                boot_thread.m_stack.size(), 0, false);
+    set_state(boot_thread, ThreadState::kRunning);
     current = &boot_thread;
     all_head = &boot_thread;
     all_tail = &boot_thread;
@@ -274,41 +335,139 @@ bool running() {
 
 bool spawn(lib::StringView name, ThreadEntry entry, void* arg, ThreadId& id) {
     VALK_ASSERT(initialized, "sched: spawn() before init()");
-    VALK_ASSERT(entry != nullptr, "sched: spawn() without an entry function");
+    return detail::spawn_in(*current->m_process, name, entry, arg, id);
+}
+
+namespace {
+
+// A new thread's control block and kernel stack, known to no one yet; nullptr
+// when no memory or no stack is left. Normal kernel code.
+[[nodiscard]] Thread* new_thread(lib::StringView name) {
+    VALK_ASSERT(initialized, "sched: spawn() before init()");
     VALK_ASSERT(!irq::in_interrupt(), "sched: spawn() in an interrupt handler");
     Thread* const thread = heap::create<Thread>();
     if (thread == nullptr) {
-        return false;
+        return nullptr;
     }
     if (!mm::stacks::allocate(thread->m_stack)) {
         heap::destroy(thread);
-        return false;
+        return nullptr;
     }
     set_name(*thread, name);
+    return thread;
+}
+
+// Gives `thread`, whose stack holds its first context, an id and makes it
+// ready in `process`. When the process is ending (ROADMAP 8.3), frees it
+// instead, as if it never existed, and returns false.
+[[nodiscard]] bool admit(proc::Process& process, Thread* thread, ThreadId& id) {
+    {
+        const arch::InterruptGuard guard;
+        if (proc::detail::accepts_threads(process)) {
+            thread->m_id = next_id++;
+            all_tail->m_all_next = thread;
+            all_tail = thread;
+            // A new thread is kReady from its construction; joining its process
+            // counts it so.
+            thread->m_process = &process;
+            proc::detail::attach_thread(process, thread->m_id, thread->m_state,
+                                        thread->m_stack.size(), sizeof(Thread), thread->m_user);
+            push(run_queue, thread);
+            id = thread->m_id;
+            return true;
+        }
+    }
+    mm::stacks::release(thread->m_stack);
+    heap::destroy(thread);
+    return false;
+}
+
+}  // namespace
+
+bool detail::spawn_in(proc::Process& process, lib::StringView name, ThreadEntry entry, void* arg,
+                      ThreadId& id) {
+    VALK_ASSERT(entry != nullptr, "sched: spawn() without an entry function");
+    Thread* const thread = new_thread(name);
+    if (thread == nullptr) {
+        return false;
+    }
     thread->m_entry = entry;
     thread->m_arg = arg;
 
-    // The frame that context_switch pops for its first switch to the thread:
-    // R15, R14, R13, R12 (the Thread*), RBX, RBP, then the return address.
-    // The stack top is 16-byte aligned, so thread_start finds RSP aligned.
-    uint64_t* top = thread->m_stack.m_end.as_ptr<uint64_t>();
-    *--top = reinterpret_cast<uintptr_t>(&thread_start);
-    *--top = 0;                                     // RBP
-    *--top = 0;                                     // RBX
-    *--top = reinterpret_cast<uintptr_t>(thread);   // R12
-    *--top = 0;                                     // R13
-    *--top = 0;                                     // R14
-    *--top = 0;                                     // R15
-    thread->m_saved_rsp = reinterpret_cast<uintptr_t>(top);
+    // The context that context_switch pops for its first switch to the
+    // thread: R12 carries the Thread*, and `ret` lands in thread_start. The
+    // stack top is 16-byte aligned, so thread_start finds RSP aligned.
+    void* const slot = thread->m_stack.m_end.as_ptr<SwitchFrame>() - 1;
+    SwitchFrame* const frame = new (slot) SwitchFrame{};
+    frame->m_r12 = reinterpret_cast<uintptr_t>(thread);
+    frame->m_return = reinterpret_cast<uintptr_t>(&thread_start);
+    thread->m_saved_rsp = reinterpret_cast<uintptr_t>(frame);
+    return admit(process, thread, id);
+}
 
-    const arch::InterruptGuard guard;
-    thread->m_id = next_id++;
-    all_tail->m_all_next = thread;
-    all_tail = thread;
-    thread->m_state = ThreadState::kReady;
-    push(run_queue, thread);
-    id = thread->m_id;
-    return true;
+bool detail::spawn_user_in(proc::Process& process, lib::StringView name,
+                           const intr::InterruptFrame& initial, ThreadId& id) {
+    VALK_ASSERT(intr::from_user(initial), "sched: a user thread's first frame not for ring 3");
+    VALK_ASSERT(&process != idle_thread()->m_process, "sched: a user thread in process 0");
+    Thread* const thread = new_thread(name);
+    if (thread == nullptr) {
+        return false;
+    }
+    thread->m_user = true;
+
+    // The stack, from its top down: the user context as an InterruptFrame,
+    // exactly where an entry from ring 3 would leave one (RSP0 is the top,
+    // which is 16-byte aligned, as the CPU's own alignment would give), and a
+    // SwitchFrame whose `ret` goes to interrupt_return. So the first switch to
+    // the thread pops the frame and executes iretq into ring 3, with interrupts
+    // on from the frame's RFLAGS and the stack empty again.
+    void* const frame_slot = thread->m_stack.m_end.as_ptr<intr::InterruptFrame>() - 1;
+    intr::InterruptFrame* const user_frame = new (frame_slot) intr::InterruptFrame{initial};
+    void* const switch_slot = reinterpret_cast<SwitchFrame*>(user_frame) - 1;
+    SwitchFrame* const frame = new (switch_slot) SwitchFrame{};
+    frame->m_return = reinterpret_cast<uintptr_t>(&interrupt_return);
+    thread->m_saved_rsp = reinterpret_cast<uintptr_t>(frame);
+    return admit(process, thread, id);
+}
+
+void detail::end_threads_of(proc::Process& process) {
+    VALK_ASSERT(!arch::interrupts_enabled(), "sched: end_threads_of() with interrupts on");
+    VALK_ASSERT(&process != idle_thread()->m_process, "sched: process 0 cannot end");
+    // Pass 0 ends the waiting threads, pass 1 the ready ones.
+    for (int pass = 0; pass < 2; ++pass) {
+        for (Thread* thread = all_head; thread != nullptr; thread = thread->m_all_next) {
+            if (thread->m_process != &process || thread == current ||
+                thread->m_state == ThreadState::kTerminated) {
+                continue;
+            }
+            VALK_ASSERT(thread->m_state != ThreadState::kRunning,
+                        "sched: a thread runs that is not the current one");
+            const bool ready = thread->m_state == ThreadState::kReady;
+            if (ready != (pass == 1)) {
+                continue;
+            }
+            if (thread->m_on_timer) {
+                remove_timer(thread);
+            }
+            if (thread->m_waiting_on != nullptr) {
+                remove(*thread->m_waiting_on, thread);
+                thread->m_waiting_on = nullptr;
+            }
+            if (ready) {
+                remove(run_queue, thread);
+            }
+            // Its windows close as if it had returned (window_manager.hpp: any context).
+            if (exit_hook != nullptr) {
+                exit_hook(thread->m_id);
+            }
+            set_state(*thread, ThreadState::kTerminated);
+            push(zombies, thread);
+        }
+    }
+}
+
+proc::Process* detail::current_process() {
+    return current != nullptr ? current->m_process : nullptr;
 }
 
 void run_idle() {
@@ -335,7 +494,8 @@ void exit_thread() {
     if (exit_hook != nullptr) {
         exit_hook(current->m_id);
     }
-    current->m_state = ThreadState::kTerminated;
+    // The process's last live thread terminates it (process_manager.cpp).
+    set_state(*current, ThreadState::kTerminated);
     push(zombies, current);
     schedule();
     core::panic("sched: a finished thread was resumed");
@@ -357,7 +517,7 @@ void sleep_ms(uint64_t ms) {
     }
     VALK_ASSERT(!irq::in_interrupt(), "sched: sleep_ms() in an interrupt handler");
     const arch::InterruptGuard guard;
-    current->m_state = ThreadState::kSleeping;
+    set_state(*current, ThreadState::kSleeping);
     add_timer(current, ms);
     schedule();
 }
@@ -366,7 +526,7 @@ void wait(WaitQueue& queue) {
     VALK_ASSERT(started && current != idle_thread(), "sched: wait() outside a thread");
     VALK_ASSERT(!arch::interrupts_enabled(), "sched: wait() with interrupts on");
     VALK_ASSERT(!irq::in_interrupt(), "sched: wait() in an interrupt handler");
-    current->m_state = ThreadState::kBlocked;
+    set_state(*current, ThreadState::kBlocked);
     current->m_waiting_on = &queue;
     push(queue, current);
     schedule();
@@ -376,7 +536,7 @@ bool wait_for(WaitQueue& queue, uint64_t ms) {
     VALK_ASSERT(started && current != idle_thread(), "sched: wait_for() outside a thread");
     VALK_ASSERT(!arch::interrupts_enabled(), "sched: wait_for() with interrupts on");
     VALK_ASSERT(!irq::in_interrupt(), "sched: wait_for() in an interrupt handler");
-    current->m_state = ThreadState::kBlocked;
+    set_state(*current, ThreadState::kBlocked);
     current->m_waiting_on = &queue;
     current->m_timed_out = false;
     push(queue, current);
@@ -392,7 +552,7 @@ void wake_all(WaitQueue& queue) {
             remove_timer(thread);  // a timed wait woken in time
         }
         thread->m_waiting_on = nullptr;
-        thread->m_state = ThreadState::kReady;
+        set_state(*thread, ThreadState::kReady);
         push(run_queue, thread);
     }
 }
@@ -422,6 +582,8 @@ bool thread_info(size_t index, ThreadInfo& out) {
     }
     out.m_cpu_ticks = thread->m_cpu_ticks;
     out.m_stack_bytes = thread->m_stack.size();
+    out.m_process = thread->m_process != nullptr ? thread->m_process->m_pid : 0;
+    out.m_user = thread->m_user;
     return true;
 }
 

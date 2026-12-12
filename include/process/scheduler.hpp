@@ -19,6 +19,22 @@
 //   interrupts off; each thread's own RFLAGS comes back with its iretq or its
 //   InterruptGuard.
 //
+// - Every thread belongs to one process for its whole life (ROADMAP 8.1,
+//   process/process_manager.hpp): thread 0 to process 0, a thread from
+//   spawn() to the caller's process, a process's first thread to the process
+//   that proc::spawn() created. The scheduler reports each change of a
+//   thread's state to the process manager, which derives the process's state;
+//   scheduling itself stays per thread. A switch to a thread of another
+//   process loads that process's address space into CR3 (ROADMAP 8.2); one
+//   between threads of the same process does not. When a process ends, the
+//   manager has the scheduler end its other threads where they stopped: they
+//   leave every queue and are never switched to again (ROADMAP 8.3).
+// - A thread runs in ring 0 (spawn()) or in ring 3 (proc::spawn_user(), ROADMAP
+//   8.4). Both kinds have a kernel stack and are scheduled alike: a ring-3
+//   thread is switched out only inside the kernel, after an interrupt,
+//   exception or system call entered it at the top of its kernel stack. Each
+//   switch sets the TSS's RSP0 to the next thread's kernel stack top.
+//
 // One CPU: interrupts off is the lock around the scheduler's queues.
 
 #include <stddef.h>
@@ -57,10 +73,12 @@ struct ThreadInfo {
     char m_name[kMaxThreadName + 1] = {};
     uint64_t m_cpu_ticks = 0;
     uint64_t m_stack_bytes = 0;
+    uint32_t m_process = 0;  // the proc::ProcessId of its process
+    bool m_user = false;     // it runs in ring 3 (ROADMAP 8.4)
 };
 
-// The calling flow becomes thread 0. Once, after the heap, the VMM and the
-// timer, with interrupts off.
+// The calling flow becomes thread 0, the first thread of process 0. Once,
+// after the heap, the VMM, the timer and proc::init(), with interrupts off.
 void init();
 
 // True after init().
@@ -70,8 +88,10 @@ void init();
 // switch threads instead of halting.
 [[nodiscard]] bool running();
 
-// A new thread, ready to run. False when no stack or no memory is left.
-// Normal kernel code only.
+// A new thread of the calling thread's process, ready to run. False when no
+// stack or no memory is left, or when the process is ending (proc::exit(),
+// proc::terminate()). Normal kernel code only. A new process with its first
+// thread comes from proc::spawn().
 [[nodiscard]] bool spawn(lib::StringView name, ThreadEntry entry, void* arg, ThreadId& id);
 
 // Thread 0 only, once: starts scheduling and becomes the idle thread.
@@ -99,9 +119,10 @@ void wait(WaitQueue& queue);
 // Makes every thread waiting on `queue` ready. Any context.
 void wake_all(WaitQueue& queue);
 
-// A function called with the id of each thread that ends, in that thread,
-// with interrupts off, just before it stops for good: the desktop closes the
-// windows the thread left open (ROADMAP 7.2). It must not block.
+// A function called with the id of each thread that ends, with interrupts off,
+// just before it stops for good: the desktop closes the windows the thread left
+// open (ROADMAP 7.2). It runs in the ending thread, or, when a process ends all
+// its threads (ROADMAP 8.3), in the thread that ends them. It must not block.
 using ExitHook = void (*)(ThreadId id);
 void set_exit_hook(ExitHook hook);
 

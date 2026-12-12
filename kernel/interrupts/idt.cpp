@@ -26,8 +26,14 @@ void init() {
 
     for (size_t vector = 0; vector < intr::kVectorCount; ++vector) {
         const uint8_t ist = vector == intr::kDoubleFault ? gdt::kDoubleFaultIst : 0;
+        // Only the system-call gate lets ring 3 raise its vector with INT
+        // (ROADMAP 8.4). An INT from ring 3 to any other gate is a #GP, so a
+        // program cannot fake an exception or an IRQ. Hardware interrupts and
+        // exceptions ignore the DPL.
+        const arch::Privilege dpl = vector == intr::kSystemCall ? arch::Privilege::kUser
+                                                                : arch::Privilege::kKernel;
         idt_table[vector] = arch::interrupt_gate(isr_stub_table[vector], gdt::kKernelCodeSelector,
-                                                 ist, arch::Privilege::kKernel);
+                                                 ist, dpl);
     }
 
     const arch::DescriptorTablePointer pointer{sizeof(idt_table) - 1,

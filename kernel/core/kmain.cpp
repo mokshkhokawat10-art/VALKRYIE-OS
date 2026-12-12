@@ -39,7 +39,10 @@
 #include "memory/pmm.hpp"
 #include "memory/vmm.hpp"
 #include "monitor/monitor.hpp"
+#include "process/process.hpp"
+#include "process/process_manager.hpp"
 #include "process/scheduler.hpp"
+#include "process/user_mode.hpp"
 #include "services/services.hpp"
 #include "shell/shell.hpp"
 #include "sys/system.hpp"
@@ -293,19 +296,23 @@ void log_clock() {
                     now.m_day, now.m_hour, now.m_minute, now.m_second);
 }
 
-// The shell as a kernel thread (ROADMAP Day 5). It needs the keyboard.
+// The shell as a process of its own, a child of process 0, with one kernel
+// thread (ROADMAP Day 5, 8.1). It needs the keyboard.
 void start_shell(bool keyboard_ok) {
     using namespace valk;
     if (!keyboard_ok) {
         log::warn("shell: not started, no keyboard");
         return;
     }
+    proc::ProcessId pid = 0;
     sched::ThreadId id = 0;
-    if (!sched::spawn("shell", &shell::main, nullptr, id)) {
-        log::error("shell: no memory for its thread");
+    if (const proc::Status status = proc::spawn("shell", &shell::main, nullptr, pid, id);
+        status != proc::Status::kOk) {
+        log::error("shell: not started: %s", proc::status_name(status));
         return;
     }
-    log::info("sched: thread %u \"shell\" started; thread 0 becomes the idle thread", id);
+    log::info("sched: thread %u \"shell\" started in process %u; thread 0 becomes the idle thread",
+              id, pid);
 }
 
 // Whether the kernel command line has `word` as one of its space-separated words.
@@ -323,6 +330,15 @@ void start_shell(bool keyboard_ok) {
         start = end + 1;
     }
     return false;
+}
+
+// The ring-3 demonstration (ROADMAP 8.4), only with "ring3demo" on the kernel
+// command line: two flat programs, each a process of its own. Without it
+// nothing runs in ring 3, and the boot is what it was.
+void start_user_demos() {
+    if (command_line_has("ring3demo")) {
+        valk::user::start_demos();
+    }
 }
 
 // The PS/2 mouse on IRQ12 (ROADMAP 6.6). False, with the reason logged, if
@@ -593,14 +609,26 @@ extern "C" void kmain(uint32_t magic, uint32_t boot_info_phys) {
     // 12. The real-time clock (ROADMAP 5.6).
     log_clock();
 
-    // 13. Threads (ROADMAP 5.7): kmain becomes thread 0, and the system
-    //     services start on the console, the terminal and the keyboard (5.1).
+    // 13. Processes and threads (ROADMAP 8.1, 5.7): the process table with
+    //     process 0, the kernel; kmain becomes thread 0, its first thread; and
+    //     the system services start on the console, the terminal and the
+    //     keyboard (5.1).
+    proc::init();
+    log::info("proc: process table, %u slots; process 0 \"kernel\" on the kernel's page tables, "
+              "every other process on a private PML4",
+              proc::kMaxProcesses);
     sched::init();
     services::init(services::Devices{&kernel_console, &::terminal,
                                      keyboard_ok ? &keyboard : nullptr});
     services::register_programs(kPrograms);
     log::info("sched: round-robin, %u ms quantum; services ready", sched::kQuantumTicks * 1000 /
                                                                      timer::kTickHz);
+    // Ring 3 (ROADMAP 8.4): the handlers for a program's exceptions and for
+    // the system-call gate. Nothing runs in ring 3 unless something starts it.
+    user::init();
+    log::info("user: ring 3 ready; system calls through INT 0x%X, kernel stacks through the "
+              "TSS's RSP0",
+              intr::kSystemCall);
 
     log::info("kmain: initialization complete");
     log::flush();
@@ -615,5 +643,6 @@ extern "C" void kmain(uint32_t magic, uint32_t boot_info_phys) {
     //     the boot tests end before any of it.
     start_desktop(on_framebuffer, keyboard_ok);
     start_shell(keyboard_ok);
+    start_user_demos();
     sched::run_idle();
 }

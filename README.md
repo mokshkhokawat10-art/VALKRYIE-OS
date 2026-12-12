@@ -20,12 +20,18 @@ Version **0.1.0**, the result of a seven-day prototype sprint
 | Stage | State |
 |---|---|
 | Day 1: first bootable 32-bit kernel; x86_64 migration (X.1) | Done and tested |
-| X.2 and Days 2–6: kernel, drivers, memory, threads, shell, desktop | Implemented and committed (Days 3–6: `2a1f58b`, `16070c2`, `158e5b7`, `9038201`). They build with zero warnings, but the boot test suite has not been run since X.1, and Days 3–6 have **never been booted** |
-| Day 7: integration, release build, documentation, UEFI | Implemented and committed (`1a85eed`); **not run or tested** |
-| Release image 0.1.0 | Generated 2026-12-12 from `1a85eed`, built for BIOS and UEFI (both El Torito boot entries present); **not booted yet**, not published |
+| X.2 and Days 2–6: kernel, drivers, memory, threads, shell, desktop | Implemented and committed (Days 3–6: `2a1f58b`, `16070c2`, `158e5b7`, `9038201`). They build with zero warnings. They booted as part of release 0.1.0 (BIOS, below); the boot test suite has not been run since X.1 |
+| Day 7: integration, release build, documentation, UEFI | Implemented and committed (`1a85eed`). Booted on BIOS as release 0.1.0; **UEFI boot not demonstrated**; no tests run |
+| Release image 0.1.0 | Generated 2026-12-12 from `1a85eed`, built for BIOS and UEFI (both El Torito boot entries present). **Booted on BIOS** in QEMU 2026-12-12 into the graphical desktop, where the shell and the System Monitor were explored interactively. **UEFI boot not demonstrated yet**. Not published |
+| Phase 8.1: process control block and process manager | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-12. Exercised only as far as the ring 3 demonstration goes (it creates and runs two processes); not verified otherwise |
+| Phase 8.2: private process address spaces, CR3 switching | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-12. Exercised by the ring 3 demonstration: each program ran on its own PML4; not verified otherwise |
+| Phase 8.3: process lifecycle (exit, terminate, wait, zombies, orphans, cleanup) | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-12. Exercised: ending a process with an exit code (the `exit` call and a fault). Not exercised: `terminate()`, `wait()`, zombies, orphans |
+| Phase 8.4: ring 3 foundation (TSS RSP0, user context, `iretq` entry, user faults, `int 0x80` gate with `exit`, demo behind `ring3demo`) | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-12. **Ring 3 demonstration exercised** 2026-12-12 in QEMU with the Phase 8.4 development ISO (below). Not exercised: timer preemption in ring 3, `terminate()`, other user faults |
 
-"Not run" is literal: the boot test suite (`make test`) and QEMU boots of Days
-3–7 are in the verification backlog in [docs/ROADMAP.md](docs/ROADMAP.md). Expect bugs.
+"Not run" and "not verified" are literal: the boot test suite (`make test`), a
+UEFI boot and the systematic checks of Days 3–8 are in the verification backlog
+in [docs/ROADMAP.md](docs/ROADMAP.md). "Exercised" means the path was seen
+working in QEMU, not that it was tested systematically. Expect bugs.
 
 ### Release 0.1.0
 
@@ -41,9 +47,32 @@ build/release/valkryie-0.1.0-x86_64/
 ```
 
 The image's El Torito catalog has a BIOS entry (GRUB `i386-pc`) and a UEFI entry
-(GRUB `x86_64-efi`, `/efi.img`). Run `make release` again to rebuild it; whether
-the rebuild is bit-for-bit identical has not been checked. Details:
-[docs/RELEASE.md](docs/RELEASE.md).
+(GRUB `x86_64-efi`, `/efi.img`). On 2026-12-12 it booted through the BIOS entry in
+QEMU into the graphical desktop, where the shell and the System Monitor were
+explored interactively; the UEFI entry has not been booted yet. Run `make
+release` again to rebuild it; whether the rebuild is bit-for-bit identical has
+not been checked. Details: [docs/RELEASE.md](docs/RELEASE.md).
+
+### Ring 3 demonstration (Phase 8.4 development image, after 0.1.0)
+
+Phase 8.4 was exercised on 2026-12-12 with a development ISO, not a release:
+`build/dev/phase8.4/valkryie-phase8.4-dev.iso` (local only), built from the
+Phase 8 working tree before it was committed, from the same sources. It is
+`make iso`'s image with its own copy of the GRUB configuration: a visible
+5-second menu whose default is "VALKRYIE OS (ring 3 demo)" (kernel command line
+`ring3demo`). `boot/grub.cfg` is unchanged. Two boots in QEMU (BIOS, CPU model
+`qemu64`) showed:
+
+- `ring3-exit` executed in ring 3 (QEMU's interrupt log shows its `int 0x80`
+  calls at CPL 3), got −1 back from an unknown system call and exited with code 55.
+- `ring3-fault` read kernel memory (`0xFFFF800000000000`) and triggered a
+  user-mode page fault; the kernel ended the process with exit code 142.
+- The kernel went on without a panic or triple fault: the desktop kept running,
+  and the shell still ran commands afterwards (`uptime`).
+
+This shows the demonstration paths only. Timer preemption of a ring-3 program,
+`terminate()`, other user faults and the boot test suite have not been exercised.
+Evidence: [docs/ROADMAP.md](docs/ROADMAP.md), task 8.4.
 
 ## Features
 
@@ -122,9 +151,19 @@ tour: [docs/DEMO.md](docs/DEMO.md).
 
 ## Limitations
 
-- **Days 3–7 have never been booted** (see Status), on BIOS or on UEFI.
-- Everything, applications included, runs in **ring 0** as kernel threads: there
-  are no processes, no address-space isolation and no system calls yet.
+- **Lightly exercised:** Days 3–7 have booted on BIOS as release 0.1.0 (desktop,
+  shell, System Monitor); UEFI boot, the boot test suite and the other features are
+  not verified. Of Phase 8, only the ring 3 demonstration paths have been
+  exercised (see Status).
+- Seen in the ring 3 demonstration, not fixed: log lines from two threads can
+  interleave in the middle of a line, and the shell redraws its input line over
+  messages printed after its prompt, which then vanish from the terminal window
+  (the serial log keeps them).
+- The shell and the applications run in **ring 0** as kernel threads. Since
+  Phase 8.1 (after 0.1.0) each is a kernel process with, since 8.2, a private
+  address space. Phase 8.4 adds the ring-3 foundation, used so far only by two
+  demonstration programs (the GRUB entry "VALKRYIE OS (ring 3 demo)"): there is
+  no ELF loader and one system call, `exit`.
 - One CPU; no APIC, ACPI, USB, disks, networking or sound.
 - Files live in memory only and are lost at reboot.
 - RAM and framebuffers above 4 GiB are not used; the kernel is fixed at 1 MiB

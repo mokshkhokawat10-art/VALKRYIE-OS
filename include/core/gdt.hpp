@@ -48,9 +48,11 @@ void init();
 [[nodiscard]] mm::VirtAddr double_fault_stack_top();
 
 // Sets RSP0, the stack the CPU switches to on an interrupt or exception in
-// ring 3. Until ring 3 exists (ROADMAP P2: the current thread's kernel stack)
-// RSP0 is 0 and unused: in ring 0 the CPU stays on the current stack, or on an
-// IST stack. `top` must be 16-byte aligned.
+// ring 3. The scheduler sets it to the top of the next thread's kernel stack
+// on every switch (ROADMAP 8.4), so it always names the current thread's: a
+// thread in ring 3 has nothing on its kernel stack, and each entry from ring 3
+// starts at the top. In ring 0 the CPU does not use it: it stays on the
+// current stack, or on an IST stack. `top` must be 16-byte aligned.
 void set_kernel_stack(mm::VirtAddr top);
 
 }  // namespace valk::gdt

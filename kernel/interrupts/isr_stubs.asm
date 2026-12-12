@@ -15,10 +15,19 @@
 ;
 ; 22 quadwords, 176 bytes: a multiple of 16, so RSP is 16-byte aligned at the
 ; call, as the System V ABI requires, because the CPU aligned it first.
+;
+; From ring 3 (ROADMAP 8.4) the CPU first switches to the TSS's RSP0, the top
+; of the current thread's kernel stack, and the frame is the same. The return
+; half, interrupt_return, is also how a user thread first enters ring 3: its
+; kernel stack starts with a frame of its initial user context at the top and
+; a context_switch frame below that returns here (sched::detail::
+; spawn_user_in()). iretq then loads the user CS, RIP, RFLAGS, RSP and SS
+; from the frame, and leaves the kernel stack empty.
 
 bits 64
 
 extern interrupt_dispatch           ; kernel/interrupts/dispatch.cpp
+global interrupt_return
 
 %define VECTOR_COUNT 256
 
@@ -53,6 +62,8 @@ isr_common:
     cld                             ; the ABI needs DF = 0; the interrupted code may have set it
     mov rdi, rsp                    ; the InterruptFrame
     call interrupt_dispatch
+; RSP points at an InterruptFrame; returns to the code it describes.
+interrupt_return:
     pop r15
     pop r14
     pop r13

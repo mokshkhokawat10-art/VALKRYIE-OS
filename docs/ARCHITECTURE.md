@@ -24,7 +24,7 @@
 
 ```mermaid
 flowchart TB
-    subgraph US["User space: ring 3 (target, P2)"]
+    subgraph US["User space: ring 3 (since 8.4: flat demonstration programs; target P2)"]
         APPS["Applications"]
         ULIB["Syscall wrapper library"]
     end
@@ -57,9 +57,9 @@ is `panic()` and `VALK_ASSERT` (§2): every layer may use them.
 |---|---|---|---|
 | Hardware abstraction | `include/arch/x86/` inline primitives, GDT/TSS, CR/MSR access | ✔ | ✔ |
 | Kernel space | `boot/`, `kernel/`, `drivers/`, `filesystem/`, `gui/` | ✔ | ✔ |
-| System calls | `int 0x80` gate (DPL 3), register ABI (§9) | service API only (direct calls) | ✔ |
+| System calls | `int 0x80` gate (DPL 3), register ABI (§9) | service API only (direct calls); since 8.4 the gate, with `exit` only | ✔ |
 | System services | shell (`userspace/shell`), desktop session | ring 0 | ring 3 |
-| User space | ELF64 processes with private address spaces | ✘ (P2) | ✔ |
+| User space | ELF64 processes with private address spaces | since 8.4: ring-3 flat programs on private address spaces, no ELF yet | ✔ |
 | Graphical interface | `gui/` compositor + desktop | ring 0 | compositor in kernel, apps in ring 3 |
 
 ### Source layout
@@ -71,10 +71,10 @@ is `panic()` and `VALK_ASSERT` (§2): every layer may use them.
 | `kernel/console/` | Text console and its screen backends: VGA text (2.2), framebuffer (3.3) (§7) |
 | `kernel/boot/` | Boot information: the Multiboot2 parser's kernel side (2.3, §3). The parser itself and the protocol constants are in `include/boot/` |
 | `kernel/terminal/` | The terminal, the kernel's line discipline: prompt, line editing and history on the console (3.5, 5.2, 5.4, §7). The line editor and the history are in `include/terminal/` |
-| `kernel/memory/` | PMM (4.1), VMM/paging (4.5), kernel heap (4.6), kernel image ranges, thread stacks (5.7) (§4) |
+| `kernel/memory/` | PMM (4.1), VMM/paging (4.5), kernel heap (4.6), kernel image ranges, thread stacks (5.7), address spaces (8.2) (§4) |
 | `kernel/time/` | The system tick on the PIT: ticks, uptime, `sleep_ms`, the scheduler's tick hook (4.2, §7) |
-| `kernel/interrupts/` | IDT, ISR stubs (NASM), exception handlers, PIC, IRQ dispatch |
-| `kernel/process/` | Kernel threads, the round-robin scheduler, the context switch (NASM) (5.7, §6); syscall dispatch (P2) |
+| `kernel/interrupts/` | IDT, ISR stubs (NASM), exception handlers, PIC, IRQ dispatch; routing of ring-3 faults and `int 0x80` (8.4) |
+| `kernel/process/` | The process manager and its process control blocks (8.1), kernel threads, the round-robin scheduler, the context switch (NASM) (5.7, §6); ring 3: user context, fault and system-call handlers, flat-program loader (8.4, §9) |
 | `kernel/services/` | The system service API's kernel side (5.1, §9): console, system, file and thread services |
 | `drivers/` | One subdirectory or file pair per device |
 | `filesystem/` | VFS, ramfs, initrd unpacking (5.5, §8). The path logic and the USTAR reader are constexpr headers in `include/fs/` |
@@ -321,11 +321,13 @@ replaces the terminal loop:
   `initrd`, else the first module) is unpacked into it (`vfs:` line; `WARN: vfs:`
   without a module, `WARN: initrd:` for a bad archive). No memory for the root panics.
 - **RTC:** the date is read once (`rtc:` line, or a warning).
-- **Threads and services:** `sched::init()` makes `kmain` thread 0 and hooks the
-  timer tick; `services::init()` gives the services the console, the terminal and
-  the keyboard (`sched:` line). Then `kmain: initialization complete` and
-  `qemu_debug_exit()` as before.
-- **Last step:** `kmain` spawns the `shell` thread (only with a keyboard) and calls
+- **Processes, threads and services:** `proc::init()` puts process 0, `kernel`,
+  in the process table (`proc:` line, ROADMAP 8.1); `sched::init()` makes `kmain`
+  thread 0, process 0's first thread, and hooks the timer tick; `services::init()`
+  gives the services the console, the terminal and the keyboard (`sched:` line).
+  Then `kmain: initialization complete` and `qemu_debug_exit()` as before.
+- **Last step:** `kmain` starts the shell, a process with one thread (only with a
+  keyboard; since 8.1 a process of its own), and calls
   `sched::run_idle()`, which never returns: thread 0 becomes the idle thread, and
   the first switch to the shell is where interrupts are first enabled.
 
@@ -354,9 +356,9 @@ Day 7 (ROADMAP 7.1) completes the order without moving any step. Final order, as
 | 10 | PS/2 keyboard on IRQ1 (the handler wakes the line readers and the desktop) | warning; no shell |
 | 11 | Root ramfs + initrd | warning without a module; panic without memory |
 | 12 | RTC | warning |
-| 13 | Scheduler, services, program registry (the shell's `run`) | — |
+| 13 | Process table with process 0 (8.1), scheduler, services, program registry (the shell's `run`) | — |
 | — | `kmain: initialization complete`, `qemu_debug_exit()` (the boot tests end here) | — |
-| 14 | Desktop: mouse on IRQ12, window manager, terminal window, `desktop` thread, panic and thread-exit hooks, key routing. Then the shell thread and `run_idle()` | desktop: the console stays on the full screen and the mouse line is masked again; shell: none without a keyboard |
+| 14 | Desktop: mouse on IRQ12, window manager, terminal window, `desktop` thread, panic and thread-exit hooks, key routing. Then the shell process and `run_idle()` | desktop: the console stays on the full screen and the mouse line is masked again; shell: none without a keyboard |
 
 Interrupts are first enabled by the first switch away from thread 0 in
 `run_idle()`. Every failure after the console is logged and the system carries
@@ -488,7 +490,7 @@ set = used, next-fit from a hint); `pmm` only supplies its storage and the polic
 | Range | Use | When |
 |---|---|---|
 | Paging off: virtual = physical, kernel at 1 MiB | The whole 32-bit kernel | Day 1 only |
-| `0x0000000000000000`–`0x00007FFFFFFFFFFF` | User space, per process; page 0 never mapped | P2 |
+| `0x0000000000000000`–`0x00007FFFFFFFFFFF` | User half, private to each process's address space; mappings only in `[0x400000, 0x00007FFFFFFFF000)` (`mm::kUserBase`, `kUserEnd`), so the first 4 MiB and the last page stay unmapped | Address spaces since ROADMAP 8.2; ring-3 programs since 8.4 (§9) |
 | Identity map 0–1 GiB | Bootstrap only: the instructions right after paging is enabled | Migration; gone once `vmm::init()` loads the kernel's tables (4.5) |
 | `0xFFFF800000000000` + phys | Direct map: physical 0–4 GiB, 2 MiB pages, RW, NX (page tables, the PMM bitmap, boot info, VGA, the framebuffer, MMIO through `phys_to_virt()`) | Boot tables since ROADMAP 3.2; the VMM's since 4.5 |
 | `0xFFFFC00000000000`–`+256 MiB` | Kernel heap, grown on demand | ROADMAP 4.6 |
@@ -514,11 +516,71 @@ only the identity map and the boot tables drop out. `map_page()`, `map_range()`
 `protect_page()` and `translate()` work on 4 KiB pages; errors are a
 `[[nodiscard]] vmm::Status`. `translate()` walks whatever CR3 holds and records
 each level's entry, so the page-fault report (§5) uses it before and after
-`init()`. Intermediate tables are never freed. Everything is in the kernel half:
-one address space until processes (P2). The direct map stays at 4 GiB, a
+`init()`. Intermediate tables of the kernel half are never freed. Since ROADMAP
+8.2 these functions serve the kernel half only (`kWrongRegion` for a user-half
+address, `kBadPermissions` for `kUser`); user halves belong to address spaces
+(below). The direct map stays at 4 GiB, a
 deviation from the original plan of covering all RAM: the test VM's RAM (`-m`
 well below 3 GiB) lies entirely below it, and extending it is a loop bound once
 a machine needs it.
+
+**Address spaces (ROADMAP 8.2).** `vmm::AddressSpace`
+(`include/memory/address_space.hpp`, `kernel/memory/address_space.cpp`): one PML4
+per process.
+
+- **Layout.** PML4 entries 0–255 are the user half, private to each space;
+  mappings go only into `[mm::kUserBase, mm::kUserEnd)`. Entries 256–511 are the
+  kernel half, the same in every space: the direct map, heap, thread stacks and
+  kernel image of the table above.
+- **Kernel mapping strategy.** A new space copies the kernel PML4's entries
+  256–511 once. They point at the kernel's own PDPTs, so the lower levels are
+  shared, not copied: a kernel mapping made later through `vmm::map_page()` (heap
+  growth, a thread stack) appears in every space at once, and an unmap's
+  `invlpg` is right whichever space is loaded. This holds only while the kernel
+  half never gains a PML4 entry. So `vmm::init()` gives every region of
+  `mm::kKernelRegions` (`include/memory/layout.hpp`) its PML4 entries first (two
+  extra frames: heap and stacks; the direct map and the image have theirs), then
+  seals the kernel half. A later kernel mapping that would need a new PML4 entry
+  panics ("a kernel mapping outside the regions of memory/layout.hpp"), and a
+  new kernel region must be added to that table. Pre-allocating all 256 entries
+  (1 MiB) or keeping a list of spaces to update were the alternatives; sealing
+  costs two frames and fails loudly instead of leaving spaces out of step.
+- **Ownership.** The kernel owns the kernel half's tables; no space frees them.
+  A space owns its PML4, the user half's tables, and the frames it got from
+  `allocate()`: those carry a software bit in their entry (bit 9,
+  `arch::kPteSoftware0`) and are freed by `unmap()` and `destroy()`. A frame
+  given to `map()` stays the caller's. `AddressSpace::kernel()` is the kernel's
+  own space, the tables `vmm::init()` built: its user half stays empty and it is
+  never destroyed. A process owns its space (§6): `proc::spawn()` creates it,
+  and releasing the process's slot destroys it. Process 0 runs on the kernel's.
+- **Interface.** `create()` and `destroy()` (not while loaded), `map()`,
+  `allocate(virt, size)` (zeroed frames, all or nothing), `unmap()`,
+  `protect()`, `translate()` (either half, loaded or not), `usage()` (user pages,
+  owned pages, table pages), `root()`, `activate()`, `active()`. Everything goes
+  through the VMM's own table walk, which takes the PML4 as a parameter
+  (`kernel/memory/vmm_internal.hpp`), so both halves are edited by the same code.
+- **CR3 switching.** `switch_to()` in the scheduler calls
+  `activate()` on the next thread's process's space, just before
+  `context_switch`. `activate()` writes CR3 only if another space is loaded,
+  so a switch between two threads of one process does not reload it. The
+  write happens on the previous thread's kernel stack, in the kernel half,
+  which both spaces map alike, so execution goes on and the next thread
+  resumes on its own stack. Only `activate()` writes CR3 after `vmm::init()`,
+  so the VMM tracks the loaded space without reading CR3.
+- **TLB.** No PCIDs and no global pages: a CR3 write flushes every TLB entry. So a
+  user-half change to a space that is not loaded needs no invalidation, and one
+  to the loaded space is followed by `invlpg`. The kernel half's entries are
+  refilled after each switch; global kernel pages (CR4.PGE) or PCIDs would keep
+  them, an optimization left for later.
+- **Memory protection foundations.** User and supervisor: `vmm::kUser` is
+  accepted only in an address space's user half. Intermediate entries of the
+  user half allow ring 3, so the leaf decides; the kernel half's never do, and
+  the kernel-half calls refuse `kUser`. Read and write: `kWritable` per page,
+  and CR0.WP makes ring 0 honour read-only pages too. No-execute: every page
+  without `kExecutable` is NX when the CPU has NX (EFER.NXE). Separation: user
+  mappings only in `[kUserBase, kUserEnd)`, kernel mappings only in the kernel
+  half (`kWrongRegion` otherwise). Not done yet: SMEP and SMAP (CR4), which
+  need user-copy helpers to matter. Ring 3 itself came with ROADMAP 8.4 (§9).
 
 **Kernel stack guard (ROADMAP 4.4).** `boot/entry64.asm` puts a 4 KiB page,
 `kernel_stack_guard`, right below kmain's 16 KiB stack, in a page-aligned `.bss`
@@ -582,8 +644,9 @@ instructions are in `include/arch/x86/descriptors.hpp`.
 | `0x28` | 5–6 | 64-bit TSS: a 16-byte system descriptor |
 
 - The kernel selectors are the boot GDT's (`boot/boot.inc`), so whatever relies
-  on them, the boot tests included, holds before and after the switch. Nothing
-  loads the user segments until ring 3 (P2). User data comes before user code
+  on them, the boot tests included, holds before and after the switch. Only
+  the entry to ring 3 loads the user segments (CS `0x23`, SS `0x1B`, through
+  `iretq`, ROADMAP 8.4, §9). User data comes before user code
   because `SYSRET` takes SS and CS from consecutive entries in that order. System
   calls use `int 0x80` (§9), but the order keeps `SYSCALL` possible.
 - The table is in `.data`, in the higher half. It must be writable because `ltr`
@@ -596,10 +659,14 @@ instructions are in `include/arch/x86/descriptors.hpp`.
   `ltr` of the busy descriptor would raise #GP, and a `VALK_ASSERT` stops a second call.
 - **TSS.** In long mode the TSS holds only stack pointers. IST1
   (`gdt::kDoubleFaultIst`) points to the top of a 16 KiB stack in `.bss` for #DF.
-  RSP0 is the stack for an interrupt that arrives in ring 3. It stays 0 until
-  ring 3 exists; then the scheduler sets it for each thread with
-  `gdt::set_kernel_stack()` (§6). The I/O bitmap offset equals the TSS size, so
-  there is no bitmap, and port I/O from ring 3 faults.
+  RSP0 is the stack the CPU switches to for an interrupt, exception or system
+  call that arrives in ring 3. Since ROADMAP 8.4 the scheduler sets it to the
+  top of the next thread's kernel stack on every switch
+  (`gdt::set_kernel_stack()`, §6), kernel threads included, so it always names
+  the current thread's stack and never a freed one. A thread in ring 3 has
+  nothing on its kernel stack, so each entry starts at the top. In ring 0 the
+  CPU ignores RSP0. The I/O bitmap offset equals the TSS size, so there is no
+  bitmap, and port I/O from ring 3 faults (IOPL is 0).
 
 ```mermaid
 flowchart LR
@@ -613,20 +680,24 @@ flowchart LR
 
 | Vectors | Source | Handling |
 |---|---|---|
-| 0–31 | CPU exceptions | Log vector, name and error code, then `panic_with_registers()` with the interrupted registers (2.6). Decoding the #PF and selector error codes: ROADMAP 4.3. P2: a user-mode fault kills only the process |
+| 0–31 | CPU exceptions | Log vector, name and error code, then `panic_with_registers()` with the interrupted registers (2.6). Decoding the #PF and selector error codes: ROADMAP 4.3. Since 8.4 a ring-3 program's own fault ends only its process (§9); NMI, #DF, #MC and the platform's exceptions still panic |
 | 32 | PIT (IRQ0) | Tick counter, uptime, scheduler preemption (P1) |
 | 33 | PS/2 keyboard (IRQ1) | Read scancode, push to ring buffer |
 | 34 | Cascade (IRQ2) | Never raised by the PICs: an unexpected interrupt (2.7) |
 | 44 | PS/2 mouse (IRQ12) | Assemble packet, push event (P1) |
 | 39 / 47 | Spurious IRQ7/15 | Check the chip's ISR. Spurious: no EOI for IRQ7, EOI to the master only for IRQ15 (2.7) |
-| 48–255 | Free | Unexpected interrupt, panic; `0x80` becomes the system call (DPL 3, P2) |
+| `0x80` | System call (`int 0x80` from ring 3, gate DPL 3, ROADMAP 8.4) | The ring-3 module's handler (§9); from ring 0, an unexpected interrupt |
+| 48–255 | Free | Unexpected interrupt, panic |
 
 - Handler rules: be short, never allocate, never block, communicate through ring buffers.
 
 **IDT and exceptions (ROADMAP 2.6).** The IDT (`include/interrupts/idt.hpp`,
 `kernel/interrupts/idt.cpp`) has 256 entries. Every entry is a 64-bit interrupt
 gate (the CPU clears IF on entry) through `gdt::kKernelCodeSelector`, with DPL 0,
-to that vector's entry stub. `idt::init()` fills the table and loads IDTR right
+to that vector's entry stub. The exception is the system-call gate,
+`intr::kSystemCall` (`0x80`), with DPL 3 since ROADMAP 8.4: the only vector
+ring 3 may raise with `INT`; an `INT` to any other gate is a #GP, so a program
+cannot fake an exception or an IRQ. `idt::init()` fills the table and loads IDTR right
 after `gdt::init()`; a `VALK_ASSERT` checks that order, because the #DF gate
 needs the TSS. Interrupts stay off until the scheduler starts at the end of
 `kmain` (`sched::run_idle()`, ROADMAP 5.7).
@@ -636,6 +707,21 @@ needs the TSS. Interrupts stay off until the scheduler starts at the end of
   `isr_common`. `isr_common` pushes the 15 general registers, clears DF (the ABI
   needs DF = 0), and calls `interrupt_dispatch(InterruptFrame*)`. On return it
   restores the registers, drops the vector and error code, and executes `iretq`.
+  That return half has a label of its own, `interrupt_return`, through which a
+  new ring-3 thread enters ring 3 the first time (§9).
+- **Entries from ring 3 (ROADMAP 8.4).** The CPU first switches to RSP0 and
+  saves the user SS and RSP as well; the frame is otherwise the same, and all
+  15 general registers of the user code are in it, restored on the way back.
+  `intr::from_user(frame)` tells the two apart: the saved CS's RPL is 3. The
+  dispatcher hands a ring-3 exception that `intr::is_program_fault()` blames on
+  the program (all but NMI, #DF, #MC, #VE, #HV, #VC, #SX and the reserved
+  vectors) to the user exception handler, with CR2 for a #PF read first; and
+  `int 0x80` from ring 3 to the system-call handler
+  (`include/interrupts/user_entry.hpp`; both are set by `user::init()`). These
+  bypass `handle_exception()`, so its count of exceptions, which makes a second
+  one skip its report, counts only kernel exceptions. Hardware interrupts take
+  the IRQ path unchanged, and the timer's preemption switches a ring-3 thread
+  out as it does any other.
   The exceptions with an error code are #DF, #TS, #NP, #SS, #GP, #PF, #AC, #CP,
   #VC and #SX. The stub file and `exception_has_error_code()`
   (`include/interrupts/vectors.hpp`) list the same vectors. `isr_stub_table`
@@ -782,10 +868,13 @@ flowchart TB
 - **Limits.** `in_interrupt()` counts running handlers. The scheduler switches
   threads inside the timer handler (the EOI is already sent), so it saves and
   restores that count per thread (`irq::nesting()`/`set_nesting()`). A software
-  `INT` to vectors 32–47 would be taken as an IRQ. The gates have DPL 0, so only
+  `INT` to vectors 32–47 would be taken as an IRQ. Those gates have DPL 0, so only
   kernel code could execute one, and none does.
 
 ## 6. Process management
+
+Two levels since ROADMAP 8.1: a **process** owns an identity and resources, and
+its **threads** run. Thread states, as the scheduler keeps them:
 
 ```mermaid
 stateDiagram-v2
@@ -824,9 +913,170 @@ stateDiagram-v2
   manager's `destroy_windows_of()`, so an application that returns without
   closing its windows does not leave them on the screen. The hook runs on the
   ending thread, with interrupts off, and must not block.
-- **Target (P2).** A process is an address space (its own PML4 with the shared kernel
-  upper half) plus threads. Ring 3 is entered with `iretq`. `TSS.rsp0` points to the
-  current thread's kernel stack. Processes are static ELF64 binaries loaded from the VFS.
+- **Processes (ROADMAP 8.1–8.3).** `valk::proc`: the types in
+  `include/process/process.hpp`, the process manager in
+  `include/process/process_manager.hpp` and `kernel/process/process_manager.cpp`.
+  The process control block (`kernel/process/process_control_block.hpp`, private
+  to the module; other modules get a copy as `proc::ProcessInfo`) holds:
+
+  | Group | Fields |
+  |---|---|
+  | Identity | PID, parent PID (PPID), name (up to 23 characters) |
+  | Scheduling | state, priority, CPU ticks charged to it (ended threads included) |
+  | Threads | how many of its threads are running, ready, waiting (sleeping or blocked) and ended but not freed; the main (first) thread's id |
+  | Address space | its `vmm::AddressSpace` (§4), which its threads run on: a private PML4 that the process owns, created by `spawn()` and destroyed with its slot (ROADMAP 8.2); process 0 uses the kernel's |
+  | Memory | the kernel stacks and thread control blocks of its threads not yet freed; `ProcessInfo` adds the user pages and page tables of its address space |
+  | Creation and exit | creation tick, creator thread; whether it is ending (ROADMAP 8.3), exit reason (returned, exited, terminated, creation failed), exit code, exit tick |
+  | Relationships | child count; whether the parent collects its exit status; the wait queue of its threads blocked in `wait()` |
+
+- **Processes and threads.** A thread belongs to one process for its whole life
+  (the thread control block's `m_process`). What runs stays per thread, in the
+  thread control block: the CPU context (the `SwitchFrame` that `context_switch`
+  leaves on the thread's stack, R15–R12, RBX, RBP and the return address, which
+  the saved RSP points at) and the kernel stack. The PCB reaches them through its
+  threads. Scheduling stays per thread too, one run queue in round robin:
+  processes add no second scheduler. `sched::spawn()` adds a thread to the
+  caller's process; `proc::spawn()` creates a process and its first thread
+  (`sched::detail::spawn_in()`), a child of the caller's process.
+- **The processes at run time.** Process 0, `kernel` (priority system, its own
+  parent, never ends), holds thread 0 (`kmain`, then the idle thread) and the
+  desktop thread. The shell is a process of its own, normally PID 1. Programs
+  started with `sys::start_program()` (the shell's `run`) are children of the
+  shell's process; applications from the start menu are children of process 0,
+  where the desktop thread runs.
+- **Process states.** A process's state follows from its threads' states:
+
+  ```mermaid
+  stateDiagram-v2
+      [*] --> Created: proc::spawn()
+      Created --> Ready: its first thread is ready
+      Created --> Terminated: its first thread could not be created
+      Ready --> Running: one of its threads is scheduled
+      Running --> Ready: its thread is preempted, yields or waits; another is ready
+      Running --> Blocked: its thread waits; all its threads wait
+      Blocked --> Ready: one of its threads is woken
+      Running --> Terminated: its last live thread ends, or one calls exit()
+      Ready --> Terminated: another process's terminate()
+      Blocked --> Terminated: another process's terminate()
+      Terminated --> Zombie: the idle thread has freed its last thread
+      Zombie --> [*]: slot freed, at once or by the parent's wait() or collect()
+  ```
+
+  Every change of a thread's state goes through one function in the scheduler
+  (`set_state()`), which reports it to the manager
+  (`proc::detail::thread_state_changed()`). The manager updates the thread
+  counts and derives the process's state: running while one of its threads runs,
+  ready while one could, blocked while all wait, terminated when none is left
+  alive. Each change is checked against `proc::is_valid_transition()` (constexpr,
+  in `process.hpp`), and any other transition panics. These reports come from
+  interrupt handlers too (a wake-up), so they only count, never allocate. Process
+  0 always has a runnable thread, the idle thread, so it alternates between
+  running and ready.
+- **The process manager.** Its responsibilities:
+  - *Process table:* 64 static slots (`proc::kMaxProcesses`), so creating a
+    process never needs the heap for its PCB. Slot 0 is process 0 for good.
+  - *PID allocation:* counting up from 1, skipping PIDs in use. A PID is not
+    reused until the 32-bit counter wraps.
+  - *Registration:* `spawn()` fills a free slot (state created), then creates
+    the first thread. If that fails, the process goes to terminated and its slot
+    is freed.
+  - *Lookup:* `find(pid)` and `process_info(index)` copy a PCB into a
+    `ProcessInfo`; `current_pid()` names the calling thread's process.
+  - *State management:* derived from the thread reports above. `set_priority()`
+    changes the recorded priority.
+  - *Removal and cleanup:* the idle thread frees ended threads
+    (`release_thread()` gives their memory back to the process). When a terminated
+    process has no thread left, it becomes a zombie and its children pass to
+    process 0; any child that is already a zombie is freed then. The zombie's
+    slot is freed at once, unless it was spawned with `m_parent_collects`: then
+    it waits for the parent's `wait()` or `collect()` (ROADMAP 8.3, below).
+  - *Parent and children:* each PCB records its parent's PID and its number of
+    children in the table.
+
+  Interrupts off is the lock, as for the scheduler (one CPU).
+- **Address spaces (ROADMAP 8.2).** `spawn()` creates the process's address
+  space before its slot, so a failure leaves nothing behind
+  (`kNoMemory`). `current_address_space()` gives the calling thread's; there is
+  no lookup by PID, since nothing would keep another process's space alive
+  while the caller used it. The scheduler loads the next thread's space on a
+  switch, only when it differs from the loaded one (§4). A released process's
+  space is destroyed with its slot, by a thread that does not run on it: the
+  idle thread, the parent in `wait()` or `collect()`, or `spawn()` itself on
+  failure.
+- **Lifecycle (ROADMAP 8.3).**
+  - *Creation:* `spawn()` creates the address space, takes a slot with a new
+    PID and the caller's process as parent, then creates the first thread. Each
+    failure undoes what came before it: `kNoMemory`, `kTableFull`, or
+    `kEnding` when a `terminate()` reached the new process before its thread.
+  - *Termination:* a process ends in one of three ways, recorded as its exit
+    reason. Its last thread returns (exit code 0). One of its threads calls
+    `proc::exit(code)`. Or another process calls `proc::terminate(pid, code)`
+    (`kNotPermitted` for process 0). The first `exit()` or `terminate()` marks
+    the process as ending and records the code: from then on `spawn_in()`
+    refuses it a thread, so no new thread can join or be scheduled. Then
+    `sched::detail::end_threads_of()` ends every other thread of it, and
+    `exit()` ends its caller last with `sched::exit_thread()`.
+  - *Ending a thread where it stopped:* a thread that is not running was
+    switched out, in a blocking call or by a timer tick's preemption. Kernel
+    state that threads share (heap, PMM, stacks, scheduler queues, window
+    manager, console and file services) changes only with interrupts off
+    (checked 2026-12-12 for these modules), and there are no sleeping
+    locks, so such a thread holds no half-changed shared state. It leaves the
+    run queue, its wait queue and the timer list, the exit hook closes its
+    windows, and it goes to the zombie queue as `kTerminated`. Nothing switches
+    to a terminated thread again. Its waiting threads end before its ready
+    ones, so the process goes from blocked or ready straight to terminated.
+    What the thread itself had allocated and not yet handed to an owner (a heap
+    buffer, a half-made address space) leaks, since nothing records it. This is
+    a cost of ending ring-0 code from outside. A ring-3 thread (8.4) is switched
+    out only in the kernel's entry path, holding nothing, so ending it leaks nothing.
+  - *Parents, zombies, orphans:* a child created with `m_parent_collects`
+    becomes a zombie that keeps its exit status (`ExitInfo`: reason, code, CPU
+    ticks, creation and exit ticks) until its parent takes it.
+    `wait(pid)` blocks until child `pid` has ended (`kAnyChild`: any such
+    child), then takes it. It sleeps on the parent's `m_child_waiters`, woken
+    when a child becomes a zombie or a collected child's slot goes, and looks
+    again each time, since another thread may have taken the child.
+    `collect(pid)` is the same without blocking (`kStillRunning`). When a
+    process becomes a zombie, its children pass to `kOrphanParent`, process 0,
+    which never collects: those already zombies are freed at once, and so are
+    those still being created (`kCreated`), whose creator, a thread of the
+    ended process, is gone.
+  - *Cleanup:* each resource has one owner, and the owner frees it.
+
+    | Resource | Freed by | When |
+    |---|---|---|
+    | Thread control block, kernel stack | the idle thread (`reap()`) | after the thread has ended and been switched away from |
+    | Windows of a thread | the exit hook (window manager) | as the thread ends |
+    | Address space: PML4, user-half tables, owned frames | `AddressSpace::destroy()` from `release()` | with the slot: by the idle thread, `wait()`/`collect()` or `spawn()` |
+    | Process table entry | `release()` | once the process is a zombie and not collected, or when collected |
+    | Shared kernel mappings, the kernel half's tables | never by a process | they belong to the kernel |
+    | Frames given to `AddressSpace::map()` | their owner, not the space | — |
+
+    `ProcessInfo` (the ending flag, exit reason and code, `m_parent_collects`)
+    and `Stats` (zombies, exits, terminations) carry all of this for the shell
+    and the System Monitor; `state_name()`, `exit_reason_name()` and
+    `priority_name()` give the text.
+- **Ring-3 threads (ROADMAP 8.4).** `proc::spawn_user(name, space, context)`
+  creates a process on an address space the caller has filled, whose first
+  thread runs in ring 3 (§9). The scheduler treats it like any thread: it has
+  a kernel stack, it is preempted and switched out inside the kernel, and every
+  switch points the TSS's RSP0 at the next thread's stack top. Its kernel
+  stack starts with its user context as an `InterruptFrame` at the top and a
+  `SwitchFrame` below it that returns into `interrupt_return`, so the first
+  switch to it executes `iretq` into ring 3. It ends through the exit system
+  call (`proc::exit()`), an exception of its own (`ExitReason::kFaulted`, with
+  the fault recorded in the PCB and in `ProcessInfo` and `ExitInfo`), or
+  `terminate()`. The PCB counts its ring-3 threads; `ThreadInfo::m_user` marks
+  each.
+- **Not yet (8.4).** Priorities are recorded but not scheduled on. The shell
+  and the applications still run in ring 0 on the kernel half of their private
+  PML4s; only the demonstration programs (§9) run in ring 3. Nothing calls
+  `terminate()` or `wait()` yet; a kernel thread's return gives exit code 0.
+  The service API (`include/sys/`), the shell's `ps` and the System Monitor
+  still list threads, without PIDs.
+- **Target (P2).** Processes are static ELF64 binaries loaded from the VFS into
+  their address space, with the system calls of §9.
 
 ## 7. Device driver architecture
 
@@ -1078,6 +1328,77 @@ flowchart TB
   `int 0x80`: the number in `rax`, arguments in `rdi, rsi, rdx, r10, r8, r9`, the
   result in `rax` (negative values are errors). The initial set is `exit`, `read`,
   `write`, `open`, `close`, `readdir`, `getpid`, `yield`, `sleep_ms`, `uptime`, `meminfo`.
+- **Ring 3 (ROADMAP 8.4).** The foundation: `include/process/user_context.hpp`
+  (the context), `include/process/user_mode.hpp` and
+  `kernel/process/user_mode.cpp` (handlers, loader, demonstration),
+  `include/interrupts/user_entry.hpp` (the dispatcher's hooks).
+  - *User context.* `user::UserContext`: RIP, RSP, RFLAGS, the CS and SS
+    selectors (`0x23`, `0x1B`, RPL 3) and three arguments for RDI, RSI and RDX.
+    `is_valid_context()` (constexpr) requires RIP in the user half, RSP 16-byte
+    aligned (the System V entry alignment) and in it, exactly the user
+    selectors, and RFLAGS with IF and bit 1 and nothing beyond the status flags
+    and DF, so never IOPL, TF, NT, AC or VM. `to_frame()` turns it into the
+    `InterruptFrame` that `interrupt_return` pops: every other register 0, so
+    no kernel value, no kernel stack address included, reaches ring 3. The
+    initial RFLAGS are `0x202`: interrupts on, IOPL 0, so `in`, `out`, `cli`,
+    `sti` and `hlt` fault. DS, ES, FS and GS are not part of it: `iretq` to
+    ring 3 nulls those that hold the kernel selector, 64-bit mode ignores DS
+    and ES, and FS and GS keep base 0, which ring 3 cannot change.
+  - *Entry.* `proc::spawn_user()` checks the context and, with
+    `user::entry_is_mapped()`, that RIP's page is present, user and executable
+    and the page below RSP present, user and writable, at every level of the
+    walk. Anything else is `kBadUserContext`, and nothing runs. The thread's
+    first switch pops its initial frame (§6) and executes `iretq`, which loads
+    CS, RIP, RFLAGS, RSP and SS together: ring 3 starts with interrupts on and
+    its kernel stack empty. The CPU loads the frame's selectors only after its
+    checks (DPL 3 descriptors, RPL 3), so a bad frame faults in ring 0, a
+    kernel bug, never in ring 3.
+  - *Back into the kernel.* Only through the entry stubs, on the thread's
+    kernel stack at RSP0 (§5): hardware interrupts (the timer preempts ring 3
+    as it preempts ring 0, and the switch happens inside the kernel), the
+    program's exceptions, and `int 0x80`. The frame holds all 15 general
+    registers and the user RIP, CS, RFLAGS, RSP and SS, and the return restores
+    them all; a system call changes only RAX. The kernel has no x87 or SSE
+    state of its own (`-mgeneral-regs-only`), and saves none for programs.
+  - *Memory protection.* A program's pages come from its own address space
+    (8.2): code user, read and execute, never writable (it is copied in
+    through the direct map, never through the user mapping); stack user, read
+    and write, NX when the CPU has NX. The pages around them are unmapped, so
+    a stack overflow or a stray pointer faults. The kernel half has no entry
+    with the user bit at any level, so every kernel address, the direct map
+    included, faults from ring 3. Ports fault (IOPL 0, no I/O bitmap), and
+    every gate but `0x80` has DPL 0.
+  - *Faults.* The dispatcher passes a program's fault to the ring-3 module,
+    which runs it in the faulting thread, with interrupts on (ring 3 held
+    nothing of the kernel's). It logs the process, the thread, the exception,
+    RIP, RSP and error code, and for a #PF the access, the address and whether
+    it is kernel memory. Then `proc::detail::exit_on_fault()` records a
+    `proc::FaultInfo` (thread, vector, error code, RIP, RSP, CR2) and ends the
+    process as `exit()` does, with `ExitReason::kFaulted` and exit code 128 +
+    vector (`proc::fault_exit_code()`). The kernel goes on. An exception in
+    ring 0, or NMI, #DF or #MC anywhere, still panics with its report.
+  - *System calls.* The gate is in place with one call: `exit` (RAX 0, the code
+    in RDI), which logs and calls `proc::exit()`. Any other number returns −1
+    (`user::kErrorNoSuchCall`) in RAX. The call table and the user-memory
+    checks that real calls need come with the system-call interface.
+  - *Flat programs.* No ELF loader yet. `user::spawn_flat(FlatProgram)` loads
+    position-dependent 64-bit code at `user::kCodeBase` (`0x400000`, up to 64
+    KiB) in a new address space, maps a 16 KiB stack below `user::kStackTop`
+    (one page below `mm::kUserEnd`), and calls `proc::spawn_user()`.
+  - *Demonstration.* With `ring3demo` on the kernel command line (the GRUB
+    entry "VALKRYIE OS (ring 3 demo)"), `kmain` starts two programs after the
+    shell, each a process of its own. `ring3-exit` makes an unknown system
+    call, checks that RAX came back −1, sums 10 down to 1, passes the result
+    through its stack and exits with code 55. `ring3-fault` reads the first
+    byte of the direct map and is ended by the page fault. Their outcome is in
+    the kernel log. Without the word nothing runs in ring 3.
+  - *Exercised so far.* On 2026-12-12 the demonstration ran in QEMU from a
+    development ISO (evidence: ROADMAP 8.4). It showed: entry through `iretq`;
+    `int 0x80` from ring 3 both ways (the unknown call returned −1, `exit` ended
+    the process with code 55); a ring-3 #PF on kernel memory, ended with code 142
+    (128 + 14); each program on its own PML4; the kernel and shell went on.
+    Implemented above but not exercised yet: preemption of a ring-3 thread by
+    the timer, `terminate()` of a ring-3 process, and exceptions other than #PF.
 - **Prototype.** The shell lives in `userspace/shell/`, is linked into the kernel and
   runs in ring 0. However, it may only use the **system service API**
   (`include/sys/`), which has the same signatures as the future syscall wrappers.
@@ -1103,7 +1424,8 @@ flowchart TB
   Windows are handles; the key, event and icon types mirror the kernel's, checked
   by `static_assert` in `kernel/services/gui_service.cpp`, which maps each call
   onto the window manager (§10). `kUnsupported` means there is no desktop.
-- **Graphical applications (6.7).** Kernel threads that the desktop starts, on
+- **Graphical applications (6.7).** Kernel threads that the desktop starts, each
+  in a process of its own since 8.1, on
   `include/sys/` only: the System Monitor (`userspace/monitor/`, `monitor::main`)
   and About (`userspace/about/`, `about::main`). Each keeps its state on its own
   stack, so several instances can run. The thread that creates a window owns it;
@@ -1112,12 +1434,14 @@ flowchart TB
 - **Programs (ROADMAP 7.1).** `kmain` registers a constant table of programs
   (`services::register_programs()`: name, description, entry, whether it needs
   the desktop) after `services::init()`. `sys::program_info()` lists it and
-  `sys::start_program(name, id)` spawns one as a new thread (`kUnsupported` for
-  a graphical program without the desktop, `kNoMemory` when no thread can be
+  `sys::start_program(name, id)` starts one as a new process with one thread, a
+  child of the caller's process (since 8.1; `kUnsupported` for a graphical
+  program without the desktop, `kNoMemory` when no process or thread can be
   made); `sys::gui::available()` says whether the desktop runs. The shell's
   `programs` and `run <program>` use them, so the same applications start from
   the terminal or from the start menu.
-- **Shell (5.2–5.5).** A kernel thread (`shell::main`, `include/shell/shell.hpp`):
+- **Shell (5.2–5.5).** A kernel thread, in a process of its own since 8.1
+  (`shell::main`, `include/shell/shell.hpp`):
   prompt `valkryie:<current directory>> ` → `sys::read_line()` (the terminal edits
   the line, §7) → tokenizer (`userspace/shell/tokenizer.hpp`, constexpr: spaces,
   double quotes, 16 arguments) → command table → builtins. Commands: `help`,

@@ -48,6 +48,14 @@ static_assert(offsetof(InterruptFrame, m_rip) == 17 * 8, "InterruptFrame layout"
 // frame whose size is a multiple of 16 leaves RSP aligned for the call into C++.
 static_assert(sizeof(InterruptFrame) % 16 == 0, "the frame keeps RSP 16-byte aligned");
 
+// Whether the interrupted code ran in ring 3 (ROADMAP 8.4). The privilege level
+// the code ran at is the RPL of its CS, which the CPU saved. From ring 3 the CPU
+// switched to the TSS's RSP0, the current thread's kernel stack, and saved the
+// user RSP and SS in the frame; from ring 0 it stayed on the current stack.
+[[nodiscard]] constexpr bool from_user(const InterruptFrame& frame) {
+    return (frame.m_cs & 3) == 3;
+}
+
 // The interrupted code's registers, for a report (core/panic.hpp): the frame's
 // general registers, RIP, CS, RFLAGS, RSP and SS. The control registers and DS,
 // ES, FS and GS are read now: an interrupt in 64-bit mode does not change them,

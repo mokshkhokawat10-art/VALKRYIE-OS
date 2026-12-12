@@ -22,6 +22,9 @@
 #include "lib/fixed_string.hpp"
 #include "memory/frame_bitmap.hpp"
 #include "memory/pmm.hpp"
+#include "process/process.hpp"
+#include "process/process_manager.hpp"
+#include "process/scheduler.hpp"
 #include "time/timer.hpp"
 
 namespace valk::gfx::desktop {
@@ -528,9 +531,17 @@ void launch(const App& app) {
                   wm::kMaxWindows);
         return;
     }
+    if (app.m_entry == nullptr) {
+        log::warn("desktop: cannot start \"%s\": no entry function", app.m_name);
+        return;
+    }
+    // A process of its own, a child of process 0, which the desktop thread
+    // belongs to (ROADMAP 8.1).
+    proc::ProcessId pid = 0;
     sched::ThreadId id = 0;
-    if (app.m_entry == nullptr || !sched::spawn(app.m_name, app.m_entry, nullptr, id)) {
-        log::warn("desktop: cannot start \"%s\": no memory for its thread", app.m_name);
+    if (const proc::Status status = proc::spawn(app.m_name, app.m_entry, nullptr, pid, id);
+        status != proc::Status::kOk) {
+        log::warn("desktop: cannot start \"%s\": %s", app.m_name, proc::status_name(status));
     }
 }
 

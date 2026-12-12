@@ -6,6 +6,8 @@
 #include "gui/window_manager.hpp"
 #include "interrupts/irq.hpp"
 #include "lib/span.hpp"
+#include "process/process.hpp"
+#include "process/process_manager.hpp"
 #include "process/scheduler.hpp"
 #include "services/services.hpp"
 #include "sys/process.hpp"
@@ -80,9 +82,11 @@ Status start_program(lib::StringView name, ThreadId& out) {
         if (program.m_graphical && !gfx::wm::ready()) {
             return Status::kUnsupported;
         }
+        // A process of its own, a child of the caller's (ROADMAP 8.1).
+        proc::ProcessId pid = 0;
         sched::ThreadId id = 0;
         if (program.m_entry == nullptr ||
-            !sched::spawn(program.m_name, program.m_entry, nullptr, id)) {
+            proc::spawn(program.m_name, program.m_entry, nullptr, pid, id) != proc::Status::kOk) {
             return Status::kNoMemory;
         }
         out = id;

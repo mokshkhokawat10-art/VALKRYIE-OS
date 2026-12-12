@@ -7,14 +7,40 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "lib/string_view.hpp"
+
 namespace valk::intr {
 
 inline constexpr size_t kVectorCount = 256;
 inline constexpr size_t kExceptionCount = 32;
 
+// "#PF page fault"; for a reserved vector "reserved exception 22". Empty for a
+// vector of 32 or more (kernel/interrupts/exceptions.cpp).
+[[nodiscard]] lib::StringView exception_name(uint64_t vector);
+
 // The exception vectors that the kernel treats specially.
 inline constexpr uint64_t kDoubleFault = 8;
 inline constexpr uint64_t kPageFault = 14;
+
+// The system-call gate (ROADMAP 8.4, ARCHITECTURE.md §9): the only gate with
+// DPL 3, so the only vector that ring 3 may raise with INT. Every other INT
+// from ring 3 is a #GP.
+inline constexpr uint64_t kSystemCall = 0x80;
+
+// Whether exception `vector`, raised while ring 3 ran, comes from the program's
+// own instructions, so that ending the program deals with it (ROADMAP 8.4).
+// Not NMI and #MC (the hardware), #DF (the kernel could not deliver an
+// exception), #VE, #HV, #VC, #SX (the hypervisor or the platform) and the
+// reserved vectors: those panic wherever they happen.
+[[nodiscard]] constexpr bool is_program_fault(uint64_t vector) {
+    switch (vector) {
+    case 0: case 1: case 3: case 4: case 5: case 6: case 7: case 10: case 11: case 12: case 13:
+    case 14: case 16: case 17: case 19: case 21:
+        return true;
+    default:
+        return false;
+    }
+}
 
 // Whether the CPU pushes an error code for exception `vector`: #DF, #TS, #NP,
 // #SS, #GP, #PF, #AC, #CP, #VC and #SX. HAS_ERROR_CODE in

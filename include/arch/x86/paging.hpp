@@ -26,6 +26,8 @@ inline constexpr uint64_t kPteAccessed = uint64_t{1} << 5;
 inline constexpr uint64_t kPteDirty = uint64_t{1} << 6;
 inline constexpr uint64_t kPteLargePage = uint64_t{1} << 7;  // PS: in a PDE or PDPTE, maps a page
 inline constexpr uint64_t kPteGlobal = uint64_t{1} << 8;
+// Bits 9-11 of an entry are ignored by the CPU and free for software.
+inline constexpr uint64_t kPteSoftware0 = uint64_t{1} << 9;
 inline constexpr uint64_t kPteNoExecute = uint64_t{1} << 63;  // needs EFER.NXE
 
 // The physical address in an entry, or in CR3: bits 12-51.
