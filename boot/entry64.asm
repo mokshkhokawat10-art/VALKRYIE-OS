@@ -12,9 +12,20 @@ bits 64
 extern boot_stack_top               ; boot/entry32.asm
 extern kmain                        ; kernel/core/kmain.cpp
 
-section .bss nobits alloc noexec write align=16
+section .bss nobits alloc noexec write align=4096
 
-; The kernel stack, in the higher half with the rest of the kernel's data.
+; The kernel stack, in the higher half with the rest of the kernel's data, and
+; one page below it that the VMM leaves unmapped (ROADMAP 4.4): an overflow
+; then page-faults, the fault cannot be delivered on the full stack, and the
+; double fault runs on its own IST1 stack and reports the overflow. Until the
+; VMM switches page tables the guard page is ordinary .bss. The section is
+; page-aligned so that the guard is exactly one page. kernel/memory/
+; kernel_image.cpp reads the three labels.
+global kernel_stack_guard
+global kernel_stack_bottom
+global kernel_stack_top
+kernel_stack_guard:
+    resb PAGE_SIZE
 kernel_stack_bottom:
     resb KERNEL_STACK_SIZE
 kernel_stack_top:
@@ -50,7 +61,7 @@ section .text
 ; stack and calls kmain(magic, boot_info_phys) with the x86-64 System V
 ; convention: EDI and ESI, RSP 16-byte aligned at the call (ARCHITECTURE.md §12).
 higher_half_entry:
-    lea rsp, [rel kernel_stack_top] ; 16-byte aligned (section align=16, 16 KiB)
+    lea rsp, [rel kernel_stack_top] ; 16-byte aligned (page-aligned section, 4 + 16 KiB)
     xor ebp, ebp                    ; ends the frame-pointer chain for backtraces
     call kmain
 .halt:                              ; kmain does not return; a guard if it ever did

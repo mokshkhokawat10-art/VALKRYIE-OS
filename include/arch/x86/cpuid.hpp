@@ -29,17 +29,29 @@ struct CpuidRegisters {
     return regs;
 }
 
-// True if the CPU supports x86_64 long mode: CPUID leaf 0x80000001, EDX bit 29.
-// Leaf 0x80000000 reports the highest extended leaf first; a CPU without leaf
-// 0x80000001 would return unrelated data for it instead of zeros.
-[[nodiscard]] inline bool cpu_has_long_mode() {
+// EDX of CPUID leaf 0x80000001, the extended features; 0 on a CPU without that
+// leaf. Leaf 0x80000000 reports the highest extended leaf first: a CPU without
+// leaf 0x80000001 would return unrelated data for it instead of zeros.
+[[nodiscard]] inline uint32_t cpu_extended_features_edx() {
     constexpr uint32_t kExtendedMaxLeaf = 0x8000'0000;
     constexpr uint32_t kExtendedFeatureLeaf = 0x8000'0001;
-    constexpr uint32_t kLongModeBit = uint32_t{1} << 29;
     if (cpuid(kExtendedMaxLeaf).m_eax < kExtendedFeatureLeaf) {
-        return false;
+        return 0;
     }
-    return (cpuid(kExtendedFeatureLeaf).m_edx & kLongModeBit) != 0;
+    return cpuid(kExtendedFeatureLeaf).m_edx;
+}
+
+// True if the CPU supports x86_64 long mode: CPUID leaf 0x80000001, EDX bit 29.
+[[nodiscard]] inline bool cpu_has_long_mode() {
+    constexpr uint32_t kLongModeBit = uint32_t{1} << 29;
+    return (cpu_extended_features_edx() & kLongModeBit) != 0;
+}
+
+// True if the CPU supports no-execute pages (EFER.NXE, the PTE NX bit):
+// CPUID leaf 0x80000001, EDX bit 20.
+[[nodiscard]] inline bool cpu_has_nx() {
+    constexpr uint32_t kNoExecuteBit = uint32_t{1} << 20;
+    return (cpu_extended_features_edx() & kNoExecuteBit) != 0;
 }
 
 }  // namespace valk::arch

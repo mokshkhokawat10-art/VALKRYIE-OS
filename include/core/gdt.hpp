@@ -42,6 +42,11 @@ void init();
 // True once init() has loaded the GDT and the task register.
 [[nodiscard]] bool ready();
 
+// The lowest address and the top of the #DF handler's IST stack, for the
+// double-fault report (ROADMAP 4.4): it checks that it runs there.
+[[nodiscard]] mm::VirtAddr double_fault_stack_bottom();
+[[nodiscard]] mm::VirtAddr double_fault_stack_top();
+
 // Sets RSP0, the stack the CPU switches to on an interrupt or exception in
 // ring 3. Until ring 3 exists (ROADMAP P2: the current thread's kernel stack)
 // RSP0 is 0 and unused: in ring 0 the CPU stays on the current stack, or on an

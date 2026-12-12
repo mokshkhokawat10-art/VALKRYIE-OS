@@ -82,6 +82,43 @@ private:
     return value;
 }
 
+inline void write_cr0(uintptr_t value) {
+    asm volatile("mov %0, %%cr0" : : "r"(value) : "memory");
+}
+
+// Loads a new top-level page table; flushes every non-global TLB entry.
+inline void write_cr3(uintptr_t value) {
+    asm volatile("mov %0, %%cr3" : : "r"(value) : "memory");
+}
+
+// CR0.WP: ring 0 honours read-only pages too (ROADMAP 4.5).
+inline constexpr uintptr_t kCr0WriteProtect = uintptr_t{1} << 16;
+
+// Model-specific registers.
+inline constexpr uint32_t kMsrEfer = 0xC000'0080;
+inline constexpr uint64_t kEferNoExecuteEnable = uint64_t{1} << 11;  // EFER.NXE
+
+[[nodiscard]] inline uint64_t read_msr(uint32_t msr) {
+    uint32_t low;
+    uint32_t high;
+    asm volatile("rdmsr" : "=a"(low), "=d"(high) : "c"(msr));
+    return uint64_t{high} << 32 | low;
+}
+
+inline void write_msr(uint32_t msr, uint64_t value) {
+    asm volatile("wrmsr"
+                 :
+                 : "c"(msr), "a"(static_cast<uint32_t>(value)),
+                   "d"(static_cast<uint32_t>(value >> 32))
+                 : "memory");
+}
+
+// Halts until the next interrupt, with IF as it is. With interrupts off only
+// an NMI ends it: callers that wait for an IRQ enable interrupts first.
+inline void halt() {
+    asm volatile("hlt" : : : "memory");
+}
+
 // Disables interrupts and halts the CPU for good. hlt also resumes after an
 // NMI, hence the loop.
 [[noreturn]] inline void halt_forever() {

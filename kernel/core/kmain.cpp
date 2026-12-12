@@ -21,8 +21,15 @@
 #include "interrupts/irq.hpp"
 #include "interrupts/vectors.hpp"
 #include "memory/address.hpp"
+#include "memory/frame_bitmap.hpp"
+#include "memory/heap.hpp"
+#include "memory/kernel_image.hpp"
+#include "memory/layout.hpp"
 #include "memory/phys_map.hpp"
+#include "memory/pmm.hpp"
+#include "memory/vmm.hpp"
 #include "terminal/terminal.hpp"
+#include "time/timer.hpp"
 
 namespace valk::core {
 
@@ -117,6 +124,40 @@ valk::mm::VirtAddr attach_vga_console() {
 }
 
 // The keyboard on IRQ1. False, with the reason logged, if there is none.
+// The PMM, the VMM and the heap, in that order: each is built on the one
+// before. Without memory the kernel cannot go on, so a failure panics.
+void start_memory() {
+    using namespace valk;
+
+    if (const pmm::InitStatus status = pmm::init(boot::info()); status != pmm::InitStatus::kOk) {
+        log::error("pmm: %s", pmm::status_name(status));
+        core::panic("no physical memory allocator");
+    }
+    const pmm::Stats frames = pmm::stats();
+    log::info("pmm: %u MiB available, %u frames below 0x%X managed, %u free; bitmap %u KiB at "
+              "0x%08X",
+              frames.m_available_bytes >> 20, frames.m_frame_count,
+              frames.m_frame_count << mm::kFrameShift, frames.m_free_frames,
+              frames.m_bitmap_bytes >> 10, frames.m_bitmap.value());
+    if (frames.m_ignored_bytes != 0) {
+        log::warn("pmm: %u MiB above the 4 GiB direct map not managed",
+                  frames.m_ignored_bytes >> 20);
+    }
+
+    vmm::init();
+    log::info("vmm: kernel page tables at 0x%08X, NX %s; .text R-X, .rodata R--, .data/.bss "
+              "RW-, identity map removed",
+              vmm::kernel_root().value(),
+              vmm::nx_enabled() ? StringView{"on"} : StringView{"unsupported"});
+    log::info("vmm: kernel stack 0x%016X-0x%016X, guard page at 0x%016X unmapped",
+              mm::kernel_stack().m_start.value(), mm::kernel_stack().m_end.value(),
+              mm::kernel_stack_guard().m_start.value());
+
+    heap::init();
+    log::info("heap: at 0x%016X, %u KiB mapped, up to %u MiB", mm::kHeapBase,
+              heap::stats().m_mapped_bytes >> 10, mm::kHeapMaxSize >> 20);
+}
+
 bool start_keyboard() {
     namespace ps2 = valk::drivers::ps2;
     namespace irq = valk::irq;
@@ -307,8 +348,19 @@ extern "C" void kmain(uint32_t magic, uint32_t boot_info_phys) {
     log::info("irq: 8259 PICs remapped to vectors %u-%u, all lines masked", intr::kIrqVectorBase,
               intr::kIrqVectorBase + intr::kIrqCount - 1);
 
-    // 8. The PS/2 keyboard on IRQ1, its line unmasked; interrupts stay off
-    //    until the terminal's loop (ROADMAP 3.1).
+    // 8. Memory (ROADMAP 4.1, 4.5, 4.6; ARCHITECTURE.md §4): the frame
+    //    allocator from the memory map, the kernel's own page tables (the
+    //    identity map ends here), then the heap on top of both.
+    start_memory();
+
+    // 9. The PIT on IRQ0 at timer::kTickHz; ticks count from the sti (ROADMAP 4.2).
+    timer::init();
+    const uint64_t millihz = timer::frequency_millihz();
+    log::info("timer: PIT channel 0 on IRQ%u, divisor %u, %u.%03u Hz", irq::kTimer,
+              timer::divisor(), millihz / 1000, millihz % 1000);
+
+    // 10. The PS/2 keyboard on IRQ1, its line unmasked; interrupts stay off
+    //     until the terminal's loop (ROADMAP 3.1).
     const bool keyboard_ok = start_keyboard();
 
     log::info("kmain: initialization complete");
@@ -317,8 +369,8 @@ extern "C" void kmain(uint32_t magic, uint32_t boot_info_phys) {
     // status 33. Without it (`make run`, real hardware) the call returns.
     drivers::qemu_debug_exit(drivers::DebugExitCode::kSuccess);
 
-    // 9. The interactive terminal (ROADMAP 3.5), the first code that runs
-    //    with interrupts on.
+    // 11. The interactive terminal (ROADMAP 3.5), the first code that runs
+    //     with interrupts on.
     if (!keyboard_ok) {
         arch::halt_forever();
     }

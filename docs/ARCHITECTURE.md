@@ -71,7 +71,8 @@ is `panic()` and `VALK_ASSERT` (§2): every layer may use them.
 | `kernel/console/` | Text console and its screen backends: VGA text (2.2), framebuffer (3.3) (§7) |
 | `kernel/boot/` | Boot information: the Multiboot2 parser's kernel side (2.3, §3). The parser itself and the protocol constants are in `include/boot/` |
 | `kernel/terminal/` | The interactive terminal: prompt and line editing on the console (3.5, §7). The line editor itself is in `include/terminal/` |
-| `kernel/memory/` | PMM, VMM/paging, kernel heap |
+| `kernel/memory/` | PMM (4.1), VMM/paging (4.5), kernel heap (4.6), kernel image ranges (§4) |
+| `kernel/time/` | The system tick on the PIT: ticks, uptime, `sleep_ms` (4.2, §7) |
 | `kernel/interrupts/` | IDT, ISR stubs (NASM), exception handlers, PIC, IRQ dispatch |
 | `kernel/process/` | Tasks, scheduler, context switch (NASM), syscall dispatch (P2) |
 | `drivers/` | One subdirectory or file pair per device |
@@ -224,12 +225,13 @@ is the one the identity and the alias use. In all: 8 tables, 32 KiB, in `.boot.b
   MMIO lie below 4 GiB but above 1 GiB, and the alias cannot grow past 2 GiB: it
   starts 2 GiB below the top of the address space. A 32-bit boot loader reports
   addresses below 4 GiB. `phys_to_virt()` translates through the direct map (§4)
-  and rejects addresses at or above 4 GiB. The VMM (ROADMAP 4.5) takes the tables
-  over and extends the map to all RAM.
+  and rejects addresses at or above 4 GiB. The VMM (ROADMAP 4.5) replaces these
+  tables with its own, which keep the same direct map (§4).
 - **Why 2 MiB pages:** every long-mode CPU supports them. 1 GiB pages need the
   optional `pdpe1gb` CPU feature.
-- **Accepted until the VMM (4.5):** page 0 is mapped, so null-pointer accesses do
-  not fault, and every page is writable and executable.
+- **Accepted until the VMM's tables load (4.5, `kmain` step 8):** page 0 is
+  mapped, so null-pointer accesses do not fault, and every page is writable and
+  executable.
 
 Long-mode support is detected with CPUID (`valk::arch::cpu_has_long_mode()`): leaf
 `0x80000000` must report at least `0x80000001` as the highest extended leaf, then
@@ -250,10 +252,10 @@ absent, the bootstrap halts.
 | 3 | Console: VGA text, later framebuffer | 2 | P0 |
 | 4 | Kernel GDT + TSS (§5) | — | P0 |
 | 5 | IDT + exception handlers | 4 | P0 |
-| 6 | PIC remap (32–47), PIT tick | 5 | P0 |
+| 6 | PIC remap (32–47) | 5 | P0 |
 | 7 | PMM | 2 | P0 |
 | 8 | VMM + kernel heap | 7 | P1 |
-| 9 | Drivers: keyboard (P0), mouse, RTC (P1) | 6 | P0/P1 |
+| 9 | PIT tick (P0); drivers: keyboard (P0), mouse, RTC (P1) | 6 | P0/P1 |
 | 10 | VFS + ramfs + initrd | 8, 2 | P1 |
 | 11 | Scheduler | 8, 6 | P1 |
 | 12 | `sti`, start shell (text) or desktop (GUI) | all P0 | P0 |
@@ -301,6 +303,14 @@ Day 3 (ROADMAP 3.1–3.6) changes step 3 and adds the keyboard of step 9 and the
   QEMU when the test device is present. The boot tests therefore stop where they
   did before Day 3. Otherwise the terminal starts (§7), and its loop is where
   interrupts are first enabled.
+
+Day 4 (ROADMAP 4.1–4.6) adds steps 7–9 between `irq:` and the keyboard, all with
+interrupts still off: `pmm::init()` (`pmm:` line, plus `WARN: pmm:` for RAM above
+4 GiB), `vmm::init()` (two `vmm:` lines; from here on the identity map is gone),
+`heap::init()` (`heap:` line), then `timer::init()` (`timer:` line), which
+unmasks IRQ0. Each of the first three needs the one before it; a failure panics,
+because the kernel cannot run without memory. The first tick arrives after the
+terminal's `sti`.
 
 **Boot information (ROADMAP 2.3).** The Multiboot2 information structure is parsed
 once and read by the rest of the kernel through `boot::info()`
@@ -359,27 +369,71 @@ flowchart LR
     HEAP --> USERS["Subsystems: VFS, scheduler, GUI"]
 ```
 
-**Physical (P0).** A bitmap frame allocator is built from the Multiboot2 memory
-map (tag 6), read through `boot::info().memory_map()` (§3). It always reserves
-physical memory below 1 MiB, the kernel image
-(`__kernel_phys_start`–`__kernel_phys_end` from `kernel.ld`), the boot information
-(`boot::info().phys_address()`, `size()`), the modules (`modules()`) and the
-framebuffer (`framebuffer()`). The API is `alloc_frame()`, `free_frame()` and
-`alloc_contiguous(n)`.
+**Physical (ROADMAP 4.1).** `valk::pmm` (`include/memory/pmm.hpp`) is a bitmap
+frame allocator built from the Multiboot2 memory map (tag 6), read through
+`boot::info().memory_map()` (§3). The bitmap logic is the constexpr
+`mm::FrameBitmap` (`include/memory/frame_bitmap.hpp`, one bit per 4 KiB frame,
+set = used, next-fit from a hint); `pmm` only supplies its storage and the policy.
 
-**Virtual layout**
+- **Extent.** Frames from 0 to the end of the highest available region, capped at
+  the 4 GiB direct map so that every frame has a virtual address. Available RAM
+  above 4 GiB is counted (`Stats::m_ignored_bytes`) and not used.
+- **Bitmap.** Placed in the lowest page-aligned spot of available RAM above 1 MiB
+  that overlaps no reserved range and no other region, and reached through
+  `phys_to_virt()`.
+- **Marking.** Every frame starts used. Whole frames inside available regions are
+  freed, then every frame that a non-available region or a reserved range touches
+  is taken back, so overlapping or unaligned map entries err on the safe side.
+  Reserved: physical 0 to the end of the kernel image (the first MiB and the image,
+  from `mm::kernel_phys_end()`), the boot information
+  (`boot::info().phys_address()`, `size()`), each module, the framebuffer
+  (pitch × height) and the bitmap.
+- **API.** `alloc_frame()` and `alloc_frames(count, alignment)` return `false`
+  when memory runs out; `free_frame()` and `free_frames()` panic on a misaligned
+  frame, one out of range, or one not allocated (a double free). Each call runs
+  under `arch::InterruptGuard`, so it is safe from normal code at any time.
+
+**Virtual layout** (`include/memory/layout.hpp` holds the constants)
 
 | Range | Use | When |
 |---|---|---|
 | Paging off: virtual = physical, kernel at 1 MiB | The whole 32-bit kernel | Day 1 only |
 | `0x0000000000000000`–`0x00007FFFFFFFFFFF` | User space, per process; page 0 never mapped | P2 |
-| Identity map 0–1 GiB | Bootstrap only: the instructions right after paging is enabled | Migration; removed before user space |
-| `0xFFFF800000000000` + phys | Direct map: physical 0–4 GiB from the boot tables (boot info, VGA, the framebuffer, MMIO through `phys_to_virt()`); all physical RAM once the VMM extends it | 0–4 GiB since ROADMAP 3.2; all RAM P1 (4.5) |
-| `0xFFFFC00000000000` | Kernel heap region | P1 |
-| `0xFFFFFFFF80000000` + phys (kernel image at +1 MiB) | Kernel image: `.text` R-X, `.rodata` R--, `.data/.bss` RW- | Migration |
+| Identity map 0–1 GiB | Bootstrap only: the instructions right after paging is enabled | Migration; gone once `vmm::init()` loads the kernel's tables (4.5) |
+| `0xFFFF800000000000` + phys | Direct map: physical 0–4 GiB, 2 MiB pages, RW, NX (page tables, the PMM bitmap, boot info, VGA, the framebuffer, MMIO through `phys_to_virt()`) | Boot tables since ROADMAP 3.2; the VMM's since 4.5 |
+| `0xFFFFC00000000000`–`+256 MiB` | Kernel heap, grown on demand | ROADMAP 4.6 |
+| `0xFFFFFFFF80000000` + phys (kernel image at +1 MiB) | Kernel image in 4 KiB pages: `.text` R-X, `.rodata` R--, `.data/.bss` RW-; the kernel stack's guard page unmapped | Migration; per-section permissions since 4.5 |
 
-After the migration, paging uses 4 levels. The bootstrap maps 2 MiB pages; the VMM
-later maps 4 KiB pages with per-section permissions and NX (P1).
+**VMM (ROADMAP 4.5).** `valk::vmm` (`include/memory/vmm.hpp`) owns 4-level page
+tables built from PMM frames and edited through the direct map; the entry bits and
+index helpers are in `include/arch/x86/paging.hpp`. `vmm::init()`:
+
+1. Sets EFER.NXE if CPUID reports NX. It must come first: with NXE clear, bit 63 of
+   an entry is reserved, and every access through that entry would fault.
+2. Builds a new PML4 with the direct map (2 MiB pages, RW, NX) and the kernel image
+   section by section from the linker symbols (`mm::kernel_text()`, `_rodata()`,
+   `_data()`, the last running from `.data` through `.bss`), in 4 KiB pages, but
+   not the guard page below the kernel stack.
+3. Loads CR3 and then sets CR0.WP, so ring 0 honours read-only pages too.
+
+The switch is safe because everything in use (code, stack, GDT, IDT, TSS, page
+tables, the console's buffer) has the same virtual address in both sets of tables;
+only the identity map and the boot tables drop out. `map_page()`, `map_range()`
+(all or nothing), `unmap_page()` (returns the frame and invalidates the TLB entry),
+`protect_page()` and `translate()` work on 4 KiB pages; errors are a
+`[[nodiscard]] vmm::Status`. `translate()` walks whatever CR3 holds and records
+each level's entry, so the page-fault report (§5) uses it before and after
+`init()`. Intermediate tables are never freed. Everything is in the kernel half:
+one address space until processes (P2). The direct map stays at 4 GiB, a
+deviation from the original plan of covering all RAM: the test VM's RAM (`-m`
+well below 3 GiB) lies entirely below it, and extending it is a loop bound once
+a machine needs it.
+
+**Kernel stack guard (ROADMAP 4.4).** `boot/entry64.asm` puts a 4 KiB page,
+`kernel_stack_guard`, right below kmain's 16 KiB stack, in a page-aligned `.bss`
+section. The VMM leaves it unmapped, so a stack overflow faults on the guard page
+instead of overwriting `.bss`. The #PF cannot be pushed on that stack, so it
+becomes a #DF, which runs on IST1 and names the overflow (§5).
 
 **Addresses (ROADMAP 1.4b).** Physical and virtual addresses are distinct strong
 types, `PhysAddr` and `VirtAddr` (`include/memory/address.hpp`), so they cannot be
@@ -403,8 +457,20 @@ the offset.
 The function is header-only and `constexpr`, so the compile-time tests (§11) check
 its edge cases in both modes.
 
-**Heap (P1).** A first-fit free list with coalescing, on pages from the PMM via the direct map.
-It backs `operator new/delete`. It is never called from interrupt context.
+**Heap (ROADMAP 4.6).** `valk::heap` (`include/memory/heap.hpp`): `kmalloc(size,
+alignment)` and `kfree()` over the heap region, which starts with 64 KiB and grows
+by at least 64 KiB at a time, PMM frames mapped RW/NX through the VMM, up to
+256 MiB. It is first fit over one free list sorted by address. A split leaves a
+remainder only if it can hold a header and a minimal block, and `kfree()` merges a
+chunk with both free neighbours. Each chunk has a 32-byte header (size, next free
+chunk, then a tag: owner pointer and magic). Every block is preceded by such a
+16-byte tag: for 16-byte alignment it is the header's own tag, for larger
+alignments (up to 4096) a copy in the padding. So `kfree()` finds the chunk from
+any block and panics on a pointer it did not return, a double free or a corrupt
+header. Allocation failure returns `nullptr`; the global `operator new` and
+`new[]` panic instead, since without exceptions they cannot report it. Heap pages
+are never returned to the PMM. The heap is never called from interrupt context
+(asserted), and each call runs under `arch::InterruptGuard`.
 
 ## 5. Interrupt management
 
@@ -501,8 +567,21 @@ needs the TSS. Interrupts stay off until the terminal loop at the end of `kmain`
   anything else can fault and overwrite CR2.
 - **Dispatch** (`kernel/interrupts/dispatch.cpp`). Vectors 0–31 go to
   `intr::handle_exception()` (`kernel/interrupts/exceptions.cpp`). It logs
-  `ERROR: cpu: exception <vector> (<name>)`, with `, error code 0x<code>` for the
-  exceptions that have one, then calls `panic_with_registers()` with the
+  `ERROR: cpu: exception <vector> (<name>, <class>)`, with `, error code 0x<code>`
+  for the exceptions that have one, then RIP, CS, RSP and RFLAGS, and decodes
+  (ROADMAP 4.3):
+  - **#TS, #NP, #SS, #GP:** the selector error code: EXT, IDT/GDT/LDT, the index
+    and the selector. 0 means not caused by a selector (for #GP and #SS, for
+    example a non-canonical address or a privileged instruction).
+  - **#PF:** CR2, the access (read, write, instruction fetch), user or kernel, page
+    absent or protected; the reserved-bit, protection-key, shadow-stack and SGX
+    bits; a hint for a null pointer (CR2 below 4 KiB), the stack guard page, a
+    no-execute or a read-only page; and the page-table walk for CR2, one entry
+    per level, from `vmm::translate()` (§4).
+  - An RSP inside the stack guard page is named as a kernel stack overflow.
+  - The 8 code bytes at RIP, when both ends are mapped (not for a fetch fault).
+
+  It then calls `panic_with_registers()` with the
   exception's name as the headline. The dump's RIP is the faulting instruction
   (the next one for a trap) and its RSP the interrupted stack. Reserved vectors
   (9, 15, 22–27, 31) have names such as `reserved exception 22` and the same
@@ -511,10 +590,14 @@ needs the TSS. Interrupts stay off until the terminal loop at the end of `kmain`
   `irq::init()`, panics as `unexpected interrupt` with the interrupted registers.
 - **#DF** takes its own path. Its gate selects IST1, the 16 KiB TSS stack from
   ROADMAP 2.5, so the handler runs even when the interrupted stack is unusable.
-  Its log line names the stack and notes that the saved RIP is undefined for #DF.
-  A kernel stack overflow becomes a #DF report instead of a triple fault once guard
-  pages make the overflow fault (VMM, ROADMAP 4.5). NMI and #MC stay on the
-  current stack for now.
+  Its report (ROADMAP 4.4) notes that the saved RIP is undefined for #DF (the
+  error code is always 0, so it is not decoded), checks that the handler really
+  runs inside the IST1 stack (`gdt::double_fault_stack_bottom()`/`_top()`) and
+  prints that range, the interrupted RSP and CR2. If RSP or CR2 is in the kernel
+  stack's guard page (§4), or RSP is within a page below the stack, it names a
+  kernel stack overflow: the #PF on the guard page could not be pushed on the
+  overflowed stack. Otherwise it points at a fault during the delivery of another
+  exception. NMI and #MC stay on the current stack for now.
 - **Nesting.** Every exception ends in a panic. A second exception therefore means
   that the report of the first one faulted. It skips its own log line and goes
   straight to `panic_with_registers()`, whose nested-panic limit (§2) bounds the
@@ -664,7 +747,7 @@ flowchart LR
 | PS/2 keyboard | `0x60/0x64`, IRQ1 | 8042 set up with translation to set 1; IRQ1 handler queues bytes, `poll()` decodes set 1 → `KeyEvent`, US layout | P0 · Day 3 (3.1) |
 | Framebuffer | Multiboot2 tag 8, linear, 16/24/32 bpp | MMIO through the direct map; honours pitch and colour field layout; clipped drawing | P0 · Day 3 (3.2) |
 | 8259 PIC pair | `0x20/0x21`, `0xA0/0xA1` | Remapped to vectors 32–47, IMR masks, specific EOI. Part of `kernel/interrupts/` (§5), not `drivers/` | P0 · Day 2 (2.7) |
-| PIT 8254 | `0x40–0x43`, IRQ0 | 100 Hz periodic tick | P0 · Day 4 |
+| PIT 8254 | `0x40–0x43`, IRQ0 | Channel 0, mode 2, divisor 11932 (99.998 Hz). The driver (`drivers/pit/`) only programs the rate; the timer service (`kernel/time/`) owns IRQ0, counts 64-bit ticks and gives `uptime_ms()` from the exact rate and `sleep_ms()` (halts between ticks) | P0 · Day 4 (4.2) |
 | PS/2 mouse | Aux port, IRQ12 | 3-byte packets | P1 · Day 6 |
 | CMOS RTC | `0x70/0x71` | Polled, BCD decode | P1 |
 | ATA PIO | `0x1F0` | Polled block reads | P2 |

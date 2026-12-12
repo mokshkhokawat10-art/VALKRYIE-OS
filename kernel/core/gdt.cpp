@@ -83,6 +83,14 @@ bool ready() {
     return loaded;
 }
 
+mm::VirtAddr double_fault_stack_bottom() {
+    return mm::VirtAddr{address_of(double_fault_stack)};
+}
+
+mm::VirtAddr double_fault_stack_top() {
+    return mm::VirtAddr{address_of(double_fault_stack + sizeof(double_fault_stack))};
+}
+
 void set_kernel_stack(mm::VirtAddr top) {
     VALK_ASSERT((top.value() & 0xF) == 0, "gdt: kernel stack top not 16-byte aligned");
     tss.m_rsp[0] = top.value();
