@@ -20,11 +20,30 @@ Version **0.1.0**, the result of a seven-day prototype sprint
 | Stage | State |
 |---|---|
 | Day 1: first bootable 32-bit kernel; x86_64 migration (X.1) | Done and tested |
-| X.2 and Days 2–6: kernel, drivers, memory, threads, shell, desktop | Implemented; X.2 and Day 2 committed, Days 3–6 not. They build with zero warnings, but the boot test suite has not been run since X.1, and Days 3–6 have **never been booted** |
-| Day 7: integration, release build, documentation, UEFI | Implemented and written, not committed; **not run or tested** |
+| X.2 and Days 2–6: kernel, drivers, memory, threads, shell, desktop | Implemented and committed (Days 3–6: `2a1f58b`, `16070c2`, `158e5b7`, `9038201`). They build with zero warnings, but the boot test suite has not been run since X.1, and Days 3–6 have **never been booted** |
+| Day 7: integration, release build, documentation, UEFI | Implemented and committed (`1a85eed`); **not run or tested** |
+| Release image 0.1.0 | Generated 2026-12-12 from `1a85eed`, built for BIOS and UEFI (both El Torito boot entries present); **not booted yet**, not published |
 
 "Not run" is literal: the boot test suite (`make test`) and QEMU boots of Days
 3–7 are in the verification backlog in [docs/ROADMAP.md](docs/ROADMAP.md). Expect bugs.
+
+### Release 0.1.0
+
+`make release REQUIRE_UEFI=1` at commit `1a85eed` produced, in the local build
+directory (`build/` is not in git, and nothing has been uploaded):
+
+```
+build/release/valkryie-0.1.0-x86_64/
+├── valkryie-0.1.0-x86_64.iso   13,807,616 bytes, BIOS + UEFI
+├── valkryie.elf                kernel with debug symbols
+├── README.txt  LICENSE.txt  BUILDINFO.txt
+└── SHA256SUMS                  ISO: ffb0aac2c021b325872a28be1883204ee14e29c9d1bd6968f2d0ca976eaccf97
+```
+
+The image's El Torito catalog has a BIOS entry (GRUB `i386-pc`) and a UEFI entry
+(GRUB `x86_64-efi`, `/efi.img`). Run `make release` again to rebuild it; whether
+the rebuild is bit-for-bit identical has not been checked. Details:
+[docs/RELEASE.md](docs/RELEASE.md).
 
 ## Features
 
@@ -103,8 +122,7 @@ tour: [docs/DEMO.md](docs/DEMO.md).
 
 ## Limitations
 
-- **Days 3–7 have never been booted** (see Status). The ISO's UEFI part has not been built
-  on the development machine (its GRUB EFI package is not installed).
+- **Days 3–7 have never been booted** (see Status), on BIOS or on UEFI.
 - Everything, applications included, runs in **ring 0** as kernel threads: there
   are no processes, no address-space isolation and no system calls yet.
 - One CPU; no APIC, ACPI, USB, disks, networking or sound.

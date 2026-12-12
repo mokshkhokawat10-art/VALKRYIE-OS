@@ -1,19 +1,31 @@
 # VALKRYIE OS — Release builds
 
-How a release image is made (ROADMAP 7.3). `make release` has not been run yet:
-this describes what `scripts/release.sh` does, not observed output.
+How a release image is made (ROADMAP 7.3), and the current release.
+
+## Current release: 0.1.0
+
+| | |
+|---|---|
+| Built | 2026-12-12, `make release REQUIRE_UEFI=1`, from the clean commit `1a85eed` on `x86_64-migration` (`SOURCE_DATE_EPOCH=1797056811`, 2026-12-12 06:26:51 UTC) |
+| Location | `build/release/valkryie-0.1.0-x86_64/` in the local checkout. `build/` is not in git, and the image has not been uploaded or published anywhere |
+| Image | `valkryie-0.1.0-x86_64.iso`, 13,807,616 bytes, SHA-256 `ffb0aac2c021b325872a28be1883204ee14e29c9d1bd6968f2d0ca976eaccf97` |
+| Kernel | `valkryie.elf`, SHA-256 `ab47837f66944b74726a746e6771a63c780651ca8c249b38bc1c704e3e785d3e` |
+| Firmware | BIOS and UEFI. The El Torito catalog (`xorriso -report_el_torito plain`) lists entry 1, BIOS, `/boot/grub/i386-pc/eltorito.img`, and entry 2, UEFI, `/efi.img` |
+| Tools | x86_64-elf-g++ 15.2.0, NASM 2.16.01, grub-mkrescue 2.12-1ubuntu7.3, xorriso 1.5.6, GNU tar 1.35 (from `BUILDINFO.txt`) |
+| Status | Generated, **not booted yet** on BIOS or UEFI; the boot tests have not been run; a second build to confirm reproducibility has not been made |
 
 ## Prerequisites
 
 The build tools of [ENVIRONMENT.md](ENVIRONMENT.md), with the cross compiler on
-`PATH`. For an image that also boots on UEFI, GRUB's `x86_64-efi` platform:
+`PATH`. For an image that also boots on UEFI, GRUB's `x86_64-efi` platform
+(installed on the development machine since 2026-12-12):
 
 ```bash
 sudo apt install grub-efi-amd64-bin
 make check-toolchain     # "GRUB x86_64-efi  ok" when it is there
 ```
 
-Without it the release still builds, BIOS only, with a warning.
+On a machine without it the release still builds, BIOS only, with a warning.
 `make release REQUIRE_UEFI=1` turns that warning into an error, for official
 releases.
 
@@ -55,7 +67,11 @@ What `grub-mkrescue` adds, per GRUB platform installed: for `i386-pc`, GRUB's
 modules under `/boot/grub/i386-pc/`, an El Torito BIOS boot image and a hybrid
 MBR for USB sticks; for `x86_64-efi`, its modules under `/boot/grub/x86_64-efi/`
 and an EFI system partition image (FAT) holding `\EFI\BOOT\BOOTX64.EFI`, which
-UEFI firmware boots from the CD's El Torito EFI entry or from a USB stick.
+UEFI firmware boots from the CD's El Torito EFI entry or from a USB stick. In the
+0.1.0 image these are El Torito entry 1 (BIOS, `/boot/grub/i386-pc/eltorito.img`)
+and entry 2 (UEFI, `/efi.img`); the `.EFI` loader is inside `efi.img`, not in the
+ISO 9660 file tree. xorriso also wrote GRUB's `boot_hybrid.img` into the system
+area, for booting from USB on BIOS.
 
 `make iso` verifies the kernel's Multiboot2 header with `grub-file` first.
 
@@ -78,7 +94,8 @@ What the build does for it:
 - **Recorded tools.** BUILDINFO.txt lists the versions of GCC, NASM,
   grub-mkrescue, xorriso and tar. Different versions give different bytes.
 
-**Not verified.** No two release builds have been compared yet. Possible
+**Not verified.** No two release builds have been compared yet (one 0.1.0
+build exists; xorriso reported that it used `SOURCE_DATE_EPOCH`). Possible
 sources of differences: the FAT timestamps inside `efi.img` (built by mtools)
 and GRUB's own image builder. To check: build twice from the same commit and
 compare the two `SHA256SUMS`.

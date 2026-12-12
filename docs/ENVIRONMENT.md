@@ -32,7 +32,7 @@ Canonical repository: **`/home/moksh/VALKRYIE-OS`** in the `Ubuntu-24.04` distro
 | Git (WSL / Windows) | Version control | ≥ 2.30 | 2.43.0 / 2.55.0.windows.4 | apt / Git for Windows | ✅ |
 | VS Code | IDE | ≥ 1.80 | 1.149.0, with `ms-vscode.cpptools` | Windows | ✅ |
 | VS Code WSL extension | Edit and build inside WSL (ROADMAP 1.8) | any | `ms-vscode-remote.remote-wsl` not installed | Windows | ❌ Pending |
-| `grub-efi-amd64-bin` (GRUB `x86_64-efi` modules) | UEFI loader on the ISO (`make iso`, `make release`; ROADMAP 7.6) | 2.12 | Not installed (checked 2026-12-12: `/usr/lib/grub/` has only `i386-pc`); without it the ISO boots on BIOS only | apt | ❌ Needed for UEFI |
+| `grub-efi-amd64-bin` (GRUB `x86_64-efi` modules) | UEFI loader on the ISO (`make iso`, `make release`; ROADMAP 7.6) | 2.12 | 2.12-1ubuntu7.3, `/usr/lib/grub/x86_64-efi/` (installed by you 2026-12-12; the 0.1.0 release image has its UEFI boot entry) | apt | ✅ |
 | `ovmf` | UEFI firmware for QEMU (`make run-uefi`) | any | 2024.02, `/usr/share/OVMF/OVMF_CODE_4M.fd` and `OVMF_VARS_4M.fd` (checked 2026-12-12) | apt | ✅ |
 
 Windows MinGW tools (`gcc.exe`, `nasm.exe`, `gdb.exe`) are visible in WSL through the
@@ -55,6 +55,12 @@ interactive password). Result: 225 packages newly installed and 5 upgraded as
 dependencies (`libc6`, `libc-bin`, `locales`, `libdw1t64`, `libelf1t64`), no errors.
 `grub-pc`, the package that installs a real bootloader, is not installed. Keep APT
 recommends enabled: they pull in `qemu-system-gui`, which `make run` needs for its window.
+
+Added on 2026-12-12 for UEFI (ROADMAP 7.6): `grub-efi-amd64-bin` (installed by you;
+version 2.12-1ubuntu7.3), which gives `grub-mkrescue` the `x86_64-efi` platform, and
+`ovmf` (2024.02, already present), the UEFI firmware that `make run-uefi` gives QEMU.
+The signed `x86_64-efi-signed` loader directory also appeared, but the Makefile does not
+use it: Secure Boot is not supported.
 
 ### 2. Cross compiler
 
