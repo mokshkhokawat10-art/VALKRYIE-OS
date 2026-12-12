@@ -55,12 +55,22 @@ void Display::invalidate(const Rect& rect) {
     }
     const arch::InterruptGuard guard;
     m_dirty.add(visible);
+    sched::wake_all(m_waiters);
 }
 
 void Display::take_dirty(DirtyRegion& out) {
     const arch::InterruptGuard guard;
     out = m_dirty;
     m_dirty.clear();
+}
+
+bool Display::has_dirty() const {
+    const arch::InterruptGuard guard;
+    return !m_dirty.empty();
+}
+
+void Display::wake() {
+    sched::wake_all(m_waiters);
 }
 
 void Display::present(const Rect& rect) {

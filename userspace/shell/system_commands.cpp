@@ -54,9 +54,10 @@ void run_version(const Arguments& /*args*/) {
         report("version", "kernel", status);
         return;
     }
-    sys::print("%s %s (%s)\nbuilt %s with %s\n", lib::StringView{info.m_name},
-               lib::StringView{info.m_version}, lib::StringView{info.m_architecture},
-               lib::StringView{info.m_build_date}, lib::StringView{info.m_compiler});
+    sys::print("%s %s (%s)\nbuilt %s with %s\nbooted through %s firmware\n",
+               lib::StringView{info.m_name}, lib::StringView{info.m_version},
+               lib::StringView{info.m_architecture}, lib::StringView{info.m_build_date},
+               lib::StringView{info.m_compiler}, lib::StringView{info.m_firmware});
 }
 
 void run_meminfo(const Arguments& /*args*/) {
@@ -152,6 +153,37 @@ void run_sleep(const Arguments& args) {
         return;
     }
     sys::sleep_ms(ms);
+}
+
+void run_programs(const Arguments& /*args*/) {
+    const bool desktop = sys::gui::available();
+    sys::ProgramInfo info;
+    size_t count = 0;
+    for (size_t i = 0; sys::program_info(i, info) == sys::Status::kOk; ++i, ++count) {
+        sys::print("  %-10s %s%s\n", lib::StringView{info.m_name},
+                   lib::StringView{info.m_description},
+                   info.m_graphical && !desktop ? " (needs the desktop)" : "");
+    }
+    if (count == 0) {
+        sys::print("No programs.\n");
+    }
+}
+
+void run_run(const Arguments& args) {
+    if (args.size() != 2) {
+        report("run", "usage: run <program> (see programs)");
+        return;
+    }
+    sys::ThreadId id = 0;
+    if (const sys::Status status = sys::start_program(args[1], id); status != sys::Status::kOk) {
+        if (status == sys::Status::kUnsupported) {
+            report("run", "this program needs the graphical desktop");
+        } else {
+            report("run", args[1], status);
+        }
+        return;
+    }
+    sys::print("%s started as thread %u\n", args[1], id);
 }
 
 void run_reboot(const Arguments& /*args*/) {

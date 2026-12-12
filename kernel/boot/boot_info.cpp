@@ -65,6 +65,11 @@ const BootInfo& info() {
 void log_summary() {
     log::info("boot: loader \"%s\", command line \"%s\"", boot_info.bootloader_name(),
               boot_info.command_line());
+    // Only for UEFI, so that a BIOS boot logs what it did before (ROADMAP 7.6).
+    if (boot_info.firmware() == Firmware::kUefi) {
+        log::info("boot: UEFI firmware, EFI system table at 0x%016X",
+                  boot_info.efi_system_table().value());
+    }
 
     if (boot_info.has_memory_map()) {
         const MemoryMap& map = boot_info.memory_map();

@@ -172,6 +172,17 @@ struct Module {
 
 inline constexpr size_t kMaxModules = 8;
 
+// The firmware that started the boot loader (ROADMAP 7.6). GRUB for UEFI
+// passes an EFI system table tag (and an EFI memory map); GRUB for BIOS does not.
+enum class Firmware : uint8_t {
+    kBios,
+    kUefi,
+};
+
+[[nodiscard]] constexpr lib::StringView firmware_name(Firmware firmware) {
+    return firmware == Firmware::kUefi ? "UEFI" : "BIOS";
+}
+
 enum class FramebufferType : uint8_t {
     kIndexed = 0,  // palette colours
     kRgb = 1,      // direct colour: see the colour fields
@@ -274,6 +285,11 @@ public:
     }
     [[nodiscard]] constexpr size_t modules_dropped() const { return m_modules_dropped; }
 
+    // BIOS unless the loader passed an EFI tag; the EFI system table's
+    // physical address (0 if none). Nothing uses the table yet.
+    [[nodiscard]] constexpr Firmware firmware() const { return m_firmware; }
+    [[nodiscard]] constexpr mm::PhysAddr efi_system_table() const { return m_efi_system_table; }
+
     // Tags before the end tag, and how many of them the parser does not read
     // (types it does not use or does not know).
     [[nodiscard]] constexpr size_t tag_count() const { return m_tag_count; }
@@ -298,6 +314,8 @@ private:
         m_framebuffer = FramebufferInfo{};
         m_module_count = 0;
         m_modules_dropped = 0;
+        m_firmware = Firmware::kBios;
+        m_efi_system_table = mm::PhysAddr{};
         m_tag_count = 0;
         m_unused_tag_count = 0;
     }
@@ -316,6 +334,8 @@ private:
     Module m_modules[kMaxModules] = {};
     size_t m_module_count = 0;
     size_t m_modules_dropped = 0;
+    Firmware m_firmware = Firmware::kBios;
+    mm::PhysAddr m_efi_system_table;
     size_t m_tag_count = 0;
     size_t m_unused_tag_count = 0;
 };
@@ -456,6 +476,28 @@ namespace detail {
         case mb2::TagType::kFramebuffer:
             status = detail::read_framebuffer(tag, out.m_framebuffer);
             out.m_has_framebuffer = status == ParseStatus::kOk;
+            break;
+        case mb2::TagType::kEfi64SystemTable:
+            if (size < mb2::kEfi64SystemTableSize) {
+                status = ParseStatus::kTagTooShort;
+            } else {
+                out.m_firmware = Firmware::kUefi;
+                out.m_efi_system_table =
+                    mm::PhysAddr{detail::load_u64(tag, mb2::kEfiPointerOffset)};
+            }
+            break;
+        case mb2::TagType::kEfi32SystemTable:
+            if (size < mb2::kEfi32SystemTableSize) {
+                status = ParseStatus::kTagTooShort;
+            } else {
+                out.m_firmware = Firmware::kUefi;
+                out.m_efi_system_table =
+                    mm::PhysAddr{detail::load_u32(tag, mb2::kEfiPointerOffset)};
+            }
+            break;
+        case mb2::TagType::kEfiMemoryMap:
+            out.m_firmware = Firmware::kUefi;  // not read: the Multiboot2 memory map is enough
+            ++out.m_unused_tag_count;
             break;
         default:
             ++out.m_unused_tag_count;

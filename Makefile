@@ -69,6 +69,13 @@ CXXFLAGS_COMMON := -std=c++20 $(OPT) -g \
                    -fno-omit-frame-pointer -fno-asynchronous-unwind-tables \
                    -mgeneral-regs-only
 
+# Reproducible release builds (ROADMAP 7.3, scripts/release.sh): with
+# SOURCE_DATE_EPOCH set, GCC takes __DATE__/__TIME__ from it, and the checkout's
+# absolute path is mapped out of the debug information.
+ifdef SOURCE_DATE_EPOCH
+CXXFLAGS_COMMON += -ffile-prefix-map=$(CURDIR)=.
+endif
+
 # Mode flags (docs/ARCHITECTURE.md §12). Since the x86_64 migration (ROADMAP
 # X.1) the kernel is built with CXXFLAGS_X86_64: no red zone (an interrupt would
 # overwrite it), and -mcmodel=kernel for code linked in the top 2 GiB.
@@ -119,8 +126,22 @@ QEMU_FLAGS ?= -m $(QEMU_MEM) -serial stdio -no-reboot -no-shutdown
 QEMU_EXTRA ?=
 TEST_CPUS  ?= qemu64 qemu32
 
+# ---- Firmware (ROADMAP 7.6) ----------------------------------------------------
+# grub-mkrescue puts a boot loader on the ISO for every GRUB platform installed:
+# i386-pc (package grub-pc-bin) for BIOS, x86_64-efi (grub-efi-amd64-bin) for
+# UEFI, so the same `make iso` gives a BIOS or a BIOS + UEFI image. `make
+# run-uefi` boots it with the OVMF firmware (package ovmf); its variable store
+# is copied into BUILD_DIR, so the system's copy stays untouched.
+GRUB_LIB_DIR ?= /usr/lib/grub
+GRUB_EFI_DIR := $(GRUB_LIB_DIR)/x86_64-efi
+HAVE_UEFI    := $(if $(wildcard $(GRUB_EFI_DIR)/modinfo.sh),1,0)
+OVMF_CODE    ?= /usr/share/OVMF/OVMF_CODE_4M.fd
+OVMF_VARS    ?= /usr/share/OVMF/OVMF_VARS_4M.fd
+REQUIRE_UEFI ?= 0
+RELEASE_DIR  ?= $(BUILD_DIR)/release
+
 # ---- Targets -----------------------------------------------------------------
-.PHONY: all iso run debug test check-i686 check-x86_64 check-toolchain clean help
+.PHONY: all iso run run-uefi debug test release check-i686 check-x86_64 check-toolchain clean help
 
 all: $(KERNEL_ELF)
 
@@ -184,9 +205,26 @@ $(ISO): $(KERNEL_ELF) $(GRUB_CFG) $(INITRD)
 	cp $(INITRD) $(ISO_ROOT)/boot/initrd.tar
 	cp $(GRUB_CFG) $(ISO_ROOT)/boot/grub/grub.cfg
 	$(GRUB_MKRESCUE) -o $@ $(ISO_ROOT)
+	@if [ "$(HAVE_UEFI)" = 1 ]; then echo "iso: $@ boots on BIOS and UEFI"; \
+	 else echo "iso: $@ boots on BIOS only (install grub-efi-amd64-bin for UEFI)"; fi
 
 run: $(ISO)
 	$(QEMU) -cdrom $< -cpu $(QEMU_CPU) $(QEMU_FLAGS) $(QEMU_EXTRA)
+
+# The same image under UEFI firmware (OVMF). Needs a UEFI-capable ISO.
+run-uefi: $(ISO)
+	@[ "$(HAVE_UEFI)" = 1 ] || { echo "error: $(ISO) has no UEFI loader: install grub-efi-amd64-bin, then make clean iso" >&2; exit 1; }
+	@[ -f "$(OVMF_CODE)" ] && [ -f "$(OVMF_VARS)" ] || { echo "error: no OVMF firmware at $(OVMF_CODE) (package ovmf)" >&2; exit 1; }
+	cp $(OVMF_VARS) $(BUILD_DIR)/ovmf_vars.fd
+	$(QEMU) -drive if=pflash,format=raw,unit=0,readonly=on,file=$(OVMF_CODE) \
+	  -drive if=pflash,format=raw,unit=1,file=$(BUILD_DIR)/ovmf_vars.fd \
+	  -cdrom $< -cpu $(QEMU_CPU) $(QEMU_FLAGS) $(QEMU_EXTRA)
+
+# A release from scratch: build/release/valkryie-<version>-x86_64/ with the
+# ISO, the kernel's symbols, README, BUILDINFO and SHA256SUMS (docs/RELEASE.md).
+release:
+	RELEASE_DIR='$(RELEASE_DIR)' GRUB_EFI_DIR='$(GRUB_EFI_DIR)' REQUIRE_UEFI='$(REQUIRE_UEFI)' \
+	MAKE='$(MAKE)' CROSS='$(CROSS)' bash scripts/release.sh
 
 debug: $(ISO)
 	@echo "QEMU paused, GDB stub on :1234. In another shell:"
@@ -214,6 +252,10 @@ check-toolchain:
 	if command -v $(CXX) >/dev/null 2>&1; then \
 	  printf '  %-24s %s\n' "libgcc (-mno-red-zone)" "$$($(CXX) -mno-red-zone -print-libgcc-file-name)"; \
 	fi; \
+	if [ "$(HAVE_UEFI)" = 1 ]; then printf '  %-24s ok       %s\n' "GRUB x86_64-efi" "$(GRUB_EFI_DIR)"; \
+	else printf '  %-24s optional, missing: the ISO boots on BIOS only (grub-efi-amd64-bin)\n' "GRUB x86_64-efi"; fi; \
+	if [ -f "$(OVMF_CODE)" ]; then printf '  %-24s ok       %s\n' "OVMF (make run-uefi)" "$(OVMF_CODE)"; \
+	else printf '  %-24s optional, missing (ovmf)\n' "OVMF (make run-uefi)"; fi; \
 	exit $$missing
 
 clean:
@@ -221,8 +263,10 @@ clean:
 
 help:
 	@echo "make                  build $(KERNEL_ELF)"
-	@echo "make iso              build bootable $(ISO) (GRUB, Multiboot2)"
+	@echo "make iso              build bootable $(ISO) (GRUB, Multiboot2; BIOS, and UEFI if GRUB x86_64-efi is installed)"
 	@echo "make run              boot the ISO in QEMU (serial on stdio; CPU model QEMU_CPU)"
+	@echo "make run-uefi         boot the ISO in QEMU with OVMF (UEFI firmware)"
+	@echo "make release          release build into $(RELEASE_DIR)/ (REQUIRE_UEFI=1: fail without UEFI)"
 	@echo "make debug            boot paused with GDB stub on :1234"
 	@echo "make test             portability checks + headless boot tests under each model in TEST_CPUS"
 	@echo "make check-x86_64     compile all kernel C++ with the x86_64 flags (never linked)"

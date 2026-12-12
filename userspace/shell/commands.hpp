@@ -33,6 +33,8 @@ void run_ps(const Arguments& args);
 void run_sleep(const Arguments& args);
 void run_reboot(const Arguments& args);
 void run_shutdown(const Arguments& args);
+void run_programs(const Arguments& args);
+void run_run(const Arguments& args);
 
 // file_commands.cpp
 void run_ls(const Arguments& args);

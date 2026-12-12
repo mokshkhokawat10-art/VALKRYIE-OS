@@ -31,8 +31,22 @@ constinit sched::WaitQueue input_waiters;
 constinit lib::RingBuffer<drivers::KeyEvent, 128> routed_keys;
 constinit bool keys_routed = false;
 
+// The console's screen changed size; read_line() tells the terminal, in the
+// reading thread, which owns it (ROADMAP 7.2).
+constinit bool resize_pending = false;
+
 [[nodiscard]] bool key_waiting() {
+    if (resize_pending) {
+        return true;
+    }
     return keys_routed ? !routed_keys.empty() : devices.m_keyboard->has_input();
+}
+
+[[nodiscard]] bool take_resize() {
+    const arch::InterruptGuard guard;
+    const bool pending = resize_pending;
+    resize_pending = false;
+    return pending;
 }
 
 [[nodiscard]] bool next_key(drivers::KeyEvent& out) {
@@ -95,6 +109,12 @@ void deliver_key(const drivers::KeyEvent& event) {
     sched::wake_all(input_waiters);
 }
 
+void console_resized() {
+    const arch::InterruptGuard guard;
+    resize_pending = true;
+    sched::wake_all(input_waiters);
+}
+
 }  // namespace valk::services
 
 namespace valk::sys {
@@ -143,13 +163,29 @@ Status read_line(lib::StringView prompt, lib::Span<char> buffer, size_t& length)
     if (buffer.size() < kMaxLine) {
         return Status::kInvalidArgument;
     }
+    // The terminal writes to the console, which other threads and the log use
+    // too: each step runs with interrupts off, so their output never lands in
+    // the middle of an edit.
     terminal::Terminal& terminal = *services::devices.m_terminal;
-    terminal.begin_line(prompt);
+    {
+        const arch::InterruptGuard guard;
+        static_cast<void>(services::take_resize());  // begin_line() lays out anew
+        terminal.begin_line(prompt);
+    }
     drivers::KeyEvent event;
     for (;;) {
         services::wait_for_input();
+        if (services::take_resize()) {
+            const arch::InterruptGuard guard;
+            terminal.screen_resized();
+        }
         while (services::next_key(event)) {
-            if (terminal.handle_key(event)) {
+            bool finished = false;
+            {
+                const arch::InterruptGuard guard;
+                finished = terminal.handle_key(event);
+            }
+            if (finished) {
                 const lib::StringView line = terminal.line();
                 for (size_t i = 0; i < line.size(); ++i) {
                     buffer[i] = line[i];

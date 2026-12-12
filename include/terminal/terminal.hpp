@@ -46,6 +46,11 @@ public:
 
     [[nodiscard]] bool editing() const { return m_editing; }
 
+    // The screen changed size (the desktop's terminal window, ROADMAP 7.2):
+    // the line being edited, laid out for the old width, is shown again with
+    // its prompt from the next row. Nothing happens between lines.
+    void screen_resized();
+
     // The line being edited, or the one just submitted until begin_line().
     [[nodiscard]] lib::StringView line() const { return m_line.text(); }
 

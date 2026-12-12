@@ -64,6 +64,8 @@ struct Window {
     int32_t m_client_width = 0;
     int32_t m_client_height = 0;
     KeyHandler m_key_handler = nullptr;
+    ResizeHandler m_resize_handler = nullptr;
+    sched::ThreadId m_owner = 0;  // the thread that created it
     lib::RingBuffer<Event, kEventQueueSize> m_events;
     sched::WaitQueue m_waiters;
 };
@@ -568,10 +570,16 @@ void apply_resize(const PendingResize& request) {
             w->m_client_height = height;
             w->m_frame = request.m_frame;
             invalidate_window(*w);
-            Event event;
-            event.m_type = EventType::kResize;
-            event.m_size = Point{width, height};
-            post(*w, event);
+            if (w->m_resize_handler != nullptr) {
+                // Before the old buffers are freed, and with interrupts still
+                // off, so no draw into them can come between.
+                w->m_resize_handler(request.m_handle, Point{width, height});
+            } else {
+                Event event;
+                event.m_type = EventType::kResize;
+                event.m_size = Point{width, height};
+                post(*w, event);
+            }
         }
     }
     heap::kfree(old_canvas);
@@ -1004,6 +1012,8 @@ Status create(const WindowSpec& spec, WindowHandle& out) {
             w.m_client_width = spec.m_width;
             w.m_client_height = spec.m_height;
             w.m_key_handler = spec.m_key_handler;
+            w.m_resize_handler = spec.m_resize_handler;
+            w.m_owner = sched::current_id();
             w.m_state = State::kOpen;
             z_push_top(slot);
             invalidate_window(w);
@@ -1042,6 +1052,21 @@ Status destroy(WindowHandle window) {
     }
     sched::wake_all(w->m_waiters);
     return Status::kOk;
+}
+
+size_t destroy_windows_of(sched::ThreadId owner) {
+    if (owner == 0) {
+        return 0;  // thread 0 never ends; its windows (the terminal) stay
+    }
+    const arch::InterruptGuard guard;
+    size_t count = 0;
+    for (size_t slot = 0; slot < kMaxWindows; ++slot) {
+        if (windows[slot].m_state == State::kOpen && windows[slot].m_owner == owner &&
+            destroy(make_handle(slot)) == Status::kOk) {
+            ++count;
+        }
+    }
+    return count;
 }
 
 Status set_title(WindowHandle window, lib::StringView title) {
@@ -1130,13 +1155,13 @@ Status wait_event(WindowHandle window, Event& out) {
     }
 }
 
-Status fixed_canvas(WindowHandle window, Surface& out) {
+Status canvas(WindowHandle window, Surface& out) {
     const arch::InterruptGuard guard;
     Window* const w = find(window);
     if (w == nullptr) {
         return initialized ? Status::kInvalidHandle : Status::kNotReady;
     }
-    if ((w->m_flags & (kFlagResizable | kFlagClosable)) != 0) {
+    if ((w->m_flags & kFlagClosable) != 0) {
         return Status::kInvalidArgument;
     }
     out = surface_of(w->m_canvas, w->m_client_width, w->m_client_height);
@@ -1158,6 +1183,8 @@ void reap() {
             w.m_canvas = nullptr;
             w.m_front = nullptr;
             w.m_key_handler = nullptr;
+            w.m_resize_handler = nullptr;
+            w.m_owner = 0;
             Event discarded;
             while (w.m_events.pop(discarded)) {
             }
@@ -1281,6 +1308,15 @@ size_t list_windows(lib::Span<WindowSummary> out) {
         summary.m_icon = w.m_icon;
         summary.m_focused = focused_slot == static_cast<int32_t>(slot);
         summary.m_minimized = w.m_minimized;
+    }
+    return count;
+}
+
+size_t open_window_count() {
+    const arch::InterruptGuard guard;
+    size_t count = 0;
+    for (const Window& w : windows) {
+        count += w.m_state == State::kOpen ? 1 : 0;
     }
     return count;
 }

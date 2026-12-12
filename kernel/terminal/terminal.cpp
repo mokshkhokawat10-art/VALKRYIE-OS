@@ -147,6 +147,19 @@ void Terminal::redraw_screen() {
     place_cursor(m_line.cursor());
 }
 
+void Terminal::screen_resized() {
+    if (!m_editing) {
+        return;
+    }
+    // The screen kept the rows up to the cursor's and cleared the ones below,
+    // so the next row is free for a fresh copy of the line.
+    m_console->write("\n");
+    prompt();
+    m_console->write(m_line.text());
+    follow_scroll(m_line.size());
+    place_cursor(m_line.cursor());
+}
+
 void Terminal::insert(char c) {
     const size_t at = m_line.cursor();
     if (m_line.insert(c)) {

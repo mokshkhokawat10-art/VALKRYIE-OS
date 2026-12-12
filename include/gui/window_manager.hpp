@@ -31,6 +31,7 @@
 #include "gui/theme.hpp"
 #include "lib/span.hpp"
 #include "lib/string_view.hpp"
+#include "process/scheduler.hpp"
 
 namespace valk::gfx::wm {
 
@@ -68,6 +69,12 @@ using KeyHandler = void (*)(const drivers::KeyEvent& event);
 // Draws on a window's canvas, with `context` from the caller; see paint().
 using Painter = void (*)(Surface& canvas, const void* context);
 
+// Called instead of posting a kResize event when a window that has one got
+// new buffers for a new client size `size`: by the desktop thread, with
+// interrupts off, right after the swap. It redraws the window and must not
+// block (the terminal window re-lays its text out this way).
+using ResizeHandler = void (*)(WindowHandle window, Point size);
+
 struct WindowSpec {
     lib::StringView m_title;
     int32_t m_x = kAutoPosition;  // the frame's top left corner, screen coordinates
@@ -78,6 +85,7 @@ struct WindowSpec {
     Color m_background = theme::kClientBackground;
     Icon m_icon = Icon::kApplication;  // in the title bar and on the taskbar
     KeyHandler m_key_handler = nullptr;
+    ResizeHandler m_resize_handler = nullptr;
 };
 
 // ---- Geometry: the frame around a client area -----------------------------------------
@@ -116,11 +124,16 @@ void init(Display& display, const Rect& work_area, const Rect& taskbar);
 // ---- Any thread ------------------------------------------------------------------------
 
 // A new window, on top and focused, its client area filled with its background.
+// The calling thread owns it: when that thread ends, the window is destroyed.
 [[nodiscard]] Status create(const WindowSpec& spec, WindowHandle& out);
 
 // Closes the window at once; its memory is freed later by the desktop thread.
 // Threads waiting in wait_event() on it return kInvalidHandle.
 [[nodiscard]] Status destroy(WindowHandle window);
+
+// Destroys every window that thread `owner` created; returns how many. For the
+// scheduler's exit hook (sched::set_exit_hook()): any context, it only marks.
+size_t destroy_windows_of(sched::ThreadId owner);
 
 [[nodiscard]] Status set_title(WindowHandle window, lib::StringView title);
 
@@ -141,11 +154,12 @@ void init(Display& display, const Rect& work_area, const Rect& taskbar);
 [[nodiscard]] Status poll_event(WindowHandle window, Event& out);
 [[nodiscard]] Status wait_event(WindowHandle window, Event& out);
 
-// The canvas of a window that can be neither resized nor closed, for a kernel
-// component that draws into it directly instead of through paint() (the
-// terminal window). The view stays valid as long as the window. Then
-// present_rect() as for any window. kInvalidArgument for any other window.
-[[nodiscard]] Status fixed_canvas(WindowHandle window, Surface& out);
+// The canvas of a window that cannot be closed, for a kernel component that
+// draws into it directly instead of through paint() (the terminal window),
+// then calls present_rect() as for any window. The view is valid until the
+// window is resized: draw only with interrupts off, and fetch it again in the
+// window's ResizeHandler. kInvalidArgument for a closable window.
+[[nodiscard]] Status canvas(WindowHandle window, Surface& out);
 
 // ---- The desktop thread only --------------------------------------------------------
 
@@ -201,6 +215,9 @@ struct WindowSummary {
     bool m_minimized = false;
 };
 [[nodiscard]] size_t list_windows(lib::Span<WindowSummary> out);
+
+// How many windows are open (any thread).
+[[nodiscard]] size_t open_window_count();
 
 // Composition, per frame: prepare_frame() once (it takes a consistent copy of
 // the window list), then for each dirty rectangle compose_windows() and,

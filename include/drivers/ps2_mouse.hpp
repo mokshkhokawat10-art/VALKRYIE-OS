@@ -126,6 +126,9 @@ public:
     // runs out first. Normal kernel code only, one caller.
     [[nodiscard]] bool poll(MouseEvent& out);
 
+    // Whether bytes wait for poll(). Any context.
+    [[nodiscard]] bool has_input() const { return !m_bytes.empty(); }
+
     [[nodiscard]] bool has_wheel() const { return m_decoder.wheel(); }
     [[nodiscard]] size_t dropped() const { return m_bytes.dropped(); }
 

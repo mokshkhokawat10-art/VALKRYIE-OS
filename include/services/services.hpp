@@ -9,6 +9,9 @@
 #include "console/console.hpp"
 #include "drivers/keyboard.hpp"
 #include "drivers/ps2_keyboard.hpp"
+#include "lib/span.hpp"
+#include "lib/string_view.hpp"
+#include "process/scheduler.hpp"
 #include "terminal/terminal.hpp"
 
 namespace valk::services {
@@ -23,6 +26,21 @@ struct Devices {
 
 // Starts the services. Once, after the VFS is mounted and sched::init().
 void init(const Devices& devices);
+
+// A program that sys::start_program() starts by name, as a kernel thread
+// (ROADMAP 7.1): the shell's `run`. The desktop's start menu lists the same
+// applications (kmain gives it their labels and icons).
+struct Program {
+    lib::StringView m_name;
+    lib::StringView m_description;
+    sched::ThreadEntry m_entry = nullptr;
+    bool m_graphical = false;  // needs the desktop
+};
+
+// The programs, from kmain: once, before the shell starts. The table must
+// stay valid for good (a constexpr array).
+void register_programs(lib::Span<const Program> programs);
+[[nodiscard]] lib::Span<const Program> programs();
 
 [[nodiscard]] bool ready();
 
@@ -40,5 +58,10 @@ void route_keys();
 // sys::read_line(), whose waiters it wakes. The desktop thread only; it has
 // the shape of gfx::wm::KeyHandler. A full queue drops the key.
 void deliver_key(const drivers::KeyEvent& event);
+
+// The console's screen changed size (the terminal window, ROADMAP 7.2): the
+// line being read is shown again for the new width, by the thread in
+// sys::read_line(). Any context.
+void console_resized();
 
 }  // namespace valk::services

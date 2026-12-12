@@ -14,7 +14,7 @@
 | Kernel model | Monolithic; freestanding C++20 + NASM | All subsystems share one address space: simplest to build and debug |
 | Boot | GRUB 2 → Multiboot2 → **32-bit** entry `_start` → `kmain`. After the migration, our own long-mode switch runs before `kmain` | Multiboot2 (BIOS path) enters in 32-bit protected mode with paging off. GRUB does **not** provide a 64-bit entry, so the migration adds paging and long mode to `boot/` |
 | Kernel placement | Day 1: linked and loaded at 1 MiB, paging off. x86_64: loaded at 1 MiB physical, linked at `0xFFFFFFFF80000000` | Day 1 needs no paging. The x86_64 address is required by `-mcmodel=kernel` and leaves the lower half free for user space |
-| Firmware | BIOS (SeaBIOS in QEMU) first; UEFI/OVMF is P2 | VGA text mode is available for early output |
+| Firmware | BIOS (SeaBIOS in QEMU) first; UEFI (OVMF in QEMU) through GRUB x86_64-efi since ROADMAP 7.6, same kernel entry (§3) | VGA text mode is available for early output on BIOS; UEFI needs the framebuffer |
 | Interrupt controller | 8259 PIC remapped to vectors 32–47, plus the 8254 PIT | Minimal and well documented. The APIC is P2 |
 | Output | Serial COM1 → VGA text → linear framebuffer | Serial is always available and can be scripted for automated tests |
 | C++ runtime | No exceptions, RTTI, global constructors, thread-safe statics or libstdc++. libgcc only in its no-red-zone build (§12) | No hosted runtime exists in the kernel. The linker script rejects global constructors |
@@ -339,6 +339,69 @@ routes the keyboard: from here on the desktop thread reads the keyboard driver a
 `sys::read_line()` reads the keys it forwards. If any of this fails, the console
 stays on the full screen and the shell starts as before.
 
+Day 7 (ROADMAP 7.1) completes the order without moving any step. Final order, as
+`kmain` runs it (the step numbers are the comments in `kernel/core/kmain.cpp`):
+
+| Step | What | On failure |
+|---|---|---|
+| 1 | Serial COM1, silently | no serial sink; the boot goes on |
+| 2 | Multiboot2 magic; 2b boot information (`boot::init()`) | panic, reason on serial |
+| 3 | Console: framebuffer, else VGA text | VGA text (`WARN: fb:`) |
+| 4 | Banner and boot log (`boot:` and `cpu:` lines; `boot: UEFI firmware …` on UEFI only) | — |
+| 5–7 | GDT + TSS, IDT, PIC remap (all lines masked) | — |
+| 8 | PMM, VMM, heap | panic: no kernel without memory |
+| 9 | PIT on IRQ0 | — |
+| 10 | PS/2 keyboard on IRQ1 (the handler wakes the line readers and the desktop) | warning; no shell |
+| 11 | Root ramfs + initrd | warning without a module; panic without memory |
+| 12 | RTC | warning |
+| 13 | Scheduler, services, program registry (the shell's `run`) | — |
+| — | `kmain: initialization complete`, `qemu_debug_exit()` (the boot tests end here) | — |
+| 14 | Desktop: mouse on IRQ12, window manager, terminal window, `desktop` thread, panic and thread-exit hooks, key routing. Then the shell thread and `run_idle()` | desktop: the console stays on the full screen and the mouse line is masked again; shell: none without a keyboard |
+
+Interrupts are first enabled by the first switch away from thread 0 in
+`run_idle()`. Every failure after the console is logged and the system carries
+on with less (no desktop, no mouse, no files), except memory, which panics.
+
+**UEFI (ROADMAP 7.6).** The ISO carries a GRUB loader for each platform that
+`grub-mkrescue` finds: `i386-pc` for BIOS (El Torito) and, with the
+`grub-efi-amd64-bin` package, `x86_64-efi` for UEFI (an EFI system partition image
+holding `\EFI\BOOT\BOOTX64.EFI`). Both read the same `grub.cfg` and load the same
+kernel through the same Multiboot2 header:
+
+```mermaid
+flowchart LR
+    BIOS["BIOS: El Torito boot image"] --> GPC["GRUB i386-pc"]
+    UEFI["UEFI: ESP image, BOOTX64.EFI"] --> GEFI["GRUB x86_64-efi (exits boot services)"]
+    GPC --> CFG["grub.cfg: multiboot2 /boot/valkryie.elf"]
+    GEFI --> CFG
+    CFG --> START["_start: 32-bit protected mode, paging off"]
+    START --> LM["long-mode switch, higher half, kmain"]
+```
+
+- **No UEFI entry in the kernel.** The Multiboot2 header has no EFI tags (no
+  "EFI boot services" tag, no EFI amd64 entry address), so GRUB on UEFI calls
+  `ExitBootServices()` itself and enters the kernel exactly as on BIOS: i386
+  machine state, EAX = magic, EBX = boot information. The bootstrap, the
+  long-mode switch and everything after it are the same code. A native EFI
+  application or the EFI amd64 entry tag would be a second entry path to
+  maintain, for nothing the kernel needs yet.
+- **Detection.** GRUB on UEFI adds an EFI system table tag (12, or 11 from a
+  32-bit firmware) and an EFI memory map tag (17). The parser records the
+  firmware and the system table's address (`boot::info().firmware()`,
+  `efi_system_table()`); nothing calls into the firmware (its runtime services
+  are neither mapped nor used). `sys::version()` reports the firmware, and so do
+  the shell's `version` and the About window.
+- **Display.** UEFI has no VGA text mode. GRUB's `all_video` includes the GOP
+  driver, which grants the framebuffer request of the Multiboot2 header, so the
+  console and the desktop run as on BIOS. If no framebuffer comes, the kernel
+  falls back to VGA text as before and warns that the screen may stay blank;
+  the log is on serial either way.
+- **Constraints.** The framebuffer and the boot information must lie below
+  4 GiB (the direct map's extent). The kernel is linked at a fixed 1 MiB physical
+  address; on firmware that keeps that range for itself GRUB cannot load it
+  (there is no relocation tag). Secure Boot is not supported: the GRUB image is
+  not signed. `make run-uefi` boots the ISO with OVMF from the `ovmf` package.
+
 **Boot information (ROADMAP 2.3).** The Multiboot2 information structure is parsed
 once and read by the rest of the kernel through `boot::info()`
 (`include/boot/boot_info.hpp`).
@@ -364,8 +427,10 @@ flowchart LR
   of 8. The walk stops at the end tag; running out of bytes before one is an
   error.
 - **Tags read:** command line (1), boot loader name (2), modules (3, up to 8;
-  more are counted), basic memory information (4), memory map (6), and the
-  framebuffer (8, with the RGB field layout). All other tags, known or not,
+  more are counted), basic memory information (4), memory map (6), the
+  framebuffer (8, with the RGB field layout) and, since ROADMAP 7.6, the EFI
+  system tables (11, 12) and the presence of the EFI memory map (17), which mark
+  a UEFI boot. All other tags, known or not,
   are skipped by their size and counted. A known tag too short for its fields,
   a string without its NUL inside the tag, a memory map entry size below 24 or
   not a multiple of 8, or a module ending before its start is an error
@@ -381,9 +446,7 @@ flowchart LR
   to reserve (§4). `BootInfo` lives in a global, not on the stack: it is larger
   than the 512-byte limit.
 
-UEFI note (P2): GRUB on UEFI uses the same 32-bit entry unless we add the
-Multiboot2 EFI tags, but VGA text mode does not exist there, so the
-framebuffer console is mandatory.
+UEFI boot: see "UEFI (ROADMAP 7.6)" above.
 
 ## 4. Memory management
 
@@ -751,6 +814,16 @@ stateDiagram-v2
   RSP and returns into the other thread; a new thread starts in `thread_start`,
   which calls the entry with interrupts on and then `exit_thread()`. Everything
   runs with interrupts off on one CPU, which is the scheduler's only lock.
+- **Timed waits and the exit hook (ROADMAP 7.2).** Sleepers and timed waiters
+  share one timer list. `wait_for(queue, ms)` blocks on a wait queue like
+  `wait()` but also on the timer list, and returns false when the time ran out:
+  the tick removes it from the queue, or `wake_all()` removes it from the timer
+  list, whichever comes first. The desktop thread sleeps this way between frames
+  (§10). `set_exit_hook()` installs one function that `exit_thread()` calls with
+  the ending thread's id, before the thread is gone; `kmain` installs the window
+  manager's `destroy_windows_of()`, so an application that returns without
+  closing its windows does not leave them on the screen. The hook runs on the
+  ending thread, with interrupts off, and must not block.
 - **Target (P2).** A process is an address space (its own PML4 with the shared kernel
   upper half) plus threads. Ring 3 is entered with `iretq`. `TSS.rsp0` points to the
   current thread's kernel stack. Processes are static ELF64 binaries loaded from the VFS.
@@ -1033,13 +1106,24 @@ flowchart TB
 - **Graphical applications (6.7).** Kernel threads that the desktop starts, on
   `include/sys/` only: the System Monitor (`userspace/monitor/`, `monitor::main`)
   and About (`userspace/about/`, `about::main`). Each keeps its state on its own
-  stack, so several instances can run.
+  stack, so several instances can run. The thread that creates a window owns it;
+  when the thread ends, the scheduler's exit hook closes the windows it left
+  open (§6).
+- **Programs (ROADMAP 7.1).** `kmain` registers a constant table of programs
+  (`services::register_programs()`: name, description, entry, whether it needs
+  the desktop) after `services::init()`. `sys::program_info()` lists it and
+  `sys::start_program(name, id)` spawns one as a new thread (`kUnsupported` for
+  a graphical program without the desktop, `kNoMemory` when no thread can be
+  made); `sys::gui::available()` says whether the desktop runs. The shell's
+  `programs` and `run <program>` use them, so the same applications start from
+  the terminal or from the start menu.
 - **Shell (5.2–5.5).** A kernel thread (`shell::main`, `include/shell/shell.hpp`):
   prompt `valkryie:<current directory>> ` → `sys::read_line()` (the terminal edits
   the line, §7) → tokenizer (`userspace/shell/tokenizer.hpp`, constexpr: spaces,
   double quotes, 16 arguments) → command table → builtins. Commands: `help`,
   `clear`, `echo`, `version`, `meminfo`, `uptime`, `date`, `cpuinfo`, `ps`, `sleep`,
-  `reboot`, `shutdown`/`halt`, `ls`, `cat`, `pwd`, `cd`, `mkdir`, `touch`. Errors
+  `reboot`, `shutdown`/`halt`, `ls`, `cat`, `pwd`, `cd`, `mkdir`, `touch`, and
+  since ROADMAP 7.1 `programs` and `run`. Errors
   print in red as `<command>: <subject>: <status>`.
 
 ## 10. Graphical environment architecture
@@ -1114,26 +1198,52 @@ top of it (§9).
   reads with `poll_event()` or `wait_event()` (which blocks on a wait queue). A
   window may instead have a key handler, called with its keys (the terminal).
   `destroy()` only marks a window; the desktop thread frees its buffers in
-  `reap()` between frames, so no thread ever draws into freed memory.
+  `reap()` between frames, so no thread ever draws into freed memory. Since 7.2
+  each window records its owner thread (`destroy_windows_of()` closes all of a
+  thread's windows, §6), and `launch()` refuses a new application when the
+  window table is full, with a warning in the log.
 - **Locking.** One CPU (§6): the window table, the dirty list and the queues are
   changed with interrupts off (`arch::InterruptGuard`). Drawing into a canvas
   happens inside `paint()` under the same guard, and the compositor snapshots
   the window list at the start of a frame. Only the desktop thread resizes or
   frees buffers.
-- **Desktop thread (6.3).** `gfx::desktop::run()`, every 10 ms: `wm::reap()`;
-  keys (Ctrl+Esc start menu, Alt+Tab next window, Alt+F4 close; with the menu
-  open, its keys; otherwise the focused window); mouse reports (the start menu
-  first, then the taskbar, then the window manager, then the desktop icons, with
-  double-click opening an icon); once a second, the clock and the CPU and memory
-  figures (the idle thread's share of the ticks; PMM statistics); then the frame.
-  The clock reads the RTC once a minute and adds the uptime in between.
-- **Terminal window (6.3).** `TerminalScreen` (`include/gui/terminal_screen.hpp`)
+- **Desktop thread (6.3, 7.2).** `gfx::desktop::run()`, one pass per loop:
+  `wm::reap()`; keys (Ctrl+Esc start menu, Alt+Tab next window, Alt+F4 close;
+  with the menu open, its keys; otherwise the focused window); mouse reports (the
+  start menu first, then the taskbar, then the window manager, then the desktop
+  icons, with double-click opening an icon); once a second, the clock and the CPU
+  and memory figures (the idle thread's share of the ticks; PMM statistics); the
+  terminal cursor's blink; then the frame. The clock reads the RTC once a minute
+  and adds the uptime in between.
+- **Event-driven loop (7.2).** Day 6 polled every 10 ms. Now, after a pass that
+  handled input, drew something or is dragging, the thread sleeps one frame
+  (10 ms, about 100 frames a second at most); after an idle pass it waits on the
+  display's wait queue with `sched::wait_for()` (§6) until the next timed change:
+  the next second for the clock, or the next blink while the terminal has the
+  focus. `Display::invalidate()` (an application presenting, the console writing)
+  and the keyboard and mouse IRQ handlers (`kmain`'s wrappers call
+  `desktop::wake()`) end the wait early. The check for work and the wait happen
+  with interrupts off, so a wake-up between them is not lost. An idle desktop
+  therefore runs about twice a second instead of 100 times.
+- **Terminal window (6.3, 7.2).** `TerminalScreen` (`include/gui/terminal_screen.hpp`)
   is a `console::Screen` (§7) that keeps the cells in the same `TextGrid` as the
   framebuffer screen and draws changed cells into its window's canvas, then
   presents the changed rectangle. `kmain` attaches the kernel console to it, so
-  the log and the shell run unchanged. Its size is fixed when the desktop starts
-  (up to 80×30); it can be minimized but not resized or closed. Its keys go to
-  `services::deliver_key()` (§9).
+  the log and the shell run unchanged. It starts at up to 80×30 cells; it can be
+  minimized and, since 7.2, resized (up to 240×80 cells), but not closed. Its keys
+  go to `services::deliver_key()` (§9).
+  - *Resize.* The window manager calls the window's resize handler on the desktop
+    thread, before it frees the old buffers. `TerminalScreen::resize()` takes the
+    new canvas, keeps the rows up to the cursor's (the oldest go first when there
+    are fewer rows), clears the rest, clamps the cursor and redraws; lines are
+    not re-wrapped. Then `services::console_resized()` tells the line editor,
+    which redraws the prompt and the line being edited on a fresh line.
+  - *Cursor blink.* The cursor blinks every 500 ms while the terminal has the
+    focus and is steady otherwise; any output or cursor move shows it at once and
+    restarts the period, so it never vanishes while typing.
+  - *Serialization.* Every `TerminalScreen` method and the log's `emit()` run
+    with interrupts off, and `read_line()` edits under the same guard, so the
+    log, the shell and the desktop thread never interleave inside the grid.
 - **Panic.** Once the desktop owns the screen, nothing redraws the terminal window
   after a panic. `kmain` installs a panic hook (`core::set_panic_hook()`) that
   puts the console back on the whole framebuffer before the report is written.

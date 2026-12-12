@@ -3,8 +3,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "gui/window_manager.hpp"
 #include "interrupts/irq.hpp"
+#include "lib/span.hpp"
 #include "process/scheduler.hpp"
+#include "services/services.hpp"
 #include "sys/process.hpp"
 
 namespace valk::sys {
@@ -57,4 +60,53 @@ Status thread_info(size_t index, ThreadInfo& out) {
     return Status::kOk;
 }
 
+Status program_info(size_t index, ProgramInfo& out) {
+    const lib::Span<const services::Program> programs = services::programs();
+    if (index >= programs.size()) {
+        return Status::kNotFound;
+    }
+    const services::Program& program = programs[index];
+    copy_string(program.m_name, out.m_name);
+    copy_string(program.m_description, out.m_description);
+    out.m_graphical = program.m_graphical;
+    return Status::kOk;
+}
+
+Status start_program(lib::StringView name, ThreadId& out) {
+    for (const services::Program& program : services::programs()) {
+        if (!(program.m_name == name)) {
+            continue;
+        }
+        if (program.m_graphical && !gfx::wm::ready()) {
+            return Status::kUnsupported;
+        }
+        sched::ThreadId id = 0;
+        if (program.m_entry == nullptr ||
+            !sched::spawn(program.m_name, program.m_entry, nullptr, id)) {
+            return Status::kNoMemory;
+        }
+        out = id;
+        return Status::kOk;
+    }
+    return Status::kNotFound;
+}
+
 }  // namespace valk::sys
+
+namespace valk::services {
+
+namespace {
+
+constinit lib::Span<const Program> program_table;
+
+}  // namespace
+
+void register_programs(lib::Span<const Program> programs) {
+    program_table = programs;
+}
+
+lib::Span<const Program> programs() {
+    return program_table;
+}
+
+}  // namespace valk::services

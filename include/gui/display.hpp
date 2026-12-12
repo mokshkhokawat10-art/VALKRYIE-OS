@@ -21,6 +21,7 @@
 #include "gui/dirty_region.hpp"
 #include "gui/geometry.hpp"
 #include "gui/surface.hpp"
+#include "process/scheduler.hpp"
 
 namespace valk::gfx {
 
@@ -55,6 +56,14 @@ public:
     // Interrupts are off inside.
     void take_dirty(DirtyRegion& out);
 
+    // Whether anything is waiting to be drawn.
+    [[nodiscard]] bool has_dirty() const;
+
+    // The desktop thread sleeps here between frames (ROADMAP 7.2): invalidate()
+    // and wake() end the sleep. wake() is for input; any context.
+    [[nodiscard]] sched::WaitQueue& waiters() { return m_waiters; }
+    void wake();
+
     // Copies `rect` of the back buffer to the framebuffer. The desktop thread only.
     void present(const Rect& rect);
 
@@ -63,6 +72,7 @@ private:
     Surface m_back;
     uint64_t m_back_bytes = 0;
     DirtyRegion m_dirty;
+    sched::WaitQueue m_waiters;
 };
 
 }  // namespace valk::gfx

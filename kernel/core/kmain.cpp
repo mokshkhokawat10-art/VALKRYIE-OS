@@ -84,6 +84,31 @@ constexpr valk::gfx::desktop::App kDesktopApps[] = {
     {"about", "About VALKRYIE", "About", valk::gfx::Icon::kAbout, &valk::about::main},
 };
 
+// The same applications for the shell's `run` (ROADMAP 7.1).
+constexpr valk::services::Program kPrograms[] = {
+    {"monitor", "System Monitor: CPU load, memory, threads", &valk::monitor::main, true},
+    {"about", "About VALKRYIE OS: version and build", &valk::about::main, true},
+};
+
+// The input IRQ handlers: the driver's (through the services for the
+// keyboard, which wake sys::read_line()), then a wake-up of the desktop
+// thread, which sleeps between frames when nothing happens (ROADMAP 7.2).
+void on_keyboard_irq(void* keyboard_driver) {
+    valk::services::keyboard_irq(keyboard_driver);
+    valk::gfx::desktop::wake();
+}
+
+void on_mouse_irq(void* mouse_driver) {
+    valk::drivers::ps2::Mouse::irq_handler(mouse_driver);
+    valk::gfx::desktop::wake();
+}
+
+// The scheduler's exit hook once the desktop runs: an application that ends
+// without closing its windows does not leave them behind (ROADMAP 7.2).
+void close_windows_of(valk::sched::ThreadId thread) {
+    static_cast<void>(valk::gfx::wm::destroy_windows_of(thread));
+}
+
 // kmain registers fewer sinks than log::kMaxSinks, so a full registry is a bug.
 void attach_sink(valk::log::Sink& sink) {
     const bool attached = valk::log::add_sink(sink);
@@ -193,7 +218,7 @@ bool start_keyboard() {
         return false;
     }
     const irq::Status registered =
-        irq::register_handler(irq::kKeyboard, &valk::services::keyboard_irq, &keyboard);
+        irq::register_handler(irq::kKeyboard, &on_keyboard_irq, &keyboard);
     VALK_ASSERT(registered == irq::Status::kOk, "irq: the keyboard line is taken");
     const irq::Status unmasked = irq::unmask(irq::kKeyboard);
     VALK_ASSERT(unmasked == irq::Status::kOk, "irq: cannot unmask the keyboard line");
@@ -311,14 +336,24 @@ bool start_mouse() {
         log::warn("mouse: %s, no pointer", ps2::status_name(status));
         return false;
     }
-    const irq::Status registered =
-        irq::register_handler(irq::kMouse, &ps2::Mouse::irq_handler, &mouse);
+    const irq::Status registered = irq::register_handler(irq::kMouse, &on_mouse_irq, &mouse);
     VALK_ASSERT(registered == irq::Status::kOk, "irq: the mouse line is taken");
     const irq::Status unmasked = irq::unmask(irq::kMouse);
     VALK_ASSERT(unmasked == irq::Status::kOk, "irq: cannot unmask the mouse line");
     log::info("mouse: PS/2 mouse on IRQ%u, %s", irq::kMouse,
               mouse.has_wheel() ? StringView{"with wheel"} : StringView{"3 buttons"});
     return true;
+}
+
+// Without the desktop nothing reads the mouse: its line is masked again, so
+// that its interrupts do not keep arriving for nothing.
+void stop_mouse(bool mouse_ok) {
+    if (!mouse_ok) {
+        return;
+    }
+    const valk::irq::Status masked = valk::irq::mask(valk::irq::kMouse);
+    VALK_ASSERT(masked == valk::irq::Status::kOk, "irq: cannot mask the mouse line");
+    valk::log::info("mouse: line masked, the desktop did not start");
 }
 
 // Once the desktop has the display, a panic would be written into the
@@ -359,12 +394,14 @@ void start_desktop(bool on_framebuffer, bool keyboard_ok) {
     config.m_mouse = mouse_ok ? &mouse : nullptr;
     config.m_console = &kernel_console;
     config.m_terminal_keys = &services::deliver_key;
+    config.m_terminal_resized = &services::console_resized;
     config.m_reboot = &desktop_reboot;
     config.m_shutdown = &desktop_shutdown;
     config.m_apps = lib::Span<const gfx::desktop::App>{kDesktopApps};
     if (const gfx::desktop::Status status = gfx::desktop::init(framebuffer, config);
         status != gfx::desktop::Status::kOk) {
         log::warn("desktop: %s; staying on the text console", gfx::desktop::status_name(status));
+        stop_mouse(mouse_ok);
         return;
     }
     const gfx::desktop::Info info = gfx::desktop::info();
@@ -376,9 +413,11 @@ void start_desktop(bool on_framebuffer, bool keyboard_ok) {
         // The console is in a window nothing will draw: back to the screen.
         restore_console_on_panic();
         log::error("desktop: no memory for its thread; staying on the text console");
+        stop_mouse(mouse_ok);
         return;
     }
     core::set_panic_hook(&restore_console_on_panic);
+    sched::set_exit_hook(&close_windows_of);
     if (keyboard_ok) {
         services::route_keys();
     }
@@ -499,6 +538,11 @@ extern "C" void kmain(uint32_t magic, uint32_t boot_info_phys) {
                   screen_base.value(), framebuffer_screen.columns(), framebuffer_screen.rows());
     } else {
         log::warn("fb: %s, console on VGA text", framebuffer_problem);
+        if (boot::info().firmware() == boot::Firmware::kUefi) {
+            // UEFI machines need not decode the legacy VGA text buffer at all.
+            log::warn("vga: booted by UEFI firmware, the VGA text screen may not show; "
+                      "the log is on serial");
+        }
         log::info("vga: %ux%u text, buffer at phys 0x%08X, virt 0x%08X", drivers::vga::kColumns,
                   drivers::vga::kRows, drivers::vga::kTextBufferPhys.value(),
                   screen_base.value());
@@ -554,6 +598,7 @@ extern "C" void kmain(uint32_t magic, uint32_t boot_info_phys) {
     sched::init();
     services::init(services::Devices{&kernel_console, &::terminal,
                                      keyboard_ok ? &keyboard : nullptr});
+    services::register_programs(kPrograms);
     log::info("sched: round-robin, %u ms quantum; services ready", sched::kQuantumTicks * 1000 /
                                                                      timer::kTickHz);
 

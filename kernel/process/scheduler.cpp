@@ -29,11 +29,15 @@ struct Thread {
     mm::VirtRange m_stack;  // from mm::stacks, except thread 0's
     ThreadEntry m_entry = nullptr;
     void* m_arg = nullptr;
-    uint64_t m_wake_tick = 0;    // kSleeping: the tick to wake at
+    uint64_t m_wake_tick = 0;    // on the timer list: the tick to wake at
     uint64_t m_cpu_ticks = 0;    // ticks that found it running
     uint32_t m_irq_nesting = 0;  // irq::nesting() while it is switched out
-    Thread* m_next = nullptr;      // the run queue, a wait queue, the sleepers or the zombies
-    Thread* m_all_next = nullptr;  // every thread, in creation order
+    Thread* m_next = nullptr;        // the run queue, a wait queue or the zombies
+    Thread* m_timer_next = nullptr;  // the timer list: sleep_ms() and wait_for()
+    Thread* m_all_next = nullptr;    // every thread, in creation order
+    WaitQueue* m_waiting_on = nullptr;  // kBlocked: the queue it is on
+    bool m_on_timer = false;            // on the timer list
+    bool m_timed_out = false;           // wait_for() ended by its timeout
 };
 
 namespace {
@@ -62,12 +66,33 @@ void push(Queue& queue, Thread* thread) {
     return thread;
 }
 
+// Takes `thread` out of `queue`, wherever it is in it.
+void remove(Queue& queue, Thread* thread) {
+    Thread* previous = nullptr;
+    for (Thread* t = queue.m_head; t != nullptr; previous = t, t = t->m_next) {
+        if (t != thread) {
+            continue;
+        }
+        if (previous != nullptr) {
+            previous->m_next = t->m_next;
+        } else {
+            queue.m_head = t->m_next;
+        }
+        if (queue.m_tail == t) {
+            queue.m_tail = previous;
+        }
+        t->m_next = nullptr;
+        return;
+    }
+}
+
 // Thread 0: kmain on the boot stack, then the idle thread.
 constinit Thread boot_thread;
 constinit Thread* current = nullptr;
 constinit Queue run_queue;
-constinit Thread* sleepers = nullptr;  // unsorted: there are few threads
-constinit Queue zombies;               // finished, their stacks not yet freed
+constinit Thread* timer_list = nullptr;  // unsorted: there are few threads
+constinit Queue zombies;                 // finished, their stacks not yet freed
+constinit ExitHook exit_hook = nullptr;
 constinit Thread* all_head = nullptr;
 constinit Thread* all_tail = nullptr;
 constinit ThreadId next_id = 1;
@@ -120,17 +145,44 @@ void schedule() {
     switch_to(next);
 }
 
-void wake_sleepers(uint64_t now) {
-    Thread** link = &sleepers;
+void add_timer(Thread* thread, uint64_t ms) {
+    thread->m_wake_tick = timer::ticks() + timer::ticks_for_ms(ms) + 1;
+    thread->m_timer_next = timer_list;
+    timer_list = thread;
+    thread->m_on_timer = true;
+}
+
+void remove_timer(Thread* thread) {
+    for (Thread** link = &timer_list; *link != nullptr; link = &(*link)->m_timer_next) {
+        if (*link == thread) {
+            *link = thread->m_timer_next;
+            break;
+        }
+    }
+    thread->m_timer_next = nullptr;
+    thread->m_on_timer = false;
+}
+
+// Readies the threads whose time has come: sleepers, and timed waiters, which
+// leave their wait queue as if woken, with m_timed_out set.
+void wake_timers(uint64_t now) {
+    Thread** link = &timer_list;
     while (*link != nullptr) {
         Thread* const thread = *link;
-        if (thread->m_wake_tick <= now) {
-            *link = thread->m_next;
-            thread->m_state = ThreadState::kReady;
-            push(run_queue, thread);
-        } else {
-            link = &thread->m_next;
+        if (thread->m_wake_tick > now) {
+            link = &thread->m_timer_next;
+            continue;
         }
+        *link = thread->m_timer_next;
+        thread->m_timer_next = nullptr;
+        thread->m_on_timer = false;
+        if (thread->m_waiting_on != nullptr) {
+            remove(*thread->m_waiting_on, thread);
+            thread->m_waiting_on = nullptr;
+            thread->m_timed_out = true;
+        }
+        thread->m_state = ThreadState::kReady;
+        push(run_queue, thread);
     }
 }
 
@@ -140,7 +192,7 @@ void on_tick() {
         return;
     }
     ++current->m_cpu_ticks;
-    wake_sleepers(timer::ticks());
+    wake_timers(timer::ticks());
     if (current == idle_thread()) {
         if (run_queue.m_head != nullptr) {
             schedule();
@@ -280,6 +332,9 @@ void run_idle() {
 void exit_thread() {
     arch::disable_interrupts();
     VALK_ASSERT(current != idle_thread(), "sched: thread 0 cannot exit");
+    if (exit_hook != nullptr) {
+        exit_hook(current->m_id);
+    }
     current->m_state = ThreadState::kTerminated;
     push(zombies, current);
     schedule();
@@ -302,10 +357,8 @@ void sleep_ms(uint64_t ms) {
     }
     VALK_ASSERT(!irq::in_interrupt(), "sched: sleep_ms() in an interrupt handler");
     const arch::InterruptGuard guard;
-    current->m_wake_tick = timer::ticks() + timer::ticks_for_ms(ms) + 1;
     current->m_state = ThreadState::kSleeping;
-    current->m_next = sleepers;
-    sleepers = current;
+    add_timer(current, ms);
     schedule();
 }
 
@@ -314,16 +367,39 @@ void wait(WaitQueue& queue) {
     VALK_ASSERT(!arch::interrupts_enabled(), "sched: wait() with interrupts on");
     VALK_ASSERT(!irq::in_interrupt(), "sched: wait() in an interrupt handler");
     current->m_state = ThreadState::kBlocked;
+    current->m_waiting_on = &queue;
     push(queue, current);
     schedule();
+}
+
+bool wait_for(WaitQueue& queue, uint64_t ms) {
+    VALK_ASSERT(started && current != idle_thread(), "sched: wait_for() outside a thread");
+    VALK_ASSERT(!arch::interrupts_enabled(), "sched: wait_for() with interrupts on");
+    VALK_ASSERT(!irq::in_interrupt(), "sched: wait_for() in an interrupt handler");
+    current->m_state = ThreadState::kBlocked;
+    current->m_waiting_on = &queue;
+    current->m_timed_out = false;
+    push(queue, current);
+    add_timer(current, ms);
+    schedule();
+    return !current->m_timed_out;
 }
 
 void wake_all(WaitQueue& queue) {
     const arch::InterruptGuard guard;
     while (Thread* const thread = pop(queue)) {
+        if (thread->m_on_timer) {
+            remove_timer(thread);  // a timed wait woken in time
+        }
+        thread->m_waiting_on = nullptr;
         thread->m_state = ThreadState::kReady;
         push(run_queue, thread);
     }
+}
+
+void set_exit_hook(ExitHook hook) {
+    const arch::InterruptGuard guard;
+    exit_hook = hook;
 }
 
 ThreadId current_id() {

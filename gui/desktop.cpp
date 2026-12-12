@@ -286,8 +286,7 @@ void update_info_text() {
 }
 
 // Once a second: new texts, and the tray redrawn if they changed.
-void update_status() {
-    const uint64_t now = timer::uptime_ms();
+void update_status(uint64_t now) {
     const uint64_t second = now / 1000;
     if (second == last_second) {
         return;
@@ -469,10 +468,11 @@ void compose(const Rect& clip) {
     draw_cursor(back, cursor);
 }
 
-void render_frame() {
+// Draws what is dirty; false if nothing was.
+bool render_frame() {
     display.take_dirty(frame_region);
     if (frame_region.empty()) {
-        return;
+        return false;
     }
     wm::prepare_frame();
     refresh_task_list();
@@ -482,6 +482,7 @@ void render_frame() {
     for (size_t i = 0; i < frame_region.size(); ++i) {
         display.present(frame_region[i]);
     }
+    return true;
 }
 
 // ---- Actions ------------------------------------------------------------------------
@@ -522,9 +523,14 @@ void select_icon(int32_t icon) {
 }
 
 void launch(const App& app) {
+    if (wm::open_window_count() >= wm::kMaxWindows) {
+        log::warn("desktop: cannot start \"%s\": %u windows are open already", app.m_name,
+                  wm::kMaxWindows);
+        return;
+    }
     sched::ThreadId id = 0;
     if (app.m_entry == nullptr || !sched::spawn(app.m_name, app.m_entry, nullptr, id)) {
-        log::warn("desktop: cannot start \"%s\": no thread", app.m_name);
+        log::warn("desktop: cannot start \"%s\": no memory for its thread", app.m_name);
     }
 }
 
@@ -614,14 +620,18 @@ void handle_key(const drivers::KeyEvent& event) {
     wm::deliver_key(event);
 }
 
-void process_keyboard() {
+// Handles every queued key; true if there was one.
+bool process_keyboard() {
     if (the_config.m_keyboard == nullptr) {
-        return;
+        return false;
     }
+    bool any = false;
     drivers::KeyEvent event;
     while (the_config.m_keyboard->poll(event)) {
         handle_key(event);
+        any = true;
     }
+    return any;
 }
 
 // ---- Mouse --------------------------------------------------------------------------
@@ -713,12 +723,15 @@ void route_pointer(const wm::Pointer& p) {
     return value < low ? low : (value > high ? high : value);
 }
 
-void process_mouse() {
+// Handles every complete mouse report; true if there was one.
+bool process_mouse() {
     if (the_config.m_mouse == nullptr) {
-        return;
+        return false;
     }
+    bool any = false;
     drivers::MouseEvent event;
     while (the_config.m_mouse->poll(event)) {
+        any = true;
         const Point old = cursor;
         cursor.m_x = clamp(cursor.m_x + accelerate(event.m_dx), 0, screen.m_width - 1);
         cursor.m_y = clamp(cursor.m_y + accelerate(event.m_dy), 0, screen.m_height - 1);
@@ -736,11 +749,53 @@ void process_mouse() {
         }
         route_pointer(pointer);
     }
+    return any;
+}
+
+// ---- Waiting ----------------------------------------------------------------------------
+
+// Whether input waits in a driver's queue. Interrupts off.
+[[nodiscard]] bool input_waiting() {
+    return (the_config.m_keyboard != nullptr && the_config.m_keyboard->has_input()) ||
+           (the_config.m_mouse != nullptr && the_config.m_mouse->has_input());
+}
+
+// Milliseconds until the next timed change: the clock's next second, or the
+// text cursor's next blink while the terminal window has the focus.
+[[nodiscard]] uint64_t next_timed_change(uint64_t now) {
+    uint64_t wait = 1000 - now % 1000;
+    if (wm::focused() == terminal_window) {
+        const uint64_t blink = terminal_screen.next_blink_ms(now);
+        wait = blink < wait ? blink : wait;
+    }
+    return wait;
+}
+
+// Sleeps until input arrives, something is invalidated, or `ms` pass. The
+// check and the sleep happen with interrupts off, so a wake-up between them
+// is not lost (Display::wake() from the input IRQs, invalidate() from any thread).
+void wait_for_work(uint64_t ms) {
+    arch::disable_interrupts();
+    if (!display.has_dirty() && !input_waiting()) {
+        static_cast<void>(sched::wait_for(display.waiters(), ms));
+    }
+    arch::enable_interrupts();
+}
+
+// ---- The terminal window ------------------------------------------------------------
+
+// Its wm::ResizeHandler: the text re-laid out, then the shell's line shown again.
+void terminal_resized(wm::WindowHandle, Point size) {
+    terminal_screen.resize(size);
+    if (the_config.m_terminal_resized != nullptr) {
+        the_config.m_terminal_resized();
+    }
 }
 
 // ---- Start-up -------------------------------------------------------------------------
 
 // The terminal window: up to 80 x 30 cells, as many as fit, right of the icons.
+// It can be moved, resized, maximized and minimized, but not closed.
 [[nodiscard]] bool create_terminal() {
     const int32_t chrome_width = 2 * kBorder + 2 * TerminalScreen::kPadding;
     const int32_t chrome_height = 2 * kBorder + kTitleBarHeight + 2 * TerminalScreen::kPadding;
@@ -768,10 +823,11 @@ void process_mouse() {
     spec.m_y = y;
     spec.m_width = client.m_x;
     spec.m_height = client.m_y;
-    spec.m_flags = wm::kFlagMinimizable;
+    spec.m_flags = wm::kFlagMinimizable | wm::kFlagResizable;
     spec.m_background = kTerminalBackground;
     spec.m_icon = Icon::kTerminal;
     spec.m_key_handler = the_config.m_terminal_keys;
+    spec.m_resize_handler = &terminal_resized;
     if (wm::create(spec, terminal_window) != wm::Status::kOk) {
         return false;
     }
@@ -839,6 +895,12 @@ bool ready() {
     return initialized;
 }
 
+void wake() {
+    if (initialized) {
+        display.wake();
+    }
+}
+
 void run(void*) {
     if (!initialized) {
         return;
@@ -846,11 +908,19 @@ void run(void*) {
     display.invalidate_all();
     for (;;) {
         wm::reap();
-        process_keyboard();
-        process_mouse();
-        update_status();
-        render_frame();
-        sched::sleep_ms(kFrameMs);
+        const bool keys = process_keyboard();
+        const bool pointer = process_mouse();
+        const uint64_t now = timer::uptime_ms();
+        update_status(now);
+        terminal_screen.update_cursor(now, wm::focused() == terminal_window);
+        const bool drew = render_frame();
+        if (keys || pointer || drew || wm::has_capture()) {
+            // Busy: at most one frame per tick, so a stream of input or of
+            // window updates cannot take the CPU from the threads behind them.
+            sched::sleep_ms(kFrameMs);
+        } else {
+            wait_for_work(next_timed_change(now));
+        }
     }
 }
 

@@ -1,5 +1,7 @@
 #include "core/log.hpp"
 
+#include "arch/x86/cpu.hpp"
+
 namespace valk::log {
 
 namespace {
@@ -9,11 +11,14 @@ constinit Sink* sinks[kMaxSinks] = {};
 constinit Level threshold = kDefaultMinLevel;
 constinit bool at_line_start = true;
 
-// Every piece of output goes through here.
+// Every piece of output goes through here, with interrupts off: the sinks
+// (the console above all) are not safe against a thread switch or an
+// interrupt handler's log line in the middle of a write (ROADMAP 7.2).
 void emit(Level level, lib::StringView text) {
     if (text.empty()) {
         return;
     }
+    const arch::InterruptGuard guard;
     for (Sink* const sink : sinks) {
         if (sink != nullptr) {
             sink->write(level, text);

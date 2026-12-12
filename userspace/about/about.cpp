@@ -77,6 +77,7 @@ void draw(Window window, bool button_hot) {
         row("Architecture", view_of(version.m_architecture, sizeof(version.m_architecture)));
         row("Compiler", view_of(version.m_compiler, sizeof(version.m_compiler)));
         row("Built", view_of(version.m_build_date, sizeof(version.m_build_date)));
+        row("Firmware", view_of(version.m_firmware, sizeof(version.m_firmware)));
     } else {
         row("Version", "unavailable");
     }

@@ -124,6 +124,10 @@ struct IconOp {
 
 }  // namespace
 
+bool available() {
+    return wm::ready();
+}
+
 Status create_window(const WindowSpec& spec, Window& out) {
     wm::WindowSpec request;
     request.m_title = lib::StringView{spec.m_title, length_of(spec.m_title, kMaxTitle)};

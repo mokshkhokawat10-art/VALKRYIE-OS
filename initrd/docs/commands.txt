@@ -11,9 +11,16 @@ System
   date               date and time from the CMOS real-time clock
   cpuinfo            processor vendor, model and features
   ps                 kernel threads, their state and CPU time
+  programs           the programs that run can start
+  run <program>      start a program: monitor (System Monitor), about
   sleep <ms>         wait; other threads keep running
   reboot             restart the machine
   shutdown, halt     power off (QEMU, Bochs, VirtualBox), or halt
+
+Desktop (graphical mode)
+  Ctrl+Esc           open or close the start menu
+  Alt+Tab            focus the next window
+  Alt+F4             close the focused application window
 
 Files
   ls [path]...       list directories

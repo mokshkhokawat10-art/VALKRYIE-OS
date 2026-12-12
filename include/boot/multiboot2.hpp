@@ -66,6 +66,11 @@ inline constexpr size_t kModuleEndOffset = 12;
 inline constexpr size_t kModuleStringOffset = 16;
 
 // Basic memory information: u32 mem_lower, u32 mem_upper, in KiB.
+// EFI 32- and 64-bit system table tags: the table's physical address.
+inline constexpr size_t kEfiPointerOffset = 8;
+inline constexpr size_t kEfi32SystemTableSize = 12;
+inline constexpr size_t kEfi64SystemTableSize = 16;
+
 inline constexpr size_t kMemLowerOffset = 8;
 inline constexpr size_t kMemUpperOffset = 12;
 inline constexpr size_t kBasicMemoryInfoSize = 16;

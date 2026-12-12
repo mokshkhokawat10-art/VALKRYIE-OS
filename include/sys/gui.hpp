@@ -146,7 +146,11 @@ struct Event {
     int32_t m_height = 0;
 };
 
-// A window on top, with the focus. kInvalidArgument for a size outside 1 to
+// Whether the desktop runs, so that windows can be created.
+[[nodiscard]] bool available();
+
+// A window on top, with the focus. The calling thread owns it: the window
+// closes when the thread ends (ROADMAP 7.2). kInvalidArgument for a size outside 1 to
 // the screen's size; kTooManyHandles when the desktop has no window left;
 // kNoMemory without memory for its buffers.
 [[nodiscard]] Status create_window(const WindowSpec& spec, Window& out);

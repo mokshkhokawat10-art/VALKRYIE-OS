@@ -56,4 +56,20 @@ void sleep_ms(uint64_t ms);
 // kNotFound past the last.
 [[nodiscard]] Status thread_info(size_t index, ThreadInfo& out);
 
+// Programs that start_program() can run (ROADMAP 7.1): for now the graphical
+// applications in userspace/, each a new kernel thread.
+struct ProgramInfo {
+    char m_name[24] = {};
+    char m_description[48] = {};
+    bool m_graphical = false;  // needs the desktop
+};
+
+// Program number `index` (0 first). kNotFound past the last.
+[[nodiscard]] Status program_info(size_t index, ProgramInfo& out);
+
+// Starts program `name`; the new thread's id in `out`. kNotFound for no such
+// program, kUnsupported for a graphical one without the desktop, kNoMemory
+// when no thread can be created.
+[[nodiscard]] Status start_program(lib::StringView name, ThreadId& out);
+
 }  // namespace valk::sys

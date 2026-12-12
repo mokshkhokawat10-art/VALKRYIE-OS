@@ -34,6 +34,8 @@ in the `Ubuntu-24.04` distro. From Windows, prefix commands with
 | `make` | Build `build/valkryie.elf` |
 | `make iso` | Build `build/valkryie.iso`; checks the Multiboot2 header with `grub-file` |
 | `make run` | Boot in QEMU (window via WSLg, serial on stdio; CPU model `QEMU_CPU`, default `qemu64`). Blocks: do not use it for automated checks |
+| `make run-uefi` | The same ISO under UEFI firmware (OVMF, package `ovmf`). Needs GRUB's `x86_64-efi` platform (package `grub-efi-amd64-bin`) in the ISO. Blocks like `make run` |
+| `make release` | Clean release build into `build/release/valkryie-<version>-x86_64/`: ISO, kernel with symbols, README, BUILDINFO, SHA256SUMS (`scripts/release.sh`, docs/RELEASE.md). `REQUIRE_UEFI=1` fails without the UEFI loader |
 | `make debug` | QEMU paused with a GDB stub on `:1234`; prints the GDB command to use |
 | `make test` | `check-i686` and `check-x86_64`, then the headless boot tests (`tests/boot/boot_test.sh`), each boot test once per CPU model in `TEST_CPUS` (default `qemu64 qemu32`); exit 0 only if all pass |
 | `make check-x86_64` | Compile every kernel C++ source (to objects, never linked), every header in `include/` on its own and the compile-time tests with the x86_64 flags |

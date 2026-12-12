@@ -6,6 +6,7 @@
 
 #include "arch/x86/cpu.hpp"
 #include "arch/x86/cpuid.hpp"
+#include "boot/boot_info.hpp"
 #include "core/log.hpp"
 #include "core/version.hpp"
 #include "drivers/power.hpp"
@@ -98,6 +99,7 @@ Status version(VersionInfo& out) {
     copy_string(kArchitecture, out.m_architecture);
     copy_string(kCompiler, out.m_compiler);
     copy_string(kBuildDate, out.m_build_date);
+    copy_string(boot::firmware_name(boot::info().firmware()), out.m_firmware);
     return Status::kOk;
 }
 

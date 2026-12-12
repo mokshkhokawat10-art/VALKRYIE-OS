@@ -32,7 +32,8 @@ Canonical repository: **`/home/moksh/VALKRYIE-OS`** in the `Ubuntu-24.04` distro
 | Git (WSL / Windows) | Version control | ≥ 2.30 | 2.43.0 / 2.55.0.windows.4 | apt / Git for Windows | ✅ |
 | VS Code | IDE | ≥ 1.80 | 1.149.0, with `ms-vscode.cpptools` | Windows | ✅ |
 | VS Code WSL extension | Edit and build inside WSL (ROADMAP 1.8) | any | `ms-vscode-remote.remote-wsl` not installed | Windows | ❌ Pending |
-| `grub-efi-amd64-bin`, `ovmf` | UEFI boot testing (ROADMAP 7.6, P2) | — | Not installed; available (GRUB 2.12, OVMF 2024.02) | apt | ⚪ Later |
+| `grub-efi-amd64-bin` (GRUB `x86_64-efi` modules) | UEFI loader on the ISO (`make iso`, `make release`; ROADMAP 7.6) | 2.12 | Not installed (checked 2026-12-12: `/usr/lib/grub/` has only `i386-pc`); without it the ISO boots on BIOS only | apt | ❌ Needed for UEFI |
+| `ovmf` | UEFI firmware for QEMU (`make run-uefi`) | any | 2024.02, `/usr/share/OVMF/OVMF_CODE_4M.fd` and `OVMF_VARS_4M.fd` (checked 2026-12-12) | apt | ✅ |
 
 Windows MinGW tools (`gcc.exe`, `nasm.exe`, `gdb.exe`) are visible in WSL through the
 appended Windows `PATH`, but only with the `.exe` suffix, so they never shadow the

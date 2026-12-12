@@ -40,6 +40,7 @@ struct VersionInfo {
     char m_architecture[32] = {};  // "x86_64, 64-bit long mode"
     char m_compiler[48] = {};      // the compiler that built the kernel
     char m_build_date[24] = {};    // "Dec 11 2026 12:34:56"
+    char m_firmware[8] = {};       // what booted it: "BIOS" or "UEFI"
 };
 
 [[nodiscard]] Status version(VersionInfo& out);

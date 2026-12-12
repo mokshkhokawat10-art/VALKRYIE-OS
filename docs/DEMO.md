@@ -1,0 +1,114 @@
+# VALKRYIE OS — Demonstration script
+
+A guided tour of about ten minutes (ROADMAP 7.5). It follows what the code is
+written to do; Days 3–7 have not yet been booted, so rehearse it once before
+showing it, and note any difference in ROADMAP.md.
+
+**What to expect at each step is in the right-hand column.** Log lines are quoted
+as the kernel prints them; `…` stands for values that vary.
+
+## Setup
+
+In WSL, from the repository:
+
+```bash
+export PATH="$HOME/opt/cross/bin:$PATH"
+make clean iso           # "iso: build/valkryie.iso boots on BIOS ..." at the end
+```
+
+Arrange two windows side by side: the terminal (it shows the serial log) and the
+QEMU window. Under WSLg the QEMU window can open behind others.
+
+## 1. Boot and kernel initialization (2 min)
+
+| Do | Show |
+|---|---|
+| `make run` | QEMU opens; GRUB's menu stays hidden (`timeout=0`) and the kernel starts at once |
+| Point at the terminal | The serial log, line by line, the same lines as on the screen: the banner (`VALKRYIE OS 0.1.0` and, right-aligned, `x86_64, 64-bit long mode`), then each subsystem as `kmain` brings it up |
+| Walk through the log | `boot:` the loader, command line and memory map → `fb:` the 1024×768 framebuffer → `cpu: long mode present` → `gdt:`, `idt:`, `irq:` (CPU tables, PIC) → `pmm:`, `vmm:`, `heap:` (memory) → `timer:` → `kbd:` → `vfs:` (initrd unpacked) → `rtc:` → `sched:` → `kmain: initialization complete` → `mouse:` → `desktop: 1024x768, back buffer … KiB, terminal …x…` |
+| Explain | GRUB enters in 32-bit protected mode; the kernel's own bootstrap builds page tables, enters long mode and jumps to the higher half before any C++ runs (ARCHITECTURE.md §3) |
+
+## 2. Graphical desktop (1 min)
+
+| Do | Show |
+|---|---|
+| Point at the QEMU window | Gradient wallpaper with the logo; desktop icons (Terminal, Monitor, About, Shut down) on the left; the taskbar at the bottom: Start button, a button per window, CPU and RAM use, the clock |
+| Wait a second | The clock and the CPU/RAM figures update once a second |
+| Explain | Everything is composed in a back buffer and only changed rectangles are copied to the screen; when nothing changes, the desktop thread sleeps instead of polling |
+
+## 3. Terminal and shell (2 min)
+
+| Do | Show |
+|---|---|
+| Click into the Terminal window | Focused title bar (accent colour); the cursor blinks |
+| `help` | The command list |
+| `version` | Name, version, architecture, build date, compiler, and `booted through BIOS firmware` |
+| `meminfo` | Physical memory and heap use |
+| `ps` | Threads: `idle`, `desktop`, `shell` (this shell) … |
+| `ls /` then `cat /etc/motd` | Files from the initrd, in a RAM filesystem |
+| Press Up twice, Enter | Line history |
+| `programs` | `monitor` and `about` |
+
+## 4. System Monitor (1 min)
+
+| Do | Show |
+|---|---|
+| `run monitor` in the terminal | `monitor started as thread …`; the System Monitor window opens on top and takes the focus |
+| Point at it | CPU load, memory and the thread list, refreshed live |
+| `sleep 3000` in the terminal (click it first) | CPU use stays low: sleeping threads use no CPU |
+
+## 5. Start menu and About (1 min)
+
+| Do | Show |
+|---|---|
+| Click Start (or press Ctrl+Esc) | The start menu: Terminal, System Monitor, About VALKRYIE, then Restart and Shut down |
+| Choose "About VALKRYIE" | The About window: name and version, architecture, compiler, build date, firmware |
+| Double-click the About desktop icon | A second About window: applications are threads, so several can run |
+
+## 6. Window management (2 min)
+
+| Do | Show |
+|---|---|
+| Drag a title bar | The window moves live, over the others |
+| Click a window behind | It comes to the front and takes the focus |
+| Drag the terminal's lower-right corner | An outline follows the mouse; on release the terminal re-lays its text for the new size and redraws the prompt |
+| Type in the resized terminal | Long lines wrap at the new width |
+| Double-click a title bar | Maximize; again to restore |
+| Minimize button, then its taskbar button | The window hides and comes back |
+| Alt+Tab, several times | Focus cycles through the windows |
+| Alt+F4 on an About window, or its close button | It closes; its thread ends (`ps` no longer lists it) |
+
+## 7. Keyboard and mouse (1 min)
+
+| Do | Show |
+|---|---|
+| Move the mouse over a title-bar button | Hover feedback |
+| Type fast in the terminal, Backspace, Left/Right, Home/End | The line editor keeps up; the cursor stays visible while typing and blinks when idle |
+| Click another window | The terminal's cursor stops blinking (no focus) and stays shown |
+
+## 8. Text console and shutdown (1 min)
+
+| Do | Show |
+|---|---|
+| Start menu → Restart | QEMU reboots into GRUB |
+| Hold Shift while GRUB starts, choose "VALKRYIE OS (text console)" | The same kernel with `nodesktop`: the log says `desktop: not started ("nodesktop" on the command line)` and the shell runs on the whole screen |
+| `run monitor` | `run: this program needs the graphical desktop` |
+| `shutdown` | `Powering off...`; QEMU exits |
+
+## 9. Optional: UEFI (1 min)
+
+Needs `grub-efi-amd64-bin` (then `make clean iso`) and `ovmf`.
+
+| Do | Show |
+|---|---|
+| `make run-uefi` | OVMF's boot screen, then the same boot; the log adds `boot: UEFI firmware, EFI system table at 0x…` |
+| `version` | `booted through UEFI firmware`; About shows "Firmware UEFI" |
+| Explain | One kernel, one entry: GRUB's EFI loader leaves boot services and enters the same 32-bit Multiboot2 entry as on BIOS (ARCHITECTURE.md §3) |
+
+## If something goes wrong
+
+- Frozen window: the serial log shows how far the boot got; `PANIC` lines include
+  the reason and registers. A triple fault: `make run QEMU_EXTRA="-d int,cpu_reset -D build/qemu.log"`.
+- No desktop: check for `WARN: fb:` (no framebuffer) or `WARN: desktop:` in the log;
+  the shell then runs on the text console.
+- No mouse pointer: `WARN: mouse:` in the log; the keyboard shortcuts still work.

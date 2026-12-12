@@ -1,162 +1,156 @@
 # VALKRYIE OS
 
 > [!WARNING]
-> **VALKRYIE is an experimental hobby operating system under active development.**
-> It is a learning and research project. It is not stable or secure and is not meant
-> for real hardware or real data. Features below are **goals** unless the status
-> column says otherwise.
+> **VALKRYIE is an experimental hobby operating system.** It is a learning and
+> research project. It is not stable or secure and is not meant for real hardware
+> or real data. Run it in QEMU.
 
-VALKRYIE is an operating system for x86, written from scratch in freestanding
-C++20 and NASM assembly. It boots as a 32-bit protected-mode kernel first and then
-migrates to x86_64 long mode. GRUB boots it through Multiboot2, and it is developed
-and tested in QEMU.
+VALKRYIE is an operating system for x86_64, written from scratch in freestanding
+C++20 and NASM assembly. GRUB 2 boots it through Multiboot2 from BIOS or UEFI
+firmware; its own bootstrap switches from 32-bit protected mode to 64-bit long
+mode and runs a higher-half monolithic kernel. It boots to a graphical desktop
+with a terminal running its shell, a System Monitor and an About window, or to a
+full-screen text shell.
 
-## Vision
+## Status
 
-A small, readable, monolithic kernel that boots to a working shell and a basic
-graphical desktop. The design stays clear without excess abstraction, and every
-feature is verified in an emulator before it is called done. The first milestone
-is a demonstrable prototype built in a seven-day sprint.
+Version **0.1.0**, the result of a seven-day prototype sprint
+([docs/ROADMAP.md](docs/ROADMAP.md)), on branch `x86_64-migration`.
+
+| Stage | State |
+|---|---|
+| Day 1: first bootable 32-bit kernel; x86_64 migration (X.1) | Done and tested |
+| X.2 and Days 2–6: kernel, drivers, memory, threads, shell, desktop | Implemented; X.2 and Day 2 committed, Days 3–6 not. They build with zero warnings, but the boot test suite has not been run since X.1, and Days 3–6 have **never been booted** |
+| Day 7: integration, release build, documentation, UEFI | Implemented and written, not committed; **not run or tested** |
+
+"Not run" is literal: the boot test suite (`make test`) and QEMU boots of Days
+3–7 are in the verification backlog in [docs/ROADMAP.md](docs/ROADMAP.md). Expect bugs.
 
 ## Features
 
-| Feature | Priority | Status |
-|---|---|---|
-| Multiboot2 boot via GRUB into a 32-bit protected-mode kernel | P0 | Planned |
-| x86_64 migration: own long-mode switch, higher-half kernel | P0 | In progress: long-mode switch (X.1) done; 64-bit higher-half `kmain` (X.2) implemented, test suite not yet run |
-| Serial, VGA text and framebuffer consoles | P0 | In progress: serial and VGA text output |
-| GDT, IDT, CPU exception reporting, PIC + PIT interrupts | P0 | Planned |
-| PS/2 keyboard driver | P0 | Planned |
-| Physical memory manager (bitmap) | P0 | Planned |
-| Command-line shell with system commands | P0 | Planned |
-| Basic graphical desktop with terminal window | P0 | Planned |
-| Virtual memory, kernel heap | P1 | Planned |
-| Kernel threads + preemptive scheduler | P1 | Planned |
-| VFS + RAM filesystem (initrd) | P1 | Planned |
-| Window manager + PS/2 mouse | P1 | Planned |
-| User mode (ring 3), system calls, ELF loader | P2 | Planned |
-| Disk driver + FAT16 | P2 | Planned |
-
-P0 = essential · P1 = important · P2 = stretch. See [docs/ROADMAP.md](docs/ROADMAP.md).
-
-## Technology stack
-
-| Component | Technology |
+| Area | What there is |
 |---|---|
-| Language | C++20 (freestanding: no exceptions, no RTTI, no standard library) |
-| Assembly | NASM |
-| Architecture | x86: 32-bit protected mode first, then x86_64 |
-| Bootloader / protocol | GRUB 2 / Multiboot2 |
-| Compiler | `x86_64-elf` GCC cross compiler (`-mno-red-zone -mcmodel=kernel`; Day 1's 32-bit kernel, tag `day1-32bit`, used `-m32`) |
-| Build | GNU Make |
-| Environment | Windows 11 + WSL2 (Ubuntu) + Visual Studio Code |
-| Emulator / debugger | QEMU / GDB |
-| Version control | Git |
-| AI tooling | Claude Code (engineering), Claude Design (UI mockups) |
+| Boot | GRUB 2, Multiboot2, 32-bit entry, own long-mode switch, higher-half kernel at `0xFFFFFFFF80000000`; BIOS, and UEFI when the ISO carries GRUB's EFI loader |
+| CPU | GDT + TSS (double fault on its own stack), IDT, exception reports with a register dump, 8259 PIC, PIT at 100 Hz |
+| Memory | Bitmap frame allocator (RAM below 4 GiB), kernel page tables with a 4 GiB direct map and per-section permissions (NX, W^X), kernel heap |
+| Threads | Kernel threads, preemptive round-robin scheduler (10 ms), sleeping, wait queues with timeouts |
+| Drivers | Serial COM1 (kernel log), VGA text, linear framebuffer, PS/2 keyboard and mouse, CMOS RTC, reboot and power off |
+| Files | VFS with an in-memory filesystem, filled at boot from an initrd (USTAR) |
+| Shell | Line editing and history; `help`, `clear`, `echo`, `version`, `meminfo`, `uptime`, `date`, `cpuinfo`, `ps`, `programs`, `run`, `sleep`, `ls`, `cat`, `pwd`, `cd`, `mkdir`, `touch`, `reboot`, `shutdown` |
+| Desktop | Double-buffered compositor with dirty rectangles; window manager (move, resize, minimize, maximize, close, focus, Alt+Tab); wallpaper, icons, taskbar with clock and CPU/RAM use, start menu; resizable terminal window with a blinking cursor; System Monitor and About applications |
 
-## Architecture overview
+The shell and the applications use only a system service API
+(`include/sys/`) shaped like future system calls, though everything runs in ring 0
+for now ([docs/ARCHITECTURE.md §9](docs/ARCHITECTURE.md)).
 
-```mermaid
-flowchart TB
-    SVC["System services: shell, desktop"] --> CORE
-    subgraph CORE["Monolithic kernel, ring 0"]
-        MM["Memory"]
-        INT["Interrupts"]
-        PROC["Processes"]
-        FS["Filesystem"]
-        GUI["Graphics"]
-    end
-    CORE --> DRV["Drivers: serial, VGA, framebuffer, PS/2, PIT"]
-    DRV --> HAL["x86 hardware abstraction"]
-    HAL --> HW["Hardware / QEMU"]
-```
+## Boot requirements
 
-Boot path on Day 1: **BIOS → GRUB → Multiboot2 32-bit entry → 32-bit C++ `kmain`**.
-After the x86_64 migration: **BIOS → GRUB → Multiboot2 32-bit entry → paging + long mode → 64-bit C++ `kmain`**.
-Full design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+- An **x86_64 CPU**. A CPU without long mode stops with a message.
+- **256 MiB of RAM** (what `make run` gives QEMU; smaller amounts are untested).
+  Only RAM below 4 GiB is used.
+- **Firmware:** BIOS, or UEFI with **Secure Boot off** (the boot loader is not
+  signed). UEFI needs an ISO built with GRUB's `x86_64-efi` platform
+  (`grub-efi-amd64-bin`); `make iso` says which kind it built.
+- **Display:** a linear framebuffer (GRUB asks for 1024×768×32) for the desktop.
+  Without one, on BIOS, the shell runs on the VGA text screen. The kernel log
+  always goes to the first serial port.
+- **Input:** a PS/2 keyboard (and a PS/2 mouse for the desktop), or USB devices
+  that the firmware emulates as PS/2. QEMU provides both.
+- Tested target: QEMU's `qemu-system-x86_64`, CPU model `qemu64`. Real hardware
+  is out of scope.
 
-## Development roadmap
+## Building
 
-| Day | Focus |
-|---|---|
-| 1 | Environment, bootloader integration, first bootable kernel (32-bit) |
-| 1→2 | x86_64 migration: long mode, higher-half kernel |
-| 2 | Kernel initialization, terminal output, foundational services (GDT, IDT, PIC) |
-| 3 | Keyboard driver, framebuffer output, interactive terminal |
-| 4 | Physical memory management, exceptions, timer and interrupt handling |
-| 5 | Command-line shell and system commands |
-| 6 | Graphical environment and desktop |
-| 7 | Integration, testing, documentation, bootable ISO |
-
-## Repository structure
-
-```
-VALKRYIE/
-├── boot/            Multiboot2 entry, long-mode switch (from the migration), grub.cfg
-├── kernel/
-│   ├── core/        kmain, init, panic, logging, C++ runtime support, GDT
-│   ├── memory/      physical/virtual memory, heap
-│   ├── interrupts/  IDT, exceptions, PIC, IRQ dispatch
-│   └── process/     tasks, scheduler
-├── drivers/         serial, VGA, framebuffer, PS/2, PIT, RTC
-├── filesystem/      VFS, ramfs, initrd
-├── userspace/       shell and applications (via the system service API)
-├── gui/             graphics primitives, compositor, desktop
-├── include/         shared headers (arch, lib, service API)
-├── linker/          kernel.ld
-├── scripts/         build-toolchain.sh
-├── docs/            ARCHITECTURE, ROADMAP, ENVIRONMENT
-├── tests/           host unit tests, QEMU boot tests
-├── Makefile
-├── CLAUDE.md        engineering rules for Claude Code
-└── LICENSE
-```
-
-## Build prerequisites
-
-Linux, or Windows 11 with WSL2. On Ubuntu:
+Linux, or Windows 11 with WSL2 (Ubuntu 24.04). Install the tools, then build the
+cross compiler once:
 
 ```bash
 sudo apt install build-essential bison flex libgmp3-dev libmpc-dev libmpfr-dev \
                  texinfo libisl-dev wget nasm qemu-system-x86 gdb \
                  grub-pc-bin grub-common xorriso mtools
-bash scripts/build-toolchain.sh          # x86_64-elf binutils + GCC into ~/opt/cross
+sudo apt install grub-efi-amd64-bin ovmf   # optional: UEFI image and UEFI firmware for QEMU
+bash scripts/build-toolchain.sh             # x86_64-elf binutils + GCC into ~/opt/cross
 export PATH="$HOME/opt/cross/bin:$PATH"
 make check-toolchain
 ```
 
-Build, test and run:
+| Command | Result |
+|---|---|
+| `make` | `build/valkryie.elf`, the kernel |
+| `make iso` | `build/valkryie.iso`: BIOS, plus UEFI if GRUB's `x86_64-efi` platform is installed |
+| `make release` | `build/release/valkryie-0.1.0-x86_64/`: the ISO, kernel symbols, README, BUILDINFO, SHA256SUMS ([docs/RELEASE.md](docs/RELEASE.md)) |
+| `make test` | Portability checks, then the headless boot tests |
+| `make clean` | Removes `build/` |
+
+Details of the environment: [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md).
+
+## Running
 
 ```bash
-make test     # portability checks, then the headless boot tests (CPU models qemu64, qemu32)
-make check-x86_64  # compile all kernel C++ for x86_64 as well (never linked)
-make iso      # build/valkryie.iso
-make run      # boot in QEMU (QEMU_CPU=qemu32: a CPU without long mode)
+make run        # BIOS (SeaBIOS) in QEMU; serial log in the terminal
+make run-uefi   # UEFI (OVMF) in QEMU; needs the UEFI-capable ISO and the ovmf package
+make debug      # paused, with a GDB stub on :1234
 ```
 
-Details and the current machine audit: [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md).
+Or boot a release image directly:
+`qemu-system-x86_64 -m 256M -serial stdio -cdrom valkryie-0.1.0-x86_64.iso`.
 
-## Development status
+The GRUB menu is hidden; hold Shift or Esc while GRUB starts for **"VALKRYIE OS
+(text console)"**, which skips the desktop. On the desktop, Ctrl+Esc opens the start
+menu, Alt+Tab switches windows and Alt+F4 closes an application window; in the
+shell, `help` lists the commands and `run monitor` opens the System Monitor. A guided
+tour: [docs/DEMO.md](docs/DEMO.md).
 
-**Phase 0 (foundation): complete.** The repository structure, build configuration,
-architecture, roadmap and environment audit are in place.
+## Limitations
 
-**Day 1 (first bootable kernel): in progress.** GRUB loads the kernel through
-Multiboot2. Its 32-bit entry point sets up a stack and a GDT and calls the C++
-`kmain`. `kmain` sets up serial port COM1 and checks the Multiboot2 magic (a wrong
-one stops the kernel through `panic()`). It then clears the VGA text screen and
-prints a banner and the boot log on the screen and on serial: the serial port, the
-display, the magic, and whether the CPU supports x86_64 long mode (the switch to
-long mode comes later). It reports the result through QEMU's debug-exit device and
-halts. All kernel C++ also compiles with the x86_64 flags (`make check-x86_64`),
-which keeps it ready for that migration. `make test` verifies all of this
-headlessly, including the contents of VGA memory.
+- **Days 3–7 have never been booted** (see Status). The ISO's UEFI part has not been built
+  on the development machine (its GRUB EFI package is not installed).
+- Everything, applications included, runs in **ring 0** as kernel threads: there
+  are no processes, no address-space isolation and no system calls yet.
+- One CPU; no APIC, ACPI, USB, disks, networking or sound.
+- Files live in memory only and are lost at reboot.
+- RAM and framebuffers above 4 GiB are not used; the kernel is fixed at 1 MiB
+  physical. UEFI runtime services are not used (power off uses QEMU's ports).
+- The terminal window can be resized but not closed, and does not re-wrap lines
+  when resized. The desktop runs at the resolution GRUB sets.
+- Release builds aim to be reproducible (`SOURCE_DATE_EPOCH`); that has not been
+  verified.
+
+## Repository structure
+
+```
+VALKRYIE/
+├── boot/            Multiboot2 header, 32-bit entry, long-mode switch, grub.cfg
+├── kernel/          core (kmain, log, panic, GDT), memory, interrupts, process,
+│                    boot info, console, terminal, time, services (system service API)
+├── drivers/         serial, VGA, framebuffer, PS/2 keyboard and mouse, PIT, RTC, power
+├── filesystem/      VFS, ramfs, initrd
+├── gui/             surfaces, display, window manager, desktop, terminal window
+├── userspace/       shell, System Monitor, About (system service API only)
+├── include/         headers (arch, lib, sys = the service API, subsystems)
+├── initrd/          files packed into the initrd
+├── release/         files copied into release builds
+├── linker/          kernel.ld
+├── scripts/         build-toolchain.sh, release.sh
+├── tests/           compile-time tests, QEMU boot tests
+├── docs/            ARCHITECTURE, ROADMAP, ENVIRONMENT, RELEASE, DEMO
+├── Makefile
+└── CLAUDE.md        engineering rules for Claude Code
+```
+
+## Documentation
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): design, boot sequence (BIOS and UEFI),
+  memory, interrupts, threads, drivers, filesystem, services, desktop.
+- [docs/ROADMAP.md](docs/ROADMAP.md): plan, status with evidence, verification backlog.
+- [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md): tools and versions.
+- [docs/RELEASE.md](docs/RELEASE.md): release build and image layout.
+- [docs/DEMO.md](docs/DEMO.md): demonstration script.
 
 ## Future objectives
 
-After the prototype: ring-3 processes with system calls and an ELF loader,
-per-process address spaces, persistent storage (ATA + FAT), APIC and SMP, UEFI
-boot, and eventually networking.
+Ring-3 processes with system calls and an ELF loader, per-process address spaces,
+persistent storage (ATA + FAT), APIC and SMP, and eventually networking.
 
 ## License
 

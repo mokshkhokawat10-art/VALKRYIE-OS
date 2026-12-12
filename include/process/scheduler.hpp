@@ -92,8 +92,18 @@ void sleep_ms(uint64_t ms);
 // unnoticed; they are off again on return. Not in thread 0.
 void wait(WaitQueue& queue);
 
+// The same, but for at most `ms` milliseconds: true if wake_all() ended the
+// wait, false if the time ran out. Same preconditions as wait().
+[[nodiscard]] bool wait_for(WaitQueue& queue, uint64_t ms);
+
 // Makes every thread waiting on `queue` ready. Any context.
 void wake_all(WaitQueue& queue);
+
+// A function called with the id of each thread that ends, in that thread,
+// with interrupts off, just before it stops for good: the desktop closes the
+// windows the thread left open (ROADMAP 7.2). It must not block.
+using ExitHook = void (*)(ThreadId id);
+void set_exit_hook(ExitHook hook);
 
 [[nodiscard]] ThreadId current_id();
 

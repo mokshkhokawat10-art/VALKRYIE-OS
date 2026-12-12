@@ -6,15 +6,21 @@
 // shell, and the desktop thread that ties input, the window manager and the
 // compositor together.
 //
-// The desktop thread, once per frame (every timer tick):
+// The desktop thread, once per frame:
 //   1. frees destroyed windows (wm::reap());
 //   2. takes every key and mouse report: global shortcuts and the start menu
 //      first, then the taskbar, then the windows (wm::handle_pointer(),
 //      wm::deliver_key()), then the desktop icons;
-//   3. refreshes the clock and system information once a second;
+//   3. refreshes the clock and system information once a second, and blinks
+//      the terminal window's text cursor while that window has the focus;
 //   4. if anything is dirty, recomposes those rectangles bottom to top
 //      (wallpaper and icons, windows, taskbar, start menu, resize outline,
-//      pointer) in the back buffer and presents them (gui/display.hpp).
+//      pointer) in the back buffer and presents them (gui/display.hpp);
+//   5. if that frame had input or drew anything, sleeps one timer tick (at
+//      most 100 frames a second); otherwise it sleeps until input (wake(),
+//      from the keyboard and mouse IRQs), a window change (any invalidate())
+//      or the next timed change (clock, cursor blink), so an idle desktop
+//      costs nothing (ROADMAP 7.2).
 //
 // Keyboard: Ctrl+Esc opens the start menu (arrows, Enter, Esc inside it),
 // Alt+Tab cycles the windows, Alt+F4 asks the focused window to close; other
@@ -51,6 +57,7 @@ struct Config {
     drivers::ps2::Mouse* m_mouse = nullptr;        // nullptr: keyboard only
     console::Console* m_console = nullptr;         // moved into the terminal window
     wm::KeyHandler m_terminal_keys = nullptr;      // keys typed into the terminal window
+    void (*m_terminal_resized)() = nullptr;        // after the terminal window's text re-laid out
     void (*m_reboot)() = nullptr;
     void (*m_shutdown)() = nullptr;
     lib::Span<const App> m_apps;
@@ -72,6 +79,10 @@ enum class Status : uint8_t {
 [[nodiscard]] Status init(drivers::fb::Framebuffer& framebuffer, const Config& config);
 
 [[nodiscard]] bool ready();
+
+// Wakes the desktop thread for new input. Any context: kmain's keyboard and
+// mouse IRQ handlers call it after the drivers' handlers. Nothing before init().
+void wake();
 
 // The desktop thread's entry; never returns once init() has succeeded.
 void run(void* arg);
