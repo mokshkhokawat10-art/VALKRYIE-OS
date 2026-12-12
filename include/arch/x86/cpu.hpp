@@ -15,6 +15,13 @@ inline void enable_interrupts() {
     asm volatile("sti" : : : "memory");
 }
 
+// Enables interrupts and halts until the next one. sti takes effect only after
+// the following instruction, so no interrupt can arrive between the two: code
+// that found nothing to do with interrupts off cannot miss the wake-up.
+inline void enable_interrupts_and_halt() {
+    asm volatile("sti\n\thlt" : : : "memory");
+}
+
 // RFLAGS (EFLAGS in 32-bit mode), through the stack: no instruction moves it
 // to a register. The kernel has no red zone, so the push overwrites nothing.
 [[nodiscard]] inline uintptr_t read_rflags() {

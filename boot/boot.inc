@@ -10,6 +10,10 @@
 KERNEL_VIRT_BASE     equ 0xFFFFFFFF80000000 ; KERNEL_VIRT_BASE
 PAGE_SIZE            equ 4096
 
+; The direct map of physical memory (include/memory/phys_map.hpp).
+DIRECT_MAP_BASE      equ 0xFFFF800000000000 ; kPhysMapOffset
+DIRECT_MAP_GIB       equ 4                  ; kPhysMapLimit, in GiB
+
 ; Selectors of boot_gdt (boot/entry32.asm); the kernel GDT keeps them
 ; (kKernelCodeSelector, kKernelDataSelector in include/core/gdt.hpp).
 KERNEL_CODE_SELECTOR equ 0x08               ; entry 1: 64-bit code

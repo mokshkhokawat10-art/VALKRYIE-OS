@@ -30,18 +30,23 @@ PAGE_2M         equ 0x200000
 PD_ENTRIES      equ 512             ; one PD maps 512 x 2 MiB = 1 GiB
 PML4_INDEX_HIGH equ (KERNEL_VIRT_BASE >> 39) & 0x1FF   ; 511
 PDPT_INDEX_HIGH equ (KERNEL_VIRT_BASE >> 30) & 0x1FF   ; 510
+PML4_INDEX_DIRECT equ (DIRECT_MAP_BASE >> 39) & 0x1FF  ; 256
+BOOT_TABLE_COUNT equ 4 + DIRECT_MAP_GIB ; PML4, 3 PDPTs, the PDs
 
 section .boot.bss nobits alloc noexec write align=4096
 
-; The boot page tables (filled in by _start) and the bootstrap's stack.
+; The boot page tables (filled in by _start) and the bootstrap's stack. The
+; tables are contiguous: _start zeroes them in one pass.
 boot_pml4:
     resb PAGE_SIZE
 boot_pdpt_low:
     resb PAGE_SIZE
 boot_pdpt_high:
     resb PAGE_SIZE
-boot_pd:
+boot_pdpt_direct:
     resb PAGE_SIZE
+boot_pd:                            ; DIRECT_MAP_GIB page directories, 1 GiB each
+    resb DIRECT_MAP_GIB * PAGE_SIZE
 boot_stack_bottom:
     resb BOOT_STACK_SIZE
 global boot_stack_top
@@ -95,30 +100,44 @@ _start:
     test edx, 1 << 29
     jz no_long_mode
 
-    ; Boot mapping (ARCHITECTURE.md §3): physical 0-1 GiB twice, with 2 MiB
-    ; pages: at the same virtual addresses, because the next instructions keep
-    ; running at their physical addresses once paging is on, and at
-    ; KERNEL_VIRT_BASE, where the kernel is linked. One page directory serves
-    ; both:  PML4[0]   -> boot_pdpt_low[0]    -> boot_pd
-    ;        PML4[511] -> boot_pdpt_high[510] -> boot_pd
+    ; Boot mapping (ARCHITECTURE.md §3, §4), 2 MiB pages:
+    ; - physical 0-1 GiB at the same virtual addresses, because the next
+    ;   instructions keep running at their physical addresses once paging is on;
+    ; - physical 0-1 GiB at KERNEL_VIRT_BASE, where the kernel is linked;
+    ; - physical 0-4 GiB at DIRECT_MAP_BASE, the direct map that phys_to_virt()
+    ;   uses: it reaches the framebuffer and other MMIO below 4 GiB.
+    ; The page directories are shared; the first one maps physical 0-1 GiB:
+    ;   PML4[0]   -> boot_pdpt_low[0]      -> boot_pd
+    ;   PML4[511] -> boot_pdpt_high[510]   -> boot_pd
+    ;   PML4[256] -> boot_pdpt_direct[0-3] -> boot_pd + 0-3 pages
     ; GRUB zero-fills .boot.bss; the tables are zeroed here anyway, so that the
-    ; mapping does not depend on the loader. Entries above 4 GiB do not exist,
-    ; so only the low dword of each entry is written.
+    ; mapping does not depend on the loader. Nothing is mapped at or above
+    ; 4 GiB, so only the low dword of each entry is written.
     push edi
     mov edi, boot_pml4
     xor eax, eax
-    mov ecx, 4 * PAGE_SIZE / 4      ; the four tables are contiguous
+    mov ecx, BOOT_TABLE_COUNT * PAGE_SIZE / 4
     rep stosd
     pop edi
 
     mov dword [boot_pml4 + 0 * 8], boot_pdpt_low + TABLE_FLAGS
     mov dword [boot_pml4 + PML4_INDEX_HIGH * 8], boot_pdpt_high + TABLE_FLAGS
+    mov dword [boot_pml4 + PML4_INDEX_DIRECT * 8], boot_pdpt_direct + TABLE_FLAGS
     mov dword [boot_pdpt_low + 0 * 8], boot_pd + TABLE_FLAGS
     mov dword [boot_pdpt_high + PDPT_INDEX_HIGH * 8], boot_pd + TABLE_FLAGS
 
-    mov ebx, boot_pd
+    mov ebx, boot_pdpt_direct       ; entry i -> page directory i
+    mov eax, boot_pd + TABLE_FLAGS
+    mov ecx, DIRECT_MAP_GIB
+.fill_pdpt_direct:
+    mov [ebx], eax
+    add eax, PAGE_SIZE
+    add ebx, 8
+    loop .fill_pdpt_direct
+
+    mov ebx, boot_pd                ; the page directories are contiguous:
     mov eax, PAGE_2M_FLAGS          ; entry i maps physical i * 2 MiB
-    mov ecx, PD_ENTRIES
+    mov ecx, DIRECT_MAP_GIB * PD_ENTRIES
 .fill_pd:
     mov [ebx], eax
     add eax, PAGE_2M

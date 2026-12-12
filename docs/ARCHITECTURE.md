@@ -70,12 +70,13 @@ is `panic()` and `VALK_ASSERT` (§2): every layer may use them.
 | `kernel/core/` | `kmain`, init order, panic/assert and the register dump (2.4, §2), logging, C++ runtime support (`mem*`, `__cxa_pure_virtual`), GDT/TSS |
 | `kernel/console/` | Text console and its screen backends: VGA text (2.2), framebuffer (3.3) (§7) |
 | `kernel/boot/` | Boot information: the Multiboot2 parser's kernel side (2.3, §3). The parser itself and the protocol constants are in `include/boot/` |
+| `kernel/terminal/` | The interactive terminal: prompt and line editing on the console (3.5, §7). The line editor itself is in `include/terminal/` |
 | `kernel/memory/` | PMM, VMM/paging, kernel heap |
 | `kernel/interrupts/` | IDT, ISR stubs (NASM), exception handlers, PIC, IRQ dispatch |
 | `kernel/process/` | Tasks, scheduler, context switch (NASM), syscall dispatch (P2) |
 | `drivers/` | One subdirectory or file pair per device |
 | `filesystem/` | VFS, ramfs, initrd (USTAR) reader |
-| `gui/` | Surfaces, drawing primitives, font, compositor, window manager, desktop |
+| `gui/` | Surfaces, drawing primitives, font (8×16, 3.3), compositor, window manager, desktop |
 | `userspace/` | Shell and future applications. May only include `include/sys/` (the service API) |
 | `include/` | Public cross-module headers: `arch/x86/`, `lib/` (freestanding utilities), `sys/` (service API), `memory/` (address types and `phys_to_virt()`, §4), other `<module>/` interfaces |
 | `linker/` | `kernel.ld` (memory layout and section rules) |
@@ -183,7 +184,7 @@ sequenceDiagram
     G->>G: read grub.cfg, load ELF PT_LOAD segments at physical LMAs
     G->>B: jump to _start: 32-bit PM, paging off, IF=0, EAX=magic, EBX=boot info
     B->>B: set boot stack, CPUID long-mode check (fatal if missing)
-    B->>B: build PML4, PDPT, PD: identity 0-1 GiB + higher-half alias, 2 MiB pages
+    B->>B: build PML4, PDPTs, PDs: identity 0-1 GiB, higher-half alias 0-1 GiB, direct map 0-4 GiB, 2 MiB pages
     B->>B: CR4.PAE=1, CR3=PML4, EFER.LME=1, CR0.PG=1
     B->>L: lgdt 64-bit GDT, far jump to 64-bit code segment
     L->>L: reload data segments, jump to higher half, switch to kernel stack
@@ -208,14 +209,23 @@ the instructions right after paging is turned on still execute at their physical
 addresses. So the bootstrap maps physical 0–1 GiB twice with 2 MiB pages: at the
 same virtual addresses (identity) and at `0xFFFFFFFF80000000`. Both mappings share
 one page directory (PML4[0] → PDPT_low[0] → PD and PML4[511] → PDPT_high[510] →
-the same PD): 4 tables, 16 KiB.
+the same PD).
 
-- **Why 1 GiB:** one page directory covers exactly 1 GiB, and everything the kernel
-  touches before the framebuffer is below it: the kernel at 1 MiB, VGA memory at
-  `0xB8000`, and the boot information inside QEMU's 256 MiB of RAM. Until the
-  mapping grows, `phys_to_virt()` rejects addresses at or above 1 GiB.
-- **When it grows:** to 4 GiB in ROADMAP 3.2, when the framebuffer (≈`0xFD000000`)
-  is first used.
+Since ROADMAP 3.2 the bootstrap also builds the **direct map**: physical 0–4 GiB
+at `0xFFFF800000000000` (`DIRECT_MAP_BASE` in `boot/boot.inc`), through PML4[256]
+→ PDPT_direct[0–3] → four page directories. They are contiguous, and the first
+is the one the identity and the alias use. In all: 8 tables, 32 KiB, in `.boot.bss`.
+
+- **Why 1 GiB for the identity and the alias:** one page directory covers exactly
+  1 GiB, and everything the bootstrap and the kernel image need is below it: the
+  kernel at 1 MiB, VGA memory at `0xB8000`, and the boot information inside QEMU's
+  256 MiB of RAM. `kernel.ld` checks that the image ends below 1 GiB.
+- **Why a direct map of 4 GiB:** the framebuffer (≈`0xFD000000` in QEMU) and other
+  MMIO lie below 4 GiB but above 1 GiB, and the alias cannot grow past 2 GiB: it
+  starts 2 GiB below the top of the address space. A 32-bit boot loader reports
+  addresses below 4 GiB. `phys_to_virt()` translates through the direct map (§4)
+  and rejects addresses at or above 4 GiB. The VMM (ROADMAP 4.5) takes the tables
+  over and extends the map to all RAM.
 - **Why 2 MiB pages:** every long-mode CPU supports them. 1 GiB pages need the
   optional `pdpe1gb` CPU feature.
 - **Accepted until the VMM (4.5):** page 0 is mapped, so null-pointer accesses do
@@ -276,6 +286,22 @@ ROADMAP 2.7 adds the PIC half of step 6 after the IDT: `irq::init()` remaps the
 8259 PICs to vectors 32–47 with every line masked (§5), and an `irq:` line
 reports it. Interrupts stay off; the PIT tick is ROADMAP 4.2.
 
+Day 3 (ROADMAP 3.1–3.6) changes step 3 and adds the keyboard of step 9 and the
+`sti` of step 12:
+
+- **Step 3** chooses the screen. If the boot information has an RGB framebuffer
+  that the driver accepts, core maps it with `phys_to_virt()` and the console runs
+  on the framebuffer screen, and an `fb:` line reports the mode. Otherwise
+  `WARN: fb: <reason>, console on VGA text` and the VGA console as before. The
+  serial log is the same either way.
+- **Step 9:** after `irq:`, the PS/2 keyboard is initialized, its handler
+  registered on IRQ1 and the line unmasked (`kbd:` line, or a warning without
+  a keyboard).
+- **Step 12:** after `kmain: initialization complete`, `qemu_debug_exit()` ends
+  QEMU when the test device is present. The boot tests therefore stop where they
+  did before Day 3. Otherwise the terminal starts (§7), and its loop is where
+  interrupts are first enabled.
+
 **Boot information (ROADMAP 2.3).** The Multiboot2 information structure is parsed
 once and read by the rest of the kernel through `boot::info()`
 (`include/boot/boot_info.hpp`).
@@ -291,8 +317,8 @@ flowchart LR
 - **Addresses.** GRUB passes a 32-bit physical address; `kmain` keeps it as a
   `PhysAddr`. `init()` checks the 8-byte alignment, maps the 8-byte header with
   `phys_to_virt()` to read `total_size` (16 bytes to 1 MiB), then maps the whole
-  structure. Everything is reached through the higher-half alias of the boot
-  mapping (§12), never through the identity map.
+  structure. Everything is reached through `phys_to_virt()` (the direct map since
+  ROADMAP 3.2, the higher-half alias before), never through the identity map.
 - **Parsing.** `parse()` takes the bytes as a `lib::Span<const char>` and reads
   every field byte by byte, little-endian. That avoids unaligned or aliasing
   loads, and lets the parser run in constant evaluation. Before any read it
@@ -347,8 +373,8 @@ framebuffer (`framebuffer()`). The API is `alloc_frame()`, `free_frame()` and
 |---|---|---|
 | Paging off: virtual = physical, kernel at 1 MiB | The whole 32-bit kernel | Day 1 only |
 | `0x0000000000000000`–`0x00007FFFFFFFFFFF` | User space, per process; page 0 never mapped | P2 |
-| Identity map 0–1 GiB (0–4 GiB from ROADMAP 3.2) | Bootstrap only: early access to boot info, VGA, later the framebuffer and MMIO | Migration; removed before user space |
-| `0xFFFF800000000000` + phys | Direct map of all physical RAM | P1 |
+| Identity map 0–1 GiB | Bootstrap only: the instructions right after paging is enabled | Migration; removed before user space |
+| `0xFFFF800000000000` + phys | Direct map: physical 0–4 GiB from the boot tables (boot info, VGA, the framebuffer, MMIO through `phys_to_virt()`); all physical RAM once the VMM extends it | 0–4 GiB since ROADMAP 3.2; all RAM P1 (4.5) |
 | `0xFFFFC00000000000` | Kernel heap region | P1 |
 | `0xFFFFFFFF80000000` + phys (kernel image at +1 MiB) | Kernel image: `.text` R-X, `.rodata` R--, `.data/.bss` RW- | Migration |
 
@@ -368,10 +394,12 @@ C++ code reaches physical memory only through
 (`include/memory/phys_map.hpp`), and `VirtAddr::as_ptr<T>()` turns the result into a
 pointer. The function returns `false`, leaving `out` unchanged, for an empty range, a
 range that starts at physical address 0, or one that does not end at or below the
-mapped limit. Callers decide how to report that. Since ROADMAP X.2 the offset is
-`0xFFFFFFFF80000000` and the limit 1 GiB: the higher-half part of the boot mapping
-(§3). The i686 build, compiled only by `make check-i686`, keeps Day 1's identity
-below 4 GiB; `sizeof(void*)` selects the pair.
+mapped limit. Callers decide how to report that. Since ROADMAP 3.2 the offset is
+`0xFFFF800000000000` and the limit 4 GiB: the direct map of the boot tables (§3).
+From X.2 to 3.2 it was the kernel alias, `0xFFFFFFFF80000000` with a 1 GiB limit,
+which could not reach the framebuffer. The i686 build, compiled only by
+`make check-i686`, keeps Day 1's identity below 4 GiB; `sizeof(void*)` selects
+the offset.
 The function is header-only and `constexpr`, so the compile-time tests (§11) check
 its edge cases in both modes.
 
@@ -443,7 +471,8 @@ flowchart LR
 gate (the CPU clears IF on entry) through `gdt::kKernelCodeSelector`, with DPL 0,
 to that vector's entry stub. `idt::init()` fills the table and loads IDTR right
 after `gdt::init()`; a `VALK_ASSERT` checks that order, because the #DF gate
-needs the TSS. Interrupts stay off: nothing in `kmain` executes `sti` yet.
+needs the TSS. Interrupts stay off until the terminal loop at the end of `kmain`
+(ROADMAP 3.5).
 
 - **Entry stubs** (`kernel/interrupts/isr_stubs.asm`, generated by `%rep`). Stub N
   pushes a 0 where the CPU pushes no error code, then N, and jumps to
@@ -572,9 +601,10 @@ flowchart TB
   and sends the EOI. It writes no log line, because the log is not safe in
   interrupt context (`core/log.hpp`). `irq::stats(irq)` gives each line's
   handled, unhandled and spurious counts.
-- **Interrupts stay off** after 2.7: every line is masked and `kmain` executes no
-  `sti`. Init step 12 (§3) enables them once a driver has a line to serve (the
-  keyboard, Day 3).
+- **When interrupts come on.** After 2.7 every line is masked and `kmain`
+  executes no `sti`. Since Day 3 the keyboard driver registers IRQ1 and `kmain`
+  unmasks it; the terminal loop (init step 12, §3) is the first code that runs
+  with interrupts on. Every other line stays masked.
 - **Limits.** `in_interrupt()` counts running handlers. The scheduler (5.7) must
   keep it right when it switches threads inside the timer handler. A software
   `INT` to vectors 32–47 would be taken as an IRQ. The gates have DPL 0, so only
@@ -631,8 +661,8 @@ flowchart LR
 |---|---|---|---|
 | Serial 16550 | COM1 `0x3F8` | Port I/O, polled TX | P0 · Day 1 |
 | VGA text | `0xB8000`, 80×25; CRTC `0x3D4/0x3D5` for the hardware cursor | MMIO + port I/O | P0 · Day 1 (1.6) |
-| PS/2 keyboard | `0x60/0x64`, IRQ1 | Scancode set 1 → keycode → US layout | P0 · Day 3 |
-| Framebuffer | Multiboot2 tag 8, 32 bpp linear | MMIO; honours pitch and colour masks | P0 · Day 3 |
+| PS/2 keyboard | `0x60/0x64`, IRQ1 | 8042 set up with translation to set 1; IRQ1 handler queues bytes, `poll()` decodes set 1 → `KeyEvent`, US layout | P0 · Day 3 (3.1) |
+| Framebuffer | Multiboot2 tag 8, linear, 16/24/32 bpp | MMIO through the direct map; honours pitch and colour field layout; clipped drawing | P0 · Day 3 (3.2) |
 | 8259 PIC pair | `0x20/0x21`, `0xA0/0xA1` | Remapped to vectors 32–47, IMR masks, specific EOI. Part of `kernel/interrupts/` (§5), not `drivers/` | P0 · Day 2 (2.7) |
 | PIT 8254 | `0x40–0x43`, IRQ0 | 100 Hz periodic tick | P0 · Day 4 |
 | PS/2 mouse | Aux port, IRQ12 | 3-byte packets | P1 · Day 6 |
@@ -653,7 +683,7 @@ flowchart LR
     REG --> SS["SerialSink: COM1, CR LF"]
     REG --> CS["ConsoleSink: colour by level"] --> CON["Console"]
     CON --> VSCR["VgaScreen: VGA text driver"]
-    CON -. "ROADMAP 3.4" .-> FSCR["Framebuffer screen"]
+    CON --> FSCR["FramebufferScreen: framebuffer driver + 8x16 font"]
 ```
 
 - **Levels.** `kDebug < kInfo < kWarn < kError`. Messages below the minimum level
@@ -688,11 +718,11 @@ framebuffer console can replace VGA (3.4) without changing its users:
 - **`Screen`**, the backend: a grid of character cells with a cursor. It draws
   text, moves to the next row on '\n' and at the end of a row, returns to
   column 0 on '\r', scrolls, clears and places the cursor. `VgaScreen` adapts
-  the VGA text driver (80×25), whose `TextGrid` already does all of this. A
-  framebuffer screen (3.3) implements the same interface. The VGA driver's
+  the VGA text driver (80×25), whose `TextGrid` already does all of this.
+  `FramebufferScreen` (3.3) implements the same interface. The VGA driver's
   screen logic stays where it is (its compile-time and boot tests depend on
-  it). The framebuffer screen will need the same logic for a grid whose size
-  is known only at run time, so 3.3 generalizes `TextGrid` rather than copying it.
+  it); since 3.3 `TextGrid` takes its grid size at run time, so the
+  framebuffer screen reuses it rather than copying it.
 - **`Console`**, the front end: whatever does not depend on the screen. '\b' moves
   the cursor one cell back without erasing, from column 0 to the end of the
   row above (so "\b \b" erases, also across a wrapped line); '\t' writes spaces
@@ -705,18 +735,97 @@ framebuffer console can replace VGA (3.4) without changing its users:
   console's cursor. When a log line starts while other output has left the
   cursor inside a row, the sink starts a new row first.
 
-`kmain` owns one console, `kernel_console`, on a `VgaScreen` over the mapped
-text buffer.
+`kmain` owns one console, `kernel_console`, on the `FramebufferScreen` when GRUB
+granted a usable framebuffer, otherwise on a `VgaScreen` over the mapped text
+buffer (ROADMAP 3.4, 3.6; §3).
 
 The VGA driver (`include/drivers/vga_text.hpp`) keeps its screen
 logic (cursor, wrap, scrolling, colours) in `constexpr` code that the compile-time
 tests run on a plain array; the driver runs the same code on the mapped buffer.
 It relies on the colour text mode that the BIOS and GRUB leave behind and does not
-set a video mode itself.
+set a video mode itself. Once GRUB has set the framebuffer mode that the
+Multiboot2 header asks for, that text mode is gone.
+
+**Framebuffer (ROADMAP 3.2).** The Multiboot2 header carries an optional
+framebuffer tag asking for 1024×768×32; `grub.cfg` loads `all_video` so that GRUB
+can set it. The driver (`include/drivers/framebuffer.hpp`,
+`drivers/framebuffer/framebuffer.cpp`, `valk::drivers::fb`) takes the mapped
+memory, its size and a `Format` (width, height, pitch, bpp, colour fields) that
+core copies from the boot information, so the driver does not depend on the
+boot module. `check_format()` accepts 16, 24 and 32 bpp with colour fields of
+1–8 bits inside the pixel and a pitch of at least one row; `init()` also
+requires pitch × height mapped bytes. `pack()` turns an `Rgb` into the mode's
+pixel value, scaling each component to its field. `put_pixel()`, `fill_rect()` and
+`draw_bitmap8()` (one byte per row, bit 7 leftmost) clip to the framebuffer, so a
+bad coordinate never writes outside it. Stores are volatile: one 32- or 16-bit store
+for an aligned pixel, otherwise bytes.
+
+**Font and framebuffer screen (ROADMAP 3.3).** The 8×16 font (`include/gui/font.hpp`,
+`gui/font8x16.cpp`, `valk::gfx`) is original work for VALKRYIE OS under the
+project's MIT license. It is kept in the source as an ASCII sheet ('#' and '.')
+that a `consteval` function turns into bytes; a malformed row fails the build.
+It covers 0x20–0x7E; every other byte shows a hollow box. Capitals span rows
+2–12, the lower-case body rows 5–12, descenders rows 13–15, and column 7 stays
+blank. `FramebufferScreen` (`include/console/framebuffer_screen.hpp`) runs
+`TextGrid` over a shadow array of cells in VGA format (character and attribute
+byte), up to 240×75 cells: width / 8 by height / 16, so 128×48 at 1024×768.
+`TextGrid` reads the shadow, never the framebuffer, which is slow to read on
+real hardware. A store that leaves a cell unchanged draws nothing; a changed
+cell is redrawn from its glyph in the 16 VGA palette colours, packed for the mode
+once at `init()`. Scrolling therefore redraws only the cells whose contents move.
+The cursor is drawn in software as an underline on the glyph's last two rows in
+the cell's foreground colour; moving it redraws the old and the new cell.
+
+**PS/2 keyboard (ROADMAP 3.1).** `include/drivers/ps2_keyboard.hpp`,
+`drivers/ps2/ps2_keyboard.cpp` (`valk::drivers::ps2`), events in
+`include/drivers/keyboard.hpp`.
+
+```mermaid
+flowchart LR
+    KEY["Key press"] --> CTRL["8042: set 2 → set 1 translation"] --> IRQ1["IRQ1"]
+    IRQ1 --> H["Keyboard::irq_handler: read 0x60, push byte"] --> RING["RingBuffer: 256 bytes, SPSC"]
+    RING --> POLL["Keyboard::poll (normal code): ScancodeDecoder"] --> EV["KeyEvent"] --> TERM["Terminal"]
+```
+
+- **Initialization.** Both ports off, stale bytes drained, controller self-test
+  (`0x55`) and port-1 test, port 1 on, the keyboard's scanning on (ACK expected,
+  resend retried), then the configuration: translation on, IRQ1 on, port 2 (the
+  mouse, ROADMAP 6.6) off. Every wait is a bounded poll, so a missing or dead
+  controller returns a `Status` and the boot goes on without a keyboard.
+- **Interrupt side.** The handler reads one byte, drops bytes from the second
+  port, and pushes it into the ring (`include/lib/ring_buffer.hpp`). A full ring
+  drops the byte and counts it. Nothing is decoded in interrupt context.
+- **Decoding.** `ScancodeDecoder` is `constexpr` and has no hardware access. It
+  handles set 1 make and break codes with the US layout, E0 extended keys (arrows,
+  navigation block, right Ctrl and Alt, keypad Enter and /), and the E1 Pause
+  sequence and the E0 2A/36 fake Shifts, which it skips. The keyboard's own replies
+  are filtered. Shift, Ctrl and Alt are tracked per side. Caps Lock and Num Lock
+  toggle on the first press, not on typematic repeats. Caps Lock affects letters
+  only, and the keypad types digits with Num Lock and navigation keys without. A
+  `KeyEvent` carries the key, its printable character (if any), pressed or
+  released, and the modifier state after the event. Ctrl and Alt are not applied
+  to the character.
+
+**Terminal (ROADMAP 3.5).** `include/terminal/`, `kernel/terminal/`
+(`valk::terminal`). The `Terminal` turns key events into an edited command line
+on the console: a coloured `valkryie> ` prompt, then a `LineEditor` (constexpr,
+up to 255 printable characters, an insertion point; insert, Backspace, Delete,
+Left, Right, Home, End). After an edit it rewrites the line from the first changed
+position to its end, erases the cells it no longer covers, and puts the cursor
+back. The line's position is its start cell (row, column). The screen wraps at
+once after its last column, so line position *p* is cell `start_column + p`
+counted from the start row. When writing scrolls the console, the cursor row
+comes back lower than that arithmetic expects, and the start row moves up by the
+difference. Enter hands the line to a `LineHandler` (the Day 5 shell; until then
+`kmain` logs it), Ctrl+C drops it, Ctrl+L clears the screen and redraws.
+`kmain`'s loop disables interrupts, checks the keyboard queue and, when it is
+empty, runs `sti; hlt` (`arch::enable_interrupts_and_halt()`). `sti` takes effect
+after the next instruction, so a key that arrives after the check still ends the
+`hlt`. Otherwise it enables interrupts and feeds each decoded event to the terminal.
 
 Interfaces: a **character sink** (`write(bytes)`) for serial and the consoles; an
-**input event stream** (key and mouse events) shared by the terminal and the GUI; a
-**block device** (`read_blocks`, P2).
+**input event stream** (`drivers::KeyEvent` today; mouse events later) shared by
+the terminal and the GUI; a **block device** (`read_blocks`, P2).
 
 ## 8. Filesystem architecture
 
@@ -812,7 +921,7 @@ a second build configuration and a later migration, kept small by the rules belo
 | Link | `elf32-i386`, linked and loaded at 1 MiB (virtual = physical) | `elf64-x86-64`, linked at `0xFFFFFFFF80000000`, loaded at 1 MiB |
 | libgcc | Not linked (below) | The no-red-zone libgcc |
 | Arguments to `kmain` | On the stack (i386 System V) | In `edi`, `esi` (x86-64 System V) |
-| Boot mapping | None | 0–1 GiB identity + higher-half alias (§3) |
+| Boot mapping | None | 0–1 GiB identity + higher-half alias; 0–4 GiB direct map since ROADMAP 3.2 (§3) |
 
 Shared flags: `-ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics
 -fno-use-cxa-atexit -fno-stack-protector -fno-pic -fno-pie -mgeneral-regs-only`.

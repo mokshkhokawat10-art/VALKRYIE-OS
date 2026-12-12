@@ -10,7 +10,8 @@
  *   - Everything else is linked in the top 2 GiB, as -mcmodel=kernel requires,
  *     at KERNEL_VIRT_BASE + its physical address, and loaded right after
  *     .boot.bss. The boot mapping (boot/entry32.asm) maps physical 0-1 GiB at
- *     both addresses.
+ *     both addresses (and, since ROADMAP 3.2, 0-4 GiB at the direct map, which
+ *     the image does not use).
  */
 
 OUTPUT_FORMAT("elf64-x86-64")
@@ -19,7 +20,7 @@ ENTRY(_start)
 
 KERNEL_PHYS_BASE = 0x100000;             /* 1 MiB: above real-mode memory, the BIOS and VGA */
 KERNEL_VIRT_BASE = 0xFFFFFFFF80000000;   /* -2 GiB; boot/boot.inc has the same value */
-BOOT_MAP_LIMIT   = 0x40000000;           /* the boot mapping covers physical 0-1 GiB */
+BOOT_MAP_LIMIT   = 0x40000000;           /* the identity and kernel maps cover physical 0-1 GiB */
 
 /* No PHDRS: ld derives the PT_LOAD segments from the section flags and from the
    change of offset between virtual and physical addresses. An explicit PHDRS

@@ -5,12 +5,16 @@
 #include "boot/boot_info.hpp"
 #include "boot/multiboot2.hpp"
 #include "console/console.hpp"
+#include "console/framebuffer_screen.hpp"
 #include "console/vga_screen.hpp"
 #include "core/assert.hpp"
 #include "core/gdt.hpp"
 #include "core/log.hpp"
 #include "core/log_sinks.hpp"
 #include "core/panic.hpp"
+#include "drivers/framebuffer.hpp"
+#include "drivers/keyboard.hpp"
+#include "drivers/ps2_keyboard.hpp"
 #include "drivers/qemu_debug_exit.hpp"
 #include "drivers/vga_text.hpp"
 #include "interrupts/idt.hpp"
@@ -18,6 +22,7 @@
 #include "interrupts/vectors.hpp"
 #include "memory/address.hpp"
 #include "memory/phys_map.hpp"
+#include "terminal/terminal.hpp"
 
 namespace valk::core {
 
@@ -34,19 +39,130 @@ namespace {
 using valk::lib::StringView;
 
 constexpr StringView kSerialReady = "serial: COM1 ready (16550, 115200 8N1)";
-constexpr StringView kSerialMissing = "serial: no UART at COM1, logging to VGA only";
+constexpr StringView kSerialMissing = "serial: no UART at COM1, logging to the screen only";
 
-// The kernel console on the VGA text screen, and the boot log's sinks: COM1 and
-// that console (ARCHITECTURE.md §7).
+// The kernel console, on the framebuffer or on the VGA text screen, and the
+// boot log's sinks: COM1 and that console (ARCHITECTURE.md §7).
+constinit valk::drivers::fb::Framebuffer framebuffer;
+constinit valk::console::FramebufferScreen framebuffer_screen;
 constinit valk::console::VgaScreen vga_screen;
 constinit valk::console::Console kernel_console;
 constinit valk::log::SerialSink serial_sink{valk::drivers::kCom1Port};
 constinit valk::log::ConsoleSink console_sink{kernel_console};
 
+// Input: the PS/2 keyboard and the terminal on the kernel console (ROADMAP 3.1, 3.5).
+constinit valk::drivers::ps2::Keyboard keyboard;
+constinit valk::terminal::Terminal terminal{kernel_console};
+
 // kmain registers fewer sinks than log::kMaxSinks, so a full registry is a bug.
 void attach_sink(valk::log::Sink& sink) {
     const bool attached = valk::log::add_sink(sink);
     VALK_ASSERT(attached, "log: no free sink slot");
+}
+
+// The framebuffer console, when GRUB set an RGB mode that the driver can draw
+// in (ROADMAP 3.2-3.4). Returns why it cannot be used, or an empty view once
+// the console is on it; `base` is then the framebuffer's virtual address.
+// Core maps the framebuffer; the driver gets it mapped (ARCHITECTURE.md §7).
+StringView attach_framebuffer_console(valk::mm::VirtAddr& base) {
+    namespace boot = valk::boot;
+    namespace fb = valk::drivers::fb;
+
+    const boot::BootInfo& info = boot::info();
+    if (!info.has_framebuffer()) {
+        return "no framebuffer from the boot loader";
+    }
+    const boot::FramebufferInfo& mode = info.framebuffer();
+    if (mode.m_type != boot::FramebufferType::kRgb) {
+        return "not a direct-colour (RGB) framebuffer";
+    }
+    const fb::Format format{
+        .m_width = mode.m_width,
+        .m_height = mode.m_height,
+        .m_pitch = mode.m_pitch,
+        .m_bpp = mode.m_bpp,
+        .m_red = {mode.m_red.m_position, mode.m_red.m_size},
+        .m_green = {mode.m_green.m_position, mode.m_green.m_size},
+        .m_blue = {mode.m_blue.m_position, mode.m_blue.m_size},
+    };
+    if (const fb::Status status = fb::check_format(format); status != fb::Status::kOk) {
+        return fb::status_name(status);
+    }
+    const uint64_t size = uint64_t{mode.m_pitch} * mode.m_height;
+    if (!valk::mm::phys_to_virt(mode.m_address, size, base)) {
+        return "framebuffer outside the direct map";
+    }
+    if (const fb::Status status = framebuffer.init(base.as_ptr<volatile uint8_t>(), size, format);
+        status != fb::Status::kOk) {
+        return fb::status_name(status);
+    }
+    if (!framebuffer_screen.init(framebuffer)) {
+        return "framebuffer smaller than one character";
+    }
+    kernel_console.attach(framebuffer_screen);
+    return {};
+}
+
+// The console on the VGA text display: the fallback (ROADMAP 3.6). Returns the
+// text buffer's virtual address.
+valk::mm::VirtAddr attach_vga_console() {
+    namespace vga = valk::drivers::vga;
+    valk::mm::VirtAddr buffer;
+    if (!valk::mm::phys_to_virt(vga::kTextBufferPhys, sizeof(vga::TextBuffer), buffer)) {
+        valk::core::panic("VGA text buffer is not mapped");
+    }
+    vga_screen.init(*buffer.as_ptr<volatile vga::TextBuffer>());
+    kernel_console.attach(vga_screen);
+    return buffer;
+}
+
+// The keyboard on IRQ1. False, with the reason logged, if there is none.
+bool start_keyboard() {
+    namespace ps2 = valk::drivers::ps2;
+    namespace irq = valk::irq;
+    namespace log = valk::log;
+
+    if (const ps2::Status status = keyboard.init(); status != ps2::Status::kOk) {
+        log::warn("kbd: %s, no keyboard input", ps2::status_name(status));
+        return false;
+    }
+    const irq::Status registered =
+        irq::register_handler(irq::kKeyboard, &ps2::Keyboard::irq_handler, &keyboard);
+    VALK_ASSERT(registered == irq::Status::kOk, "irq: the keyboard line is taken");
+    const irq::Status unmasked = irq::unmask(irq::kKeyboard);
+    VALK_ASSERT(unmasked == irq::Status::kOk, "irq: cannot unmask the keyboard line");
+    log::info("kbd: PS/2 keyboard on IRQ%u, scancode set 1, US layout", irq::kKeyboard);
+    return true;
+}
+
+// Submitted lines, until the shell takes them (ROADMAP Day 5): logged, so they
+// show on the screen and on serial.
+void report_line(StringView line, void* /*context*/) {
+    if (!line.empty()) {
+        valk::log::info("terminal: \"%s\" (no commands yet: the shell is ROADMAP Day 5)", line);
+    }
+}
+
+// The interactive terminal: decodes keys and edits the line, then sleeps until
+// the next interrupt. Interrupts are off while the queue is checked, and the
+// halt re-enables them atomically (arch::enable_interrupts_and_halt()), so a
+// byte that arrives after the check still wakes the loop.
+[[noreturn]] void run_terminal() {
+    namespace arch = valk::arch;
+    terminal.set_line_handler(&report_line);
+    terminal.start();
+    valk::drivers::KeyEvent event;
+    for (;;) {
+        arch::disable_interrupts();
+        if (!keyboard.has_input()) {
+            arch::enable_interrupts_and_halt();
+            continue;
+        }
+        arch::enable_interrupts();
+        while (keyboard.poll(event)) {
+            terminal.handle_key(event);
+        }
+    }
 }
 
 // Banner lines are at most 78 characters, narrower than the screen: a full
@@ -141,22 +257,31 @@ extern "C" void kmain(uint32_t magic, uint32_t boot_info_phys) {
         core::panic("bad Multiboot2 boot information");
     }
 
-    // 3. The console on the VGA text display. Core maps the buffer; the driver
-    //    gets it mapped (ARCHITECTURE.md §7).
-    mm::VirtAddr vga_buffer;
-    if (!mm::phys_to_virt(drivers::vga::kTextBufferPhys, sizeof(drivers::vga::TextBuffer),
-                          vga_buffer)) {
-        core::panic("VGA text buffer is not mapped");
+    // 3. The console: on the framebuffer when GRUB granted the mode that the
+    //    Multiboot2 header asks for, otherwise on the VGA text display
+    //    (ROADMAP 3.4, 3.6). The serial log is the same either way.
+    mm::VirtAddr screen_base;
+    const StringView framebuffer_problem = attach_framebuffer_console(screen_base);
+    const bool on_framebuffer = framebuffer_problem.empty();
+    if (!on_framebuffer) {
+        screen_base = attach_vga_console();
     }
-    vga_screen.init(*vga_buffer.as_ptr<volatile drivers::vga::TextBuffer>());
-    kernel_console.attach(vga_screen);
     attach_sink(console_sink);
 
-    // 4. The banner and the boot log, on serial and VGA.
+    // 4. The banner and the boot log, on serial and the screen.
     print_banner();
     log::info("%s", serial_ok ? kSerialReady : kSerialMissing);
-    log::info("vga: %ux%u text, buffer at phys 0x%08X, virt 0x%08X", drivers::vga::kColumns,
-              drivers::vga::kRows, drivers::vga::kTextBufferPhys.value(), vga_buffer.value());
+    if (on_framebuffer) {
+        log::info("fb: %ux%u, %u bpp, pitch %u, at phys 0x%08X, virt 0x%08X; console %ux%u",
+                  framebuffer.width(), framebuffer.height(), framebuffer.bpp(),
+                  framebuffer.pitch(), boot::info().framebuffer().m_address.value(),
+                  screen_base.value(), framebuffer_screen.columns(), framebuffer_screen.rows());
+    } else {
+        log::warn("fb: %s, console on VGA text", framebuffer_problem);
+        log::info("vga: %ux%u text, buffer at phys 0x%08X, virt 0x%08X", drivers::vga::kColumns,
+                  drivers::vga::kRows, drivers::vga::kTextBufferPhys.value(),
+                  screen_base.value());
+    }
 
     log::info("boot: Multiboot2 magic 0x%08X ok, boot info at 0x%08X", magic, boot_info.value());
     boot::log_summary();
@@ -182,8 +307,20 @@ extern "C" void kmain(uint32_t magic, uint32_t boot_info_phys) {
     log::info("irq: 8259 PICs remapped to vectors %u-%u, all lines masked", intr::kIrqVectorBase,
               intr::kIrqVectorBase + intr::kIrqCount - 1);
 
+    // 8. The PS/2 keyboard on IRQ1, its line unmasked; interrupts stay off
+    //    until the terminal's loop (ROADMAP 3.1).
+    const bool keyboard_ok = start_keyboard();
+
     log::info("kmain: initialization complete");
     log::flush();
+    // With QEMU's isa-debug-exit device (the boot tests) QEMU ends here, exit
+    // status 33. Without it (`make run`, real hardware) the call returns.
     drivers::qemu_debug_exit(drivers::DebugExitCode::kSuccess);
-    arch::halt_forever();
+
+    // 9. The interactive terminal (ROADMAP 3.5), the first code that runs
+    //    with interrupts on.
+    if (!keyboard_ok) {
+        arch::halt_forever();
+    }
+    run_terminal();
 }

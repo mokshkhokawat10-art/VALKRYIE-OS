@@ -10,17 +10,18 @@
 
 namespace valk::mm {
 
-// x86_64 (the kernel since ROADMAP X.2): the boot mapping (boot/entry32.asm)
-// maps physical 0-1 GiB at KERNEL_VIRT_BASE (linker/kernel.ld), the same alias
-// the kernel image runs in. The identity part of the boot mapping belongs to
-// the bootstrap and is not used here (ARCHITECTURE.md §3, §4).
+// x86_64 (the kernel since ROADMAP X.2): the direct map. Since ROADMAP 3.2 the
+// boot mapping (boot/entry32.asm) maps physical 0-4 GiB at 0xFFFF800000000000
+// (DIRECT_MAP_BASE in boot/boot.inc), so that the framebuffer and other MMIO
+// below 4 GiB are reachable; the kernel image's own alias at KERNEL_VIRT_BASE
+// covers only 0-1 GiB. The identity part of the boot mapping belongs to the
+// bootstrap and is not used here (ARCHITECTURE.md §3, §4).
 // i686 (Day 1's paging-off kernel; now compiled only by `make check-i686`): a
 // physical address is its own virtual address, and a 32-bit pointer reaches
 // the first 4 GiB.
 inline constexpr uintptr_t kPhysMapOffset =
-    sizeof(void*) == 8 ? static_cast<uintptr_t>(0xFFFF'FFFF'8000'0000) : 0;
-inline constexpr uint64_t kPhysMapLimit =  // first unmapped byte
-    sizeof(void*) == 8 ? uint64_t{1} << 30 : uint64_t{1} << 32;
+    sizeof(void*) == 8 ? static_cast<uintptr_t>(0xFFFF'8000'0000'0000) : 0;
+inline constexpr uint64_t kPhysMapLimit = uint64_t{1} << 32;  // first unmapped byte
 
 // Translates the physical range [base, base + length). On success, stores the
 // virtual address of `base` in `out` and returns true. Returns false, leaving

@@ -2,7 +2,8 @@
 
 // VGA text mode, 80x25 colour (ARCHITECTURE.md §7). Two layers:
 // - TextGrid: the screen logic (cursor, line wrap, scrolling, colours) as
-//   constexpr code over any cell store, so tests/compile/ checks it in both modes;
+//   constexpr code over any cell store and grid size, so tests/compile/ checks
+//   it in both modes; the framebuffer console reuses it (ROADMAP 3.4);
 // - TextDisplay: the driver, which runs TextGrid on the VGA text buffer and moves
 //   the hardware cursor.
 // The driver gets the buffer already mapped: drivers do not translate addresses
@@ -67,8 +68,8 @@ struct TextBuffer {
 };
 static_assert(sizeof(TextBuffer) == kCellCount * sizeof(uint16_t), "4000 bytes, no padding");
 
-// What TextGrid needs from a cell store. Indices are below kCellCount; the
-// cursor position is row * kColumns + column.
+// What TextGrid needs from a cell store. Indices are below the grid's
+// columns * rows; the cursor position is row * columns + column.
 template <typename T>
 concept CellStore = requires(T& cells, const T& const_cells, size_t index, uint16_t value) {
     requires __is_same(decltype(const_cells.load(index)), uint16_t);
@@ -76,21 +77,36 @@ concept CellStore = requires(T& cells, const T& const_cells, size_t index, uint1
     cells.move_cursor(value);
 };
 
-// The screen logic. Invariant: the cursor is always on the screen (row < kRows,
-// column < kColumns), so every index computed here is below kCellCount.
+// The screen logic, for any grid size: the VGA text mode's 80x25 by default,
+// or the size the framebuffer console computes from its mode (ROADMAP 3.4).
+// Invariant: the cursor is always on the screen (row < rows(), column <
+// columns()), so every index computed here is below columns() * rows().
 // - '\n' moves to column 0 of the next row, '\r' to column 0 of the current row;
 //   every other byte is drawn as its code page 437 character.
-// - After column kColumns - 1 the text wraps to the next row at once, so a line
-//   of exactly kColumns characters followed by '\n' leaves an empty row.
+// - After the last column the text wraps to the next row at once, so a line
+//   that fills a row exactly, followed by '\n', leaves an empty row.
 // - Moving below the last row scrolls the screen up one row: characters move
 //   with their colours, and the new last row is blank in the current colours.
 // - The cursor store is told the cursor position once per call, not per character.
 template <CellStore Cells>
 class TextGrid {
 public:
+    // The cursor position is a uint16_t: a grid has at most 65536 cells.
+    static constexpr size_t kMaxCells = size_t{UINT16_MAX} + 1;
+
+    // Whether a grid of that size is allowed.
+    [[nodiscard]] static constexpr bool fits(size_t columns, size_t rows) {
+        return columns > 0 && rows > 0 && columns <= kMaxCells / rows;
+    }
+
     constexpr TextGrid() = default;
     constexpr explicit TextGrid(const Cells& cells) : m_cells(cells) {}
+    // Precondition: fits(columns, rows), and the store holds columns * rows cells.
+    constexpr TextGrid(const Cells& cells, size_t columns, size_t rows)
+        : m_cells(cells), m_columns(columns), m_rows(rows) {}
 
+    [[nodiscard]] constexpr size_t columns() const { return m_columns; }
+    [[nodiscard]] constexpr size_t rows() const { return m_rows; }
     [[nodiscard]] constexpr size_t row() const { return m_row; }
     [[nodiscard]] constexpr size_t column() const { return m_column; }
     [[nodiscard]] constexpr uint8_t attribute() const { return m_attribute; }
@@ -102,7 +118,7 @@ public:
 
     // Fills the screen with spaces in the current colours; cursor to (0, 0).
     constexpr void clear() {
-        fill(0, kCellCount);
+        fill(0, cell_count());
         m_row = 0;
         m_column = 0;
         sync_cursor();
@@ -110,7 +126,7 @@ public:
 
     // Moves the cursor. False, cursor unchanged, if (row, column) is off the screen.
     [[nodiscard]] constexpr bool set_cursor(size_t row, size_t column) {
-        if (row >= kRows || column >= kColumns) {
+        if (row >= m_rows || column >= m_columns) {
             return false;
         }
         m_row = row;
@@ -141,28 +157,31 @@ private:
             m_column = 0;
             return;
         }
-        m_cells.store(m_row * kColumns + m_column, make_cell(c, m_attribute));
-        if (++m_column == kColumns) {
+        m_cells.store(m_row * m_columns + m_column, make_cell(c, m_attribute));
+        if (++m_column == m_columns) {
             new_line();
         }
     }
 
     constexpr void new_line() {
         m_column = 0;
-        if (m_row + 1 < kRows) {
+        if (m_row + 1 < m_rows) {
             ++m_row;
         } else {
             scroll();
         }
     }
 
-    // Rows 1 to kRows - 1 move up one row; the last row becomes blank.
+    // Rows 1 to rows() - 1 move up one row; the last row becomes blank.
     constexpr void scroll() {
-        for (size_t i = kColumns; i < kCellCount; ++i) {
-            m_cells.store(i - kColumns, m_cells.load(i));
+        const size_t count = cell_count();
+        for (size_t i = m_columns; i < count; ++i) {
+            m_cells.store(i - m_columns, m_cells.load(i));
         }
-        fill(kCellCount - kColumns, kCellCount);
+        fill(count - m_columns, count);
     }
+
+    [[nodiscard]] constexpr size_t cell_count() const { return m_columns * m_rows; }
 
     // Spaces in the current colours into cells [first, end).
     constexpr void fill(size_t first, size_t end) {
@@ -173,10 +192,12 @@ private:
     }
 
     constexpr void sync_cursor() {
-        m_cells.move_cursor(static_cast<uint16_t>(m_row * kColumns + m_column));
+        m_cells.move_cursor(static_cast<uint16_t>(m_row * m_columns + m_column));
     }
 
     Cells m_cells{};
+    size_t m_columns = kColumns;
+    size_t m_rows = kRows;
     size_t m_row = 0;
     size_t m_column = 0;
     uint8_t m_attribute = kDefaultAttribute;
