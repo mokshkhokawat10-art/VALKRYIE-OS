@@ -86,26 +86,6 @@ void on_user_exception(intr::InterruptFrame& frame, uint64_t fault_address) {
     proc::detail::exit_on_fault(fault);
 }
 
-// Copies `code` to `virt` in `space`, which maps it, through the direct map:
-// the user mapping of code is never writable, not even while it is loaded.
-[[nodiscard]] bool copy_into(const vmm::AddressSpace& space, uint64_t virt,
-                             lib::Span<const uint8_t> code) {
-    size_t done = 0;
-    while (done < code.size()) {
-        const uint64_t at = virt + done;
-        const uint64_t in_page = arch::kPageSize - (at & (arch::kPageSize - 1));
-        const size_t chunk = code.size() - done < in_page ? code.size() - done : in_page;
-        const vmm::Translation walk = space.translate(mm::VirtAddr{at});
-        mm::VirtAddr target;
-        if (!walk.m_mapped || !mm::phys_to_virt(walk.m_phys, chunk, target)) {
-            return false;
-        }
-        lib::copy_bytes_forward(target.as_ptr<unsigned char>(), code.data() + done, chunk);
-        done += chunk;
-    }
-    return true;
-}
-
 // The demonstration programs, machine code for kCodeBase.
 //
 // "ring3-exit": an unknown system call first, which must return
@@ -156,6 +136,27 @@ constexpr FlatProgram kDemoPrograms[] = {
 
 }  // namespace
 
+bool copy_into_space(const vmm::AddressSpace& space, uint64_t virt,
+                     lib::Span<const uint8_t> bytes) {
+    // Through the direct map: the user mapping of code is never writable, not
+    // even while it is loaded.
+    size_t done = 0;
+    while (done < bytes.size()) {
+        const uint64_t at = virt + done;
+        const uint64_t in_page = arch::kPageSize - (at & (arch::kPageSize - 1));
+        const size_t chunk = bytes.size() - done < in_page ? bytes.size() - done : in_page;
+        const vmm::Translation walk = space.translate(mm::VirtAddr{at});
+        mm::VirtAddr target;
+        if (!vmm::allows_user_access(walk, 0) ||  // a user page: never kernel memory
+            !mm::phys_to_virt(walk.m_phys, chunk, target)) {
+            return false;
+        }
+        lib::copy_bytes_forward(target.as_ptr<unsigned char>(), bytes.data() + done, chunk);
+        done += chunk;
+    }
+    return true;
+}
+
 bool entry_is_mapped(const vmm::AddressSpace& space, const UserContext& context) {
     // The first instruction's page, and the page that the first push writes.
     const vmm::Translation code = space.translate(context.m_rip);
@@ -194,7 +195,7 @@ proc::Status spawn_flat(const FlatProgram& program, proc::ProcessId& pid, sched:
     const uint64_t code_bytes = (size + arch::kPageSize - 1) & ~(arch::kPageSize - 1);
     if (space->allocate(mm::VirtAddr{kCodeBase}, code_bytes, vmm::kUser | vmm::kExecutable) !=
             vmm::Status::kOk ||
-        !copy_into(*space, kCodeBase, program.m_code) ||
+        !copy_into_space(*space, kCodeBase, program.m_code) ||
         space->allocate(mm::VirtAddr{kStackTop - kStackSize}, kStackSize,
                         vmm::kUser | vmm::kWritable) != vmm::Status::kOk) {
         vmm::AddressSpace::destroy(space);  // never loaded

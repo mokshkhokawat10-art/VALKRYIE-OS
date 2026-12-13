@@ -29,6 +29,7 @@ its boots.
 | `build/dev/phase8.4/valkryie-phase8.4-dev.iso`, SHA-256 `5239cb97d0b9c7780abfbba1317c6599a035dbd68c3db43ed14210fc401ce7fa` | the Phase 8.1–8.4 working tree, committed unchanged afterwards | "VALKRYIE OS (ring 3 demo)", `ring3demo` | Booted twice on BIOS, 2026-12-12 (ROADMAP 8.4) |
 | `build/dev/phase8.5a/valkryie-phase8.5a-dev.iso`, SHA-256 `98df9d4dc79f720189bdf14ef896d8a3ce05b33e2a8cca722303d26f506261aa` (kernel `3e25fdf5f21a2e85fe3bdaa650a81ff2fd6a822b9dc8992c7aa2216ae3e50e9f`) | the Phase 8.5A working tree, committed unchanged afterwards (only the documents changed) | "VALKRYIE OS (system call demo)", `syscalldemo` | Booted on BIOS, 2026-12-13, run 2 (ROADMAP 8.5A). Run 1 used an earlier build of the same day (ISO `63a5afce…`, checksums in `SHA256SUMS-run1`), before the demonstration runner's log-ordering change |
 | `build/dev/phase8.5b/valkryie-phase8.5b-dev.iso`, SHA-256 `44cf33418c8477c6bc964d9602a453529dcdcddb955f0c1d5be284857fd2c896` (kernel `aebeb8c8ea083558dd389ce8371302595a452d381d6eb69d63939ef02cd4167f`; the eight application binaries' checksums are in its `SHA256SUMS`) | the Phase 8.5B working tree, committed unchanged afterwards (only the documents changed) | "VALKRYIE OS (user library demo)", `userlibdemo` | Booted on BIOS, 2026-12-13, run 1 (ROADMAP 8.5B) |
+| `build/dev/phase8.6/valkryie-phase8.6-dev.iso`, SHA-256 `f8ae0e76b1f7f2562e505ab107b7120ea6fcd276d8c0667db08103c0d67be764` (kernel `ee240daac5d731ef5811d7f34627fcb946ee21d5de005df742335b9852a49d02`, initrd `dc13a5ea1dfa0aa56eeed659c5be114308df48eef7da2447f81adfb17a05eed7`; the four programs' checksums are in its `SHA256SUMS`) | the Phase 8.6 working tree, committed unchanged afterwards (only the documents changed) | "VALKRYIE OS (ELF demo)", `elfdemo` | Booted on BIOS three times, 2026-12-13 (ROADMAP 8.6) |
 
 All carry GRUB's BIOS and UEFI loaders, like the release; none has been
 booted on UEFI. Rebuild one with `make iso ISO=<dir>/<name>.iso
@@ -78,12 +79,14 @@ in it:
 
 ```
 /boot/valkryie.elf        the kernel (Multiboot2)
-/boot/initrd.tar          the initrd: initrd/ as a USTAR archive
+/boot/initrd.tar          the initrd: initrd/ as a USTAR archive, since Phase 8.6
+                          with the ELF programs in bin/
 /boot/grub/grub.cfg       boot/grub.cfg: "VALKRYIE OS", "VALKRYIE OS (text console)",
                           and on UEFI "UEFI firmware settings"; after 0.1.0 also
                           "VALKRYIE OS (ring 3 demo)" (Phase 8.4),
-                          "VALKRYIE OS (system call demo)" (Phase 8.5A) and
-                          "VALKRYIE OS (user library demo)" (Phase 8.5B)
+                          "VALKRYIE OS (system call demo)" (Phase 8.5A),
+                          "VALKRYIE OS (user library demo)" (Phase 8.5B) and
+                          "VALKRYIE OS (ELF demo)" (Phase 8.6)
 ```
 
 What `grub-mkrescue` adds, per GRUB platform installed: for `i386-pc`, GRUB's

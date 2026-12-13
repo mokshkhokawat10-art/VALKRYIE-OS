@@ -59,7 +59,7 @@ is `panic()` and `VALK_ASSERT` (§2): every layer may use them.
 | Kernel space | `boot/`, `kernel/`, `drivers/`, `filesystem/`, `gui/` | ✔ | ✔ |
 | System calls | `int 0x80` gate (DPL 3) and `SYSCALL`, register ABI (§9) | service API only (direct calls); the gate since 8.4; since 8.5A a dispatcher with six calls behind both entries, demonstrated 2026-12-13 by eight ring-3 programs; since 8.5B a ring-3 C++ library over them (`valk::ulib`) | ✔ |
 | System services | shell (`userspace/shell`), desktop session | ring 0 | ring 3 |
-| User space | ELF64 processes with private address spaces | since 8.4: ring-3 flat programs on private address spaces, no ELF yet; since 8.5B C++ applications on the user-space library and runtime, embedded in the kernel image | ✔ |
+| User space | ELF64 processes with private address spaces | since 8.4: ring-3 flat programs on private address spaces, no ELF yet; since 8.5B C++ applications on the user-space library and runtime, embedded in the kernel image; since 8.6 static ELF64 executables loaded from the VFS (the initrd's `/bin`) by the ELF loader | ✔ |
 | Graphical interface | `gui/` compositor + desktop | ring 0 | compositor in kernel, apps in ring 3 |
 
 ### Source layout
@@ -76,14 +76,15 @@ is `panic()` and `VALK_ASSERT` (§2): every layer may use them.
 | `kernel/interrupts/` | IDT, ISR stubs (NASM), exception handlers, PIC, IRQ dispatch; routing of ring-3 faults and `int 0x80` (8.4); the `SYSCALL` entry stub (NASM) and its MSR setup (8.5A) |
 | `kernel/process/` | The process manager and its process control blocks (8.1), kernel threads, the round-robin scheduler, the context switch (NASM) (5.7, §6); ring 3: user context, fault handler, flat-program loader (8.4, §9), the table of applications embedded in the kernel image (8.5B, §9) |
 | `kernel/syscall/` | The system-call layer (8.5A, §9): the frame adapter, the dispatcher table, the calls, the counters and the demonstration runners (8.5A, 8.5B). The ABI is `include/syscall/abi.hpp` |
+| `kernel/exec/` | The ELF loader (8.6, §9): executables from the VFS into processes of their own, its compile-time checks and its demonstration runner. The parser is the constexpr `include/exec/elf.hpp` |
 | `kernel/services/` | The system service API's kernel side (5.1, §9): console, system, file and thread services |
 | `drivers/` | One subdirectory or file pair per device |
 | `filesystem/` | VFS, ramfs, initrd unpacking (5.5, §8). The path logic and the USTAR reader are constexpr headers in `include/fs/` |
 | `gui/` | Surfaces and drawing primitives, icons, font (8×16, 3.3), display (double buffering), window manager, terminal window, desktop (Day 6, §10) |
-| `userspace/` | Shell (`userspace/shell/`, 5.2–5.5) and the graphical applications `userspace/monitor/` and `userspace/about/` (6.7). May only include `include/sys/` (the service API) and the header-only `include/lib/`. `userspace/ring3/`: ring-3 programs in NASM that use only the system calls, the system-call demonstration (8.5A, §9); the kernel embeds them as data. `userspace/lib/` and `userspace/apps/` (8.5B, §9): the ring-3 user-space library and the C++ applications built on it, compiled and linked apart from the kernel (never in its sources), which embeds the applications' flat binaries |
-| `initrd/` | The initrd's files; `make iso` packs them into a USTAR archive (§8) |
-| `include/` | Public cross-module headers: `arch/x86/`, `lib/` (freestanding utilities), `sys/` (service API), `memory/` (address types and `phys_to_virt()`, §4), `user/` (the ring-3 user-space library, 8.5B, §9), other `<module>/` interfaces |
-| `linker/` | `kernel.ld` (memory layout and section rules); `user.ld` (a ring-3 application's flat layout, 8.5B, §9) |
+| `userspace/` | Shell (`userspace/shell/`, 5.2–5.5) and the graphical applications `userspace/monitor/` and `userspace/about/` (6.7). May only include `include/sys/` (the service API) and the header-only `include/lib/`. `userspace/ring3/`: ring-3 programs in NASM that use only the system calls, the system-call demonstration (8.5A, §9); the kernel embeds them as data. `userspace/lib/` and `userspace/apps/` (8.5B, §9): the ring-3 user-space library and the C++ applications built on it, compiled and linked apart from the kernel (never in its sources), which embeds the applications' flat binaries. `userspace/programs/` (8.6, §9): standalone ELF64 programs on the same library, linked by `linker/user_elf.ld` and stored in the initrd's `/bin`, never in the kernel image |
+| `initrd/` | The initrd's files; `make iso` packs them, with the ELF programs as `bin/` (8.6), into a USTAR archive (§8) |
+| `include/` | Public cross-module headers: `arch/x86/`, `lib/` (freestanding utilities), `sys/` (service API), `memory/` (address types and `phys_to_virt()`, §4), `user/` (the ring-3 user-space library, 8.5B, §9), `exec/` (the ELF format and loader, 8.6, §9), other `<module>/` interfaces |
+| `linker/` | `kernel.ld` (memory layout and section rules); `user.ld` (a ring-3 application's flat layout, 8.5B, §9); `user_elf.ld` (a ring-3 ELF executable's segments, 8.6, §9) |
 | `tests/` | Host unit tests (`tests/unit/`), compile-time tests (`tests/compile/`) and QEMU boot tests (`tests/boot/`) |
 
 Module-private headers live next to their `.cpp`. Only interfaces used by other modules go in `include/`.
@@ -1090,7 +1091,9 @@ stateDiagram-v2
   The service API (`include/sys/`), the shell's `ps` and the System Monitor
   still list threads, without PIDs.
 - **Target (P2).** Processes are static ELF64 binaries loaded from the VFS into
-  their address space, with the system calls of §9.
+  their address space, with the system calls of §9. Since 8.6 the loader exists
+  (`exec::spawn_elf()`, §9) and the ELF demonstration's programs run that way;
+  the shell, the desktop and the applications are still kernel threads.
 
 ## 7. Device driver architecture
 
@@ -1334,6 +1337,9 @@ flowchart TB
   padding); `filesystem/initrd.cpp` normalizes each entry's path and creates its
   directories and files in the ramfs, parents first. The module is read in place
   through the direct map, and its frames stay reserved (the PMM reserves modules).
+  Since 8.6 the archive is made from `build/initrd_root/`: `initrd/` plus `bin/`
+  with the ELF programs (`userspace/programs/`, stripped), which the ELF loader
+  reads from `/bin` (§9). The source tree `initrd/` holds no build output.
 - **Persistent storage (P2).** FAT16 over ATA PIO.
 
 ## 9. User-space architecture
@@ -1396,7 +1402,8 @@ flowchart TB
     ring 0, or NMI, #DF or #MC anywhere, still panics with its report.
   - *System calls.* 8.4 put in the gate with one call, `exit`. Since 8.5A
     the system-call layer below owns them.
-  - *Flat programs.* No ELF loader yet. `user::spawn_flat(FlatProgram)` loads
+  - *Flat programs.* Not ELF: ELF executables have their own loader since
+    8.6 (below). `user::spawn_flat(FlatProgram)` loads
     position-dependent 64-bit code at `user::kCodeBase` (`0x400000`, up to 64
     KiB) in a new address space, maps a 16 KiB stack below `user::kStackTop`
     (one page below `mm::kUserEnd`), and calls `proc::spawn_user()`.
@@ -1659,7 +1666,91 @@ flowchart TB
     one source file per application; applications are embedded in the
     kernel image and started only by the runner; no input; no floating
     point; on a CPU without `SYSCALL` a program would end with #UD. ROADMAP
-    8.5B lists them all.
+    8.5B lists them all. ELF programs (below) may have writable globals.
+- **ELF loader (ROADMAP 8.6).** Static ELF64 executables from the file system,
+  each loaded into a ring-3 process of its own. Implemented, built with zero
+  warnings, and **demonstrated** on 2026-12-13 in QEMU (BIOS, `qemu64`) with
+  the Phase 8.6 development ISO: 31 of 31 checks in each of three boots
+  (evidence: ROADMAP 8.6). Not exercised: the ROADMAP's 8.6 backlog.
+  - *Format support* (`include/exec/elf.hpp`, `valk::exec::elf`, constexpr,
+    every field read little-endian through a `Span`). Accepted: `\x7FELF`,
+    ELFCLASS64, ELFDATA2LSB, EV_CURRENT, OS ABI System V, ET_EXEC, EM_X86_64,
+    the ELF64 header and program-header sizes, 1 to 16 program headers inside
+    the file. PT_LOAD is loaded; PT_INTERP and PT_DYNAMIC (dynamic linking),
+    PT_TLS, PT_SHLIB and an executable PT_GNU_STACK are refused; other types
+    (PT_NOTE, PT_PHDR, PT_NULL, ...) are ignored. Section headers are never
+    read. `elf::parse()` checks the whole file before anything is allocated
+    and gives the plan, `elf::Image`: at most 8 segments, each with
+    `p_filesz <= p_memsz` and its file bytes inside the file, `p_align` 0, 1
+    or a power of two with `p_vaddr` ≡ `p_offset` modulo it, inside the
+    region the loader allows (from `kUserBase` up to the stack's guard: no
+    null page, no kernel half), never writable and executable at once,
+    ascending, and on pages of its own, so that a page has exactly one
+    segment's permissions; at most 16 MiB together; the entry point inside an
+    executable segment. A PT_LOAD with `p_memsz` 0 loads nothing and is
+    skipped (GNU ld emits one, at address 0, for an empty PHDRS segment).
+    `kernel/exec/elf_checks.cpp` holds 32 `static_assert`s on built images,
+    compiled by `make`.
+  - *Loading* (`kernel/exec/loader.cpp`). `exec::spawn_elf(path)`, the
+    `create_process_from_elf()` of the plan, reads the file through the VFS
+    into a heap buffer (`exec::read_file()`: 4 KiB chunks, each with
+    interrupts off, as the file service does; at most 4 MiB; the size must
+    not change meanwhile) and calls `spawn_elf_image(name, bytes)`, which
+    parses it, creates an address space, and for each segment allocates its
+    pages as new zeroed frames with its permissions (`vmm::kUser`, plus
+    `kWritable` for PF_W, plus `kExecutable` for PF_X; NX otherwise) and
+    copies its `p_filesz` bytes through the direct map
+    (`user::copy_into_space()`, shared with the flat loader and limited to
+    user pages), so read-only and executable pages are filled without ever
+    being writable from ring 3; the rest up to `p_memsz` stays zero, the
+    .bss. Then the stack, and `proc::spawn_user(name, space, context)`, which
+    checks the context and its pages again and starts the first thread in
+    ring 3 at `e_entry`. The process is named after the file's last path
+    component and is a child of the caller's process. On any failure after
+    the space exists it is destroyed with every frame and table it holds
+    (`spawn_user()` destroys it itself when it refuses), and the file buffer
+    is freed by its owner (`FileImage`); the result says why
+    (`exec::Status`, with the VFS, ELF or process status in `LoadInfo`).
+  - *Memory layout of an ELF process* (user half):
+
+    | Range | Contents |
+    |---|---|
+    | `0x400000` (`kSegmentBase` = `mm::kUserBase`) up to `kSegmentLimit` | the segments, where the file says |
+    | `kSegmentLimit` (`0x7FFFFFEEE000`) to `kStackBottom` | 1 MiB never mapped: the stack's guard |
+    | `kStackBottom` (`0x7FFFFFFEE000`) to `kStackTop` (`0x7FFFFFFFE000`) | the stack, 64 KiB, read and write, NX |
+    | `kStackTop` to `mm::kUserEnd` (`0x7FFFFFFFF000`) | one unmapped page |
+
+    The initial stack follows the System V psABI (§3.4.1): from RSP, which is
+    16-byte aligned, argc (1), argv[0] (the path, a string near the top),
+    NULL, an empty environment's NULL, the auxiliary vector (AT_PAGESZ,
+    AT_ENTRY, AT_NULL); an 8-byte zero end marker just below `kStackTop`. The
+    8.5B runtime ignores it so far (`main()` has no arguments).
+  - *Programs and their build.* `userspace/programs/<name>.cpp`, one file
+    each, compiled with the user flags and header rule of 8.5B, are linked
+    with the same `crt0` and `libvalk-user.a` but by `linker/user_elf.ld`:
+    PHDRS gives three PT_LOAD segments, text (R X) from `0x400000`, rodata
+    (R) and data with .bss (R W), each page-aligned, and PT_GNU_STACK (R W);
+    constructors and TLS are refused at link time, and ld's warnings are
+    errors. The result, `build/user/programs/<name>.elf`, keeps symbols and a
+    map; `make iso` puts a stripped copy in the initrd as `/bin/<name>`. They
+    use the 8.5B API unchanged (no second ABI): `hello` (welcome and PID),
+    `sysinfo` (uptime, its process record, .data from the file, .bss zeroed,
+    both writable), `procdemo` (run three times at once: the same global
+    addresses with each copy's own values) and `perms` (a write to its
+    read-only data, which faults, after `write()` from a kernel address is
+    refused).
+  - *Demonstration* (`kernel/exec/demos.cpp`). With `elfdemo` (GRUB entry
+    "VALKRYIE OS (ELF demo)"), `kmain` starts the `elf-demo` process: it
+    lists `/bin`, has the loader refuse four bad paths and nineteen copies
+    of `/bin/hello` damaged one field at a time, runs the four programs
+    (three `procdemo` at once), compares each exit with the expected one,
+    and compares free frames and heap blocks before and after the refusals
+    and after the processes.
+  - *Limitations.* ET_EXEC only (no PIE, dynamic linking, shared libraries,
+    TLS or relocations); segments copied, not shared or paged on demand; a
+    fixed 64 KiB stack; the file read whole into the heap first; only the
+    kernel starts ELF programs (no shell command, no spawn system call). ROADMAP
+    8.6 lists them all.
 - **Prototype.** The shell lives in `userspace/shell/`, is linked into the kernel and
   runs in ring 0. However, it may only use the **system service API**
   (`include/sys/`), which has the same signatures as the future syscall wrappers.

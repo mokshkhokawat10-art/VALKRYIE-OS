@@ -21,6 +21,7 @@
 #include "drivers/qemu_debug_exit.hpp"
 #include "drivers/rtc.hpp"
 #include "drivers/vga_text.hpp"
+#include "exec/demos.hpp"
 #include "fs/initrd.hpp"
 #include "fs/node.hpp"
 #include "fs/ramfs.hpp"
@@ -342,8 +343,9 @@ void start_shell(bool keyboard_ok) {
 // own; "syscalldemo" (8.5A), eight programs that use the system calls, run one
 // after another by the "syscall-demo" process; "userlibdemo" (8.5B), the C++
 // applications built against the user-space library, run by the "app-demo"
-// process. Without any of them nothing runs in ring 3, and the boot is what it
-// was.
+// process; "elfdemo" (8.6), the ELF loader: executables from the initrd's
+// /bin, run by the "elf-demo" process. Without any of them nothing runs in
+// ring 3, and the boot is what it was.
 void start_user_demos() {
     if (command_line_has("ring3demo")) {
         valk::user::start_demos();
@@ -353,6 +355,9 @@ void start_user_demos() {
     }
     if (command_line_has("userlibdemo")) {
         valk::syscall::start_app_demos();
+    }
+    if (command_line_has("elfdemo")) {
+        valk::exec::start_demos();
     }
 }
 

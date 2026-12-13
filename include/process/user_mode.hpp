@@ -10,7 +10,8 @@
 //   8.5A (syscall/syscall.hpp, the ABI in syscall/abi.hpp).
 // - spawn_flat() loads a flat binary into a new address space, maps a stack
 //   below it, and starts it in ring 3 as a process of its own
-//   (proc::spawn_user()). There is no ELF loader yet.
+//   (proc::spawn_user()). ELF executables have their own loader since ROADMAP
+//   8.6 (exec/loader.hpp), which uses copy_into_space() too.
 // - start_demos() starts two small programs that show both ends: one that
 //   returns from an unknown system call, uses its stack and exits with code
 //   55, and one that reads kernel memory and is ended by the page fault.
@@ -69,6 +70,13 @@ void init();
 [[nodiscard]] proc::Status spawn_flat(const FlatProgram& program, proc::ProcessId& pid,
                                       sched::ThreadId& thread,
                                       const proc::SpawnOptions& options = {});
+
+// Copies `bytes` to [virt, virt + size) in `space`, a space that is being
+// loaded, through the direct map, so that read-only and executable user pages
+// can be filled too. Every page must be mapped as a user page (never kernel
+// memory): false otherwise, with the pages before it written.
+[[nodiscard]] bool copy_into_space(const vmm::AddressSpace& space, uint64_t virt,
+                                   lib::Span<const uint8_t> bytes);
 
 // Starts the demonstration programs ("ring3demo" on the kernel command line).
 // Their outcome is in the kernel log. After init() and sched::init().

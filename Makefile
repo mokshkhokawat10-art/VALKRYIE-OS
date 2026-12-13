@@ -41,11 +41,11 @@ INITRD_FILES := $(shell find $(INITRD_DIR) -type f 2>/dev/null | sort)
 
 # Everything linked into the kernel image. userspace/ is included because the
 # prototype runs system services (shell) in ring 0 — see ARCHITECTURE.md §9 —
-# except USER_SRC_DIRS, the ring-3 library and applications (ROADMAP 8.5B),
-# which the user-space build below compiles and links on their own.
-# tests/ is never linked into the kernel.
+# except USER_SRC_DIRS, the ring-3 library and applications (ROADMAP 8.5B) and
+# the ELF programs (8.6), which the user-space build below compiles and links
+# on their own. tests/ is never linked into the kernel.
 SRC_DIRS      := boot kernel drivers filesystem gui userspace
-USER_SRC_DIRS := userspace/lib userspace/apps
+USER_SRC_DIRS := userspace/lib userspace/apps userspace/programs
 NOT_USER_SRCS := $(foreach dir,$(USER_SRC_DIRS),-not -path '$(dir)/*')
 CXX_SRCS := $(shell find $(SRC_DIRS) -type f -name '*.cpp' $(NOT_USER_SRCS) 2>/dev/null | sort)
 ASM_SRCS := $(shell find $(SRC_DIRS) -type f -name '*.asm' $(NOT_USER_SRCS) 2>/dev/null | sort)
@@ -82,8 +82,23 @@ USER_BINS      := $(USER_APPS:%=$(USER_BIN_DIR)/%.bin)
 # The kernel object that INCBINs the binaries.
 USER_EMBED_OBJ := $(BUILD_DIR)/kernel/process/user_apps.asm.o
 
+# ELF programs (ROADMAP 8.6): userspace/programs/, one source file each, built
+# against the same crt0 and library, but linked by linker/user_elf.ld into a
+# static ELF64 executable (build/user/programs/<name>.elf, with symbols and a
+# map). A stripped copy of each goes into the initrd as /bin/<name>, where the
+# kernel's ELF loader finds it; the kernel image does not contain them.
+PROG_LDSCRIPT  := linker/user_elf.ld
+PROG_SRCS      := $(sort $(wildcard userspace/programs/*.cpp))
+PROGS          := $(basename $(notdir $(PROG_SRCS)))
+PROG_OBJS      := $(PROG_SRCS:%=$(USER_BUILD)/%.o)
+PROG_DIR       := $(USER_BUILD)/programs
+PROG_ELFS      := $(PROGS:%=$(PROG_DIR)/%.elf)
+# The initrd's tree: initrd/ plus bin/ with the programs.
+INITRD_ROOT    := $(BUILD_DIR)/initrd_root
+
 DEPS     := $(OBJS:.o=.d) $(CHECK64_OBJS:.o=.d) \
-            $(USER_LIB_OBJS:.o=.d) $(USER_CRT0:.o=.d) $(USER_APP_OBJS:.o=.d)
+            $(USER_LIB_OBJS:.o=.d) $(USER_CRT0:.o=.d) $(USER_APP_OBJS:.o=.d) \
+            $(PROG_OBJS:.o=.d)
 
 # ---- Flags -------------------------------------------------------------------
 OPT    ?= -O2
@@ -160,9 +175,13 @@ USER_NASMFLAGS := -f elf64 -g -F dwarf -w+all
 ifeq ($(WERROR),1)
 USER_NASMFLAGS += -Werror
 endif
-USER_LDFLAGS   := -T $(USER_LDSCRIPT) -nostdlib -static -no-pie \
+USER_LDCOMMON  := -nostdlib -static -no-pie \
                   -Wl,-z,max-page-size=0x1000 -Wl,-z,noexecstack -Wl,--build-id=none
+USER_LDFLAGS   := -T $(USER_LDSCRIPT) $(USER_LDCOMMON)
 USER_LDLIBS    := -lgcc
+# ELF programs (ROADMAP 8.6): the same link with linker/user_elf.ld, which
+# makes the segments; ld's warnings are errors, as the compiler's are.
+PROG_LDFLAGS   := -T $(PROG_LDSCRIPT) $(USER_LDCOMMON) -Wl,--fatal-warnings
 
 # ---- QEMU --------------------------------------------------------------------
 # -no-reboot/-no-shutdown: stop on triple fault instead of rebooting in a loop.
@@ -192,7 +211,7 @@ RELEASE_DIR  ?= $(BUILD_DIR)/release
 # ---- Targets -----------------------------------------------------------------
 .PHONY: all user iso run run-uefi debug test release check-i686 check-x86_64 check-toolchain clean help
 
-all: $(KERNEL_ELF)
+all: $(KERNEL_ELF) $(PROG_ELFS)
 
 $(KERNEL_ELF): $(OBJS) $(LDSCRIPT)
 	$(if $(strip $(OBJS)),,$(error No kernel sources under: $(SRC_DIRS) — kernel implementation starts in Phase 1 (docs/ROADMAP.md)))
@@ -208,12 +227,12 @@ $(BUILD_DIR)/%.asm.o: %.asm
 	$(NASM) $(NASMFLAGS) -MD $(@:.o=.d) -MP $< -o $@
 
 # ---- Ring-3 user space (ROADMAP 8.5B, ARCHITECTURE.md §9) ------------------------
-# The applications' flat binaries, without the kernel.
-user: $(USER_BINS)
+# The applications' flat binaries and the ELF programs, without the kernel.
+user: $(USER_BINS) $(PROG_ELFS)
 
 # Kept, although only steps towards the binaries: the ELF has the symbols and
 # the debug information, and the map shows what the library contributed.
-.SECONDARY: $(USER_CRT0) $(USER_APP_OBJS) $(USER_ELFS)
+.SECONDARY: $(USER_CRT0) $(USER_APP_OBJS) $(USER_ELFS) $(PROG_OBJS)
 
 $(USER_BUILD)/%.cpp.o: %.cpp scripts/check-user-headers.sh
 	@mkdir -p $(@D)
@@ -242,6 +261,12 @@ $(USER_BIN_DIR)/%.bin: $(USER_BIN_DIR)/%.elf
 # The kernel embeds the binaries; INCBIN finds them on NASM's include path.
 $(USER_EMBED_OBJ): $(USER_BINS)
 $(USER_EMBED_OBJ): NASMFLAGS += -I$(USER_BIN_DIR)/
+
+# ELF programs (ROADMAP 8.6): static ELF64 executables for the ELF loader.
+$(PROG_DIR)/%.elf: $(USER_BUILD)/userspace/programs/%.cpp.o $(USER_CRT0) $(USER_LIB) $(PROG_LDSCRIPT)
+	@mkdir -p $(@D)
+	$(CXX) $(USER_CXXFLAGS) $(PROG_LDFLAGS) -Wl,-Map=$(@:.elf=.map) -o $@ \
+	  $(USER_CRT0) $< $(USER_LIB) $(USER_LDLIBS)
 
 # ---- Portability checks (docs/ARCHITECTURE.md §11, §12) ------------------------
 # Compile only, never linked. check-x86_64 compiles every kernel C++ source to an
@@ -275,11 +300,20 @@ iso: $(ISO)
 
 # The initrd (ROADMAP 5.5, ARCHITECTURE.md §8): initrd/ as a USTAR archive,
 # which GRUB loads as a Multiboot2 module. Sorted names, owner 0 and mtime 0,
-# so the same tree always gives the same bytes.
-$(INITRD): $(INITRD_FILES)
+# so the same tree always gives the same bytes. Since ROADMAP 8.6 the archive
+# also holds bin/ with the ELF programs, stripped of symbols and debug
+# information (the build/user/programs/ copies keep them); the tree is put
+# together in INITRD_ROOT, the source tree initrd/ stays as it is.
+$(INITRD): $(INITRD_FILES) $(PROG_ELFS)
 	@mkdir -p $(@D)
+	rm -rf $(INITRD_ROOT)
+	mkdir -p $(INITRD_ROOT)/bin
+	cp -R $(INITRD_DIR)/. $(INITRD_ROOT)/
+	for elf in $(PROG_ELFS); do \
+	  $(OBJCOPY) --strip-all "$$elf" "$(INITRD_ROOT)/bin/$$(basename "$$elf" .elf)"; \
+	done
 	$(TAR) --format=ustar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 \
-	  -cf $@ -C $(INITRD_DIR) .
+	  -cf $@ -C $(INITRD_ROOT) .
 
 # The Multiboot2 check guarantees grub.cfg (`multiboot2`) and the kernel header agree.
 $(ISO): $(KERNEL_ELF) $(GRUB_CFG) $(INITRD)
@@ -347,9 +381,9 @@ clean:
 	rm -rf $(BUILD_DIR)
 
 help:
-	@echo "make                  build $(KERNEL_ELF), with the ring-3 applications embedded"
-	@echo "make user             build only the ring-3 applications ($(USER_BIN_DIR)/*.bin)"
-	@echo "make iso              build bootable $(ISO) (GRUB, Multiboot2; BIOS, and UEFI if GRUB x86_64-efi is installed)"
+	@echo "make                  build $(KERNEL_ELF), with the ring-3 applications embedded, and the ELF programs"
+	@echo "make user             build only the ring-3 applications ($(USER_BIN_DIR)/*.bin) and ELF programs ($(PROG_DIR)/*.elf)"
+	@echo "make iso              build bootable $(ISO) (GRUB, Multiboot2; BIOS, and UEFI if GRUB x86_64-efi is installed); the initrd gets /bin/<program>"
 	@echo "make run              boot the ISO in QEMU (serial on stdio; CPU model QEMU_CPU)"
 	@echo "make run-uefi         boot the ISO in QEMU with OVMF (UEFI firmware)"
 	@echo "make release          release build into $(RELEASE_DIR)/ (REQUIRE_UEFI=1: fail without UEFI)"

@@ -29,6 +29,7 @@ Version **0.1.0**, the result of a seven-day prototype sprint
 | Phase 8.4: ring 3 foundation (TSS RSP0, user context, `iretq` entry, user faults, `int 0x80` gate with `exit`, demo behind `ring3demo`) | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-12. **Ring 3 demonstration exercised** 2026-12-12 in QEMU with the Phase 8.4 development ISO (below). Not exercised: timer preemption in ring 3, `terminate()`, other user faults |
 | Phase 8.5A: kernel system-call infrastructure (dispatcher; `exit`, `write`, `getpid`, `yield`, `uptime`, `get_process_info`; checked user-memory copies; `SYSCALL`/`SYSRET` beside `int 0x80`) | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-13. **Demonstrated** 2026-12-13 in QEMU with the Phase 8.5A development ISO (below): eight ring-3 programs used every call through `SYSCALL` and `int 0x80`, and unknown numbers and invalid pointers were refused. Not exercised: the boot and compile-time test suites, `SYSCALL` on a CPU without it, multi-threaded `exit`. Design: [ARCHITECTURE.md §9](docs/ARCHITECTURE.md) |
 | Phase 8.5B: user-space system-call library (C++ wrappers, `Result`/`Error`, process information, `print`/`println`, start-up and exit runtime, separate user build) and eight C++ applications, demo behind `userlibdemo` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-13. **Demonstrated** 2026-12-13 in QEMU with the Phase 8.5B development ISO (below): all eight applications ended as expected, every call through the library. Not exercised: the boot and compile-time test suites, the library's rarer error paths, UEFI. Design: [ARCHITECTURE.md §9](docs/ARCHITECTURE.md) |
+| Phase 8.6: ELF64 executable loader (static ET_EXEC files from the file system into processes of their own: checks, per-segment permissions, W^X, zero-filled .bss, user stack with a guard) and four ELF programs in the initrd's `/bin`, demo behind `elfdemo` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-13. **Demonstrated** 2026-12-13 in QEMU with the Phase 8.6 development ISO (below): 31 of 31 checks in each of three boots; 23 bad files and paths refused with no memory left behind; the four programs loaded, ran and exited as expected. Not exercised: the boot and compile-time test suites, the loader's out-of-memory clean-up, UEFI. Design: [ARCHITECTURE.md §9](docs/ARCHITECTURE.md) |
 
 "Not run" and "not verified" are literal: the boot test suite (`make test`), a
 UEFI boot and the systematic checks of Days 3–8 are in the verification backlog
@@ -147,6 +148,46 @@ showed:
 
 Evidence: [docs/ROADMAP.md](docs/ROADMAP.md), task 8.5B.
 
+### ELF executable demonstration (Phase 8.6 development image, after 0.1.0)
+
+Phase 8.6 adds an ELF loader (`include/exec/`, `kernel/exec/`):
+`exec::spawn_elf("/bin/hello", pid, thread)` reads a static ELF64 executable
+from the file system, checks it completely, maps each PT_LOAD segment into a
+new address space with the segment's permissions (code read and execute, data
+read and write, never both writable and executable), copies the file's bytes
+and zero-fills the rest (.bss), maps a 64 KiB stack below a 1 MiB unmapped
+guard, and starts the program in ring 3 at its entry point as a process of
+its own. Any failure frees everything it took.
+
+Programs are ordinary 8.5B applications in `userspace/programs/`, linked by
+`linker/user_elf.ld` into real ELF executables (with writable globals) and
+stored, stripped, in the initrd as `/bin/<name>`. The development ISO
+`build/dev/phase8.6/valkryie-phase8.6-dev.iso` (local only, not a release)
+boots "VALKRYIE OS (ELF demo)" (`elfdemo`) by default. Three boots in QEMU
+(BIOS, `qemu64`) each ended with `elf-demo: all 31 checks passed`:
+
+- 23 refusals, each with the expected reason: a missing file, a relative path,
+  a directory, a text file, and copies of `/bin/hello` with one field damaged
+  (32-bit, big-endian, i386, a shared object, truncated headers, segments in
+  the kernel half, the null page or the stack guard, writable code, sizes and
+  offsets outside the file, bad alignment, overlap, 1 TiB of memory, an entry
+  point outside the code, PT_INTERP, PT_TLS, an executable stack); free
+  frames and heap blocks the same before and after.
+- `hello`: `Welcome to VALKRYIE OS! I am /bin/hello, an ELF64 executable,
+  running in ring 3 as process 3.`, its code and data at the addresses its
+  file gave; exit code 0.
+- `sysinfo`: uptime, its own process record, an initialized global read from
+  the file and 12 KiB of .bss found zeroed, both writable; exit code 0.
+- `procdemo`, three copies at once: the same global addresses holding each
+  copy's own PID through five interleaved rounds; each exited with its PID.
+- `perms`: `write()` from a kernel address refused; its write to its
+  read-only data ended it with a page fault (exit code 142), and the kernel
+  went on.
+- Afterwards every frame and heap block was back, and the desktop and the
+  shell kept running (`uptime`, `ps`, `ls /bin`).
+
+Evidence: [docs/ROADMAP.md](docs/ROADMAP.md), task 8.6.
+
 ## Features
 
 | Area | What there is |
@@ -197,8 +238,8 @@ make check-toolchain
 
 | Command | Result |
 |---|---|
-| `make` | `build/valkryie.elf`, the kernel, with the ring-3 applications embedded |
-| `make user` | Only the ring-3 applications: `build/user/bin/<name>.bin` (and `.elf`, `.map`) |
+| `make` | `build/valkryie.elf`, the kernel, with the ring-3 applications embedded, and the ELF programs `build/user/programs/<name>.elf` |
+| `make user` | Only the ring-3 applications: `build/user/bin/<name>.bin` (and `.elf`, `.map`), and the ELF programs |
 | `make iso` | `build/valkryie.iso`: BIOS, plus UEFI if GRUB's `x86_64-efi` platform is installed |
 | `make release` | `build/release/valkryie-0.1.0-x86_64/`: the ISO, kernel symbols, README, BUILDINFO, SHA256SUMS ([docs/RELEASE.md](docs/RELEASE.md)) |
 | `make test` | Portability checks, then the headless boot tests |
@@ -227,8 +268,9 @@ tour: [docs/DEMO.md](docs/DEMO.md).
 
 - **Lightly exercised:** Days 3–7 have booted on BIOS as release 0.1.0 (desktop,
   shell, System Monitor); UEFI boot, the boot test suite and the other features are
-  not verified. Of Phase 8, only the ring 3 (8.4), system call (8.5A) and
-  user library (8.5B) demonstration paths have been exercised (see Status).
+  not verified. Of Phase 8, only the ring 3 (8.4), system call (8.5A),
+  user library (8.5B) and ELF loader (8.6) demonstration paths have been
+  exercised (see Status).
 - Seen in the Phase 8 demonstrations, not fixed: log lines from
   two threads can interleave in the middle of a line, and the shell redraws its
   input line and output at its first prompt's row, over messages printed after
@@ -237,13 +279,17 @@ tour: [docs/DEMO.md](docs/DEMO.md).
 - The shell and the applications run in **ring 0** as kernel threads. Since
   Phase 8.1 (after 0.1.0) each is a kernel process with, since 8.2, a private
   address space. Phase 8.4 adds the ring-3 foundation, used so far only by two
-  demonstration programs (the GRUB entry "VALKRYIE OS (ring 3 demo)"): there is
-  no ELF loader. Phase 8.5A adds six system calls through `int 0x80` and
-  `SYSCALL`, and 8.5B a C++ library over them. Ring-3 programs exist so far
-  only as demonstrations (the GRUB entries "VALKRYIE OS (system call demo)"
-  and "VALKRYIE OS (user library demo)"), embedded in the kernel image.
-  An application has no writable globals (its image is mapped read-only), no
-  arguments, no heap and no input yet.
+  demonstration programs (the GRUB entry "VALKRYIE OS (ring 3 demo)").
+  Phase 8.5A adds six system calls through `int 0x80` and `SYSCALL`, 8.5B a
+  C++ library over them, and 8.6 an ELF loader. Ring-3 programs exist so far
+  only as demonstrations (the GRUB entries "VALKRYIE OS (system call demo)",
+  "VALKRYIE OS (user library demo)" and "VALKRYIE OS (ELF demo)"); only the
+  kernel starts them: no shell command or system call starts a program.
+  A flat 8.5B application has no writable globals; an ELF program has them.
+  Neither reads arguments, and there is no heap and no input yet.
+- The ELF loader takes static ET_EXEC executables only: no position-independent
+  executables, dynamic linking, shared libraries or thread-local storage; a
+  fixed 64 KiB stack; files up to 4 MiB, read whole into memory first.
 - One CPU; no APIC, ACPI, USB, disks, networking or sound.
 - Files live in memory only and are lost at reboot.
 - RAM and framebuffers above 4 GiB are not used; the kernel is fixed at 1 MiB
@@ -259,18 +305,21 @@ tour: [docs/DEMO.md](docs/DEMO.md).
 VALKRYIE/
 ├── boot/            Multiboot2 header, 32-bit entry, long-mode switch, grub.cfg
 ├── kernel/          core (kmain, log, panic, GDT), memory, interrupts, process,
-│                    boot info, console, terminal, time, services (system service API)
+│                    syscall, exec (ELF loader), boot info, console, terminal, time,
+│                    services (system service API)
 ├── drivers/         serial, VGA, framebuffer, PS/2 keyboard and mouse, PIT, RTC, power
 ├── filesystem/      VFS, ramfs, initrd
 ├── gui/             surfaces, display, window manager, desktop, terminal window
 ├── userspace/       shell, System Monitor, About (system service API only);
 │                    ring3/ (8.5A demo programs), lib/ (ring-3 user-space library),
-│                    apps/ (ring-3 C++ applications)
+│                    apps/ (ring-3 C++ applications), programs/ (ELF executables
+│                    for the initrd's /bin)
 ├── include/         headers (arch, lib, sys = the service API, user = the
-│                    ring-3 library, subsystems)
-├── initrd/          files packed into the initrd
+│                    ring-3 library, exec = the ELF format and loader, subsystems)
+├── initrd/          files packed into the initrd (plus bin/, built)
 ├── release/         files copied into release builds
-├── linker/          kernel.ld, user.ld (ring-3 applications)
+├── linker/          kernel.ld, user.ld (ring-3 applications), user_elf.ld (ELF
+│                    executables)
 ├── scripts/         build-toolchain.sh, release.sh, check-user-headers.sh
 ├── tests/           compile-time tests, QEMU boot tests
 ├── docs/            ARCHITECTURE, ROADMAP, ENVIRONMENT, RELEASE, DEMO

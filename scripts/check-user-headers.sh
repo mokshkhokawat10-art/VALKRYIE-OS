@@ -3,12 +3,13 @@
 #
 # Usage: scripts/check-user-headers.sh DEPFILE...   (from the repository root)
 #
-# The user-space library and the applications run in ring 3, in programs of
-# their own. They may include only the library's headers (include/user/), the
-# system-call ABI the kernel shares with them (include/syscall/abi.hpp), the
-# header-only freestanding utilities (include/lib/) and their own private
-# headers (userspace/lib/, userspace/apps/). A kernel header would compile, but
-# it ties the program to kernel internals, and its functions are not in the
+# The user-space library, the applications and the ELF programs (ROADMAP 8.6)
+# run in ring 3, in programs of their own. They may include only the library's
+# headers (include/user/), the system-call ABI the kernel shares with them
+# (include/syscall/abi.hpp), the header-only freestanding utilities
+# (include/lib/) and their own private headers (userspace/lib/,
+# userspace/apps/, userspace/programs/). A kernel header would compile, but it
+# ties the program to kernel internals, and its functions are not in the
 # program. The Makefile runs this on the dependency file GCC writes for every
 # ring-3 object (-MMD), which names each project header the object includes,
 # directly or not.
@@ -25,11 +26,11 @@ for depfile in "$@"; do
         esac
         relative=$(realpath -m --relative-to=. -- "$path")
         case "$relative" in
-            include/user/* | include/lib/* | include/syscall/abi.hpp | userspace/lib/* | userspace/apps/*) ;;
+            include/user/* | include/lib/* | include/syscall/abi.hpp | userspace/lib/* | userspace/apps/* | userspace/programs/*) ;;
             *)
                 echo "error: ${depfile%.d}: ring-3 code includes $relative; it may include only" \
-                    "include/user/, include/lib/, include/syscall/abi.hpp and userspace/lib/ or" \
-                    "userspace/apps/ headers" >&2
+                    "include/user/, include/lib/, include/syscall/abi.hpp and userspace/lib/," \
+                    "userspace/apps/ or userspace/programs/ headers" >&2
                 status=1
                 ;;
         esac
