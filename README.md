@@ -28,6 +28,7 @@ Version **0.1.0**, the result of a seven-day prototype sprint
 | Phase 8.3: process lifecycle (exit, terminate, wait, zombies, orphans, cleanup) | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-12. Exercised: ending a process with an exit code (the `exit` call and a fault). Not exercised: `terminate()`, `wait()`, zombies, orphans |
 | Phase 8.4: ring 3 foundation (TSS RSP0, user context, `iretq` entry, user faults, `int 0x80` gate with `exit`, demo behind `ring3demo`) | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-12. **Ring 3 demonstration exercised** 2026-12-12 in QEMU with the Phase 8.4 development ISO (below). Not exercised: timer preemption in ring 3, `terminate()`, other user faults |
 | Phase 8.5A: kernel system-call infrastructure (dispatcher; `exit`, `write`, `getpid`, `yield`, `uptime`, `get_process_info`; checked user-memory copies; `SYSCALL`/`SYSRET` beside `int 0x80`) | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-13. **Demonstrated** 2026-12-13 in QEMU with the Phase 8.5A development ISO (below): eight ring-3 programs used every call through `SYSCALL` and `int 0x80`, and unknown numbers and invalid pointers were refused. Not exercised: the boot and compile-time test suites, `SYSCALL` on a CPU without it, multi-threaded `exit`. Design: [ARCHITECTURE.md §9](docs/ARCHITECTURE.md) |
+| Phase 8.5B: user-space system-call library (C++ wrappers, `Result`/`Error`, process information, `print`/`println`, start-up and exit runtime, separate user build) and eight C++ applications, demo behind `userlibdemo` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-13. **Demonstrated** 2026-12-13 in QEMU with the Phase 8.5B development ISO (below): all eight applications ended as expected, every call through the library. Not exercised: the boot and compile-time test suites, the library's rarer error paths, UEFI. Design: [ARCHITECTURE.md §9](docs/ARCHITECTURE.md) |
 
 "Not run" and "not verified" are literal: the boot test suite (`make test`), a
 UEFI boot and the systematic checks of Days 3–8 are in the verification backlog
@@ -101,6 +102,51 @@ CPU model `qemu64`) showed, in the serial log and the terminal window:
 The first boot's QEMU exited right after the demonstration, for a reason not
 found; the second stayed up. Evidence: [docs/ROADMAP.md](docs/ROADMAP.md), task 8.5A.
 
+### User-space library demonstration (Phase 8.5B development image, after 0.1.0)
+
+Phase 8.5B adds a C++ library for ring-3 programs (`include/user/`,
+`userspace/lib/`): an application includes `user/ulib.hpp`, defines
+`int main()`, and calls functions instead of issuing system calls:
+
+```cpp
+#include "user/ulib.hpp"
+using namespace valk;
+
+int main() {
+    ulib::println("my PID is %u", ulib::getpid());
+    const ulib::Result<ulib::ProcessInfo> self = ulib::self_info();
+    if (!self.ok()) {
+        ulib::println("refused: %s", ulib::error_name(self.error()));
+        return 1;
+    }
+    return 0;  // becomes the exit code
+}
+```
+
+Each file in `userspace/apps/` becomes a program of its own, built apart from
+the kernel and embedded in it. The development ISO
+`build/dev/phase8.5b/valkryie-phase8.5b-dev.iso` (local only, not a release)
+boots "VALKRYIE OS (user library demo)" (`userlibdemo`) by default, which runs
+the eight applications one after another. One boot in QEMU (BIOS, `qemu64`)
+showed:
+
+- `hello`: `write()`, `print()` and `println()` with formatted numbers and
+  strings, and a 297-byte line written whole.
+- `getpid`: the PID, the same through `get_process_info()`, returned from
+  `main()` as the exit code.
+- `uptime` and `yield`: the uptime advancing while the program yields; 100
+  `yield()` calls coming back with the program's values intact.
+- `procinfo`: the program's own process record; its parent's refused.
+- `exit`: `exit(42)` ending the program from a nested function.
+- `errors`: seven failing calls, each reported by name and code
+  (invalid argument, bad address, not found, no such call).
+- `abort`: using the value of a failed call aborts the program with a message
+  (exit code 127).
+- All 261,962 system calls went through the library's single `SYSCALL`; the
+  desktop and the shell kept running afterwards.
+
+Evidence: [docs/ROADMAP.md](docs/ROADMAP.md), task 8.5B.
+
 ## Features
 
 | Area | What there is |
@@ -151,7 +197,8 @@ make check-toolchain
 
 | Command | Result |
 |---|---|
-| `make` | `build/valkryie.elf`, the kernel |
+| `make` | `build/valkryie.elf`, the kernel, with the ring-3 applications embedded |
+| `make user` | Only the ring-3 applications: `build/user/bin/<name>.bin` (and `.elf`, `.map`) |
 | `make iso` | `build/valkryie.iso`: BIOS, plus UEFI if GRUB's `x86_64-efi` platform is installed |
 | `make release` | `build/release/valkryie-0.1.0-x86_64/`: the ISO, kernel symbols, README, BUILDINFO, SHA256SUMS ([docs/RELEASE.md](docs/RELEASE.md)) |
 | `make test` | Portability checks, then the headless boot tests |
@@ -180,9 +227,9 @@ tour: [docs/DEMO.md](docs/DEMO.md).
 
 - **Lightly exercised:** Days 3–7 have booted on BIOS as release 0.1.0 (desktop,
   shell, System Monitor); UEFI boot, the boot test suite and the other features are
-  not verified. Of Phase 8, only the ring 3 (8.4) and system call (8.5A)
-  demonstration paths have been exercised (see Status).
-- Seen in the ring 3 and system call demonstrations, not fixed: log lines from
+  not verified. Of Phase 8, only the ring 3 (8.4), system call (8.5A) and
+  user library (8.5B) demonstration paths have been exercised (see Status).
+- Seen in the Phase 8 demonstrations, not fixed: log lines from
   two threads can interleave in the middle of a line, and the shell redraws its
   input line and output at its first prompt's row, over messages printed after
   that prompt, which then vanish from the terminal window (the serial log keeps
@@ -192,8 +239,11 @@ tour: [docs/DEMO.md](docs/DEMO.md).
   address space. Phase 8.4 adds the ring-3 foundation, used so far only by two
   demonstration programs (the GRUB entry "VALKRYIE OS (ring 3 demo)"): there is
   no ELF loader. Phase 8.5A adds six system calls through `int 0x80` and
-  `SYSCALL`, used so far only by eight demonstration programs (the GRUB entry
-  "VALKRYIE OS (system call demo)"); there is no user-side library yet.
+  `SYSCALL`, and 8.5B a C++ library over them. Ring-3 programs exist so far
+  only as demonstrations (the GRUB entries "VALKRYIE OS (system call demo)"
+  and "VALKRYIE OS (user library demo)"), embedded in the kernel image.
+  An application has no writable globals (its image is mapped read-only), no
+  arguments, no heap and no input yet.
 - One CPU; no APIC, ACPI, USB, disks, networking or sound.
 - Files live in memory only and are lost at reboot.
 - RAM and framebuffers above 4 GiB are not used; the kernel is fixed at 1 MiB
@@ -213,12 +263,15 @@ VALKRYIE/
 ├── drivers/         serial, VGA, framebuffer, PS/2 keyboard and mouse, PIT, RTC, power
 ├── filesystem/      VFS, ramfs, initrd
 ├── gui/             surfaces, display, window manager, desktop, terminal window
-├── userspace/       shell, System Monitor, About (system service API only)
-├── include/         headers (arch, lib, sys = the service API, subsystems)
+├── userspace/       shell, System Monitor, About (system service API only);
+│                    ring3/ (8.5A demo programs), lib/ (ring-3 user-space library),
+│                    apps/ (ring-3 C++ applications)
+├── include/         headers (arch, lib, sys = the service API, user = the
+│                    ring-3 library, subsystems)
 ├── initrd/          files packed into the initrd
 ├── release/         files copied into release builds
-├── linker/          kernel.ld
-├── scripts/         build-toolchain.sh, release.sh
+├── linker/          kernel.ld, user.ld (ring-3 applications)
+├── scripts/         build-toolchain.sh, release.sh, check-user-headers.sh
 ├── tests/           compile-time tests, QEMU boot tests
 ├── docs/            ARCHITECTURE, ROADMAP, ENVIRONMENT, RELEASE, DEMO
 ├── Makefile

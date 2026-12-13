@@ -57,9 +57,9 @@ is `panic()` and `VALK_ASSERT` (§2): every layer may use them.
 |---|---|---|---|
 | Hardware abstraction | `include/arch/x86/` inline primitives, GDT/TSS, CR/MSR access | ✔ | ✔ |
 | Kernel space | `boot/`, `kernel/`, `drivers/`, `filesystem/`, `gui/` | ✔ | ✔ |
-| System calls | `int 0x80` gate (DPL 3) and `SYSCALL`, register ABI (§9) | service API only (direct calls); the gate since 8.4; since 8.5A a dispatcher with six calls behind both entries, demonstrated 2026-12-13 by eight ring-3 programs | ✔ |
+| System calls | `int 0x80` gate (DPL 3) and `SYSCALL`, register ABI (§9) | service API only (direct calls); the gate since 8.4; since 8.5A a dispatcher with six calls behind both entries, demonstrated 2026-12-13 by eight ring-3 programs; since 8.5B a ring-3 C++ library over them (`valk::ulib`) | ✔ |
 | System services | shell (`userspace/shell`), desktop session | ring 0 | ring 3 |
-| User space | ELF64 processes with private address spaces | since 8.4: ring-3 flat programs on private address spaces, no ELF yet | ✔ |
+| User space | ELF64 processes with private address spaces | since 8.4: ring-3 flat programs on private address spaces, no ELF yet; since 8.5B C++ applications on the user-space library and runtime, embedded in the kernel image | ✔ |
 | Graphical interface | `gui/` compositor + desktop | ring 0 | compositor in kernel, apps in ring 3 |
 
 ### Source layout
@@ -74,16 +74,16 @@ is `panic()` and `VALK_ASSERT` (§2): every layer may use them.
 | `kernel/memory/` | PMM (4.1), VMM/paging (4.5), kernel heap (4.6), kernel image ranges, thread stacks (5.7), address spaces (8.2), checked copies to and from user memory (8.5A) (§4, §9) |
 | `kernel/time/` | The system tick on the PIT: ticks, uptime, `sleep_ms`, the scheduler's tick hook (4.2, §7) |
 | `kernel/interrupts/` | IDT, ISR stubs (NASM), exception handlers, PIC, IRQ dispatch; routing of ring-3 faults and `int 0x80` (8.4); the `SYSCALL` entry stub (NASM) and its MSR setup (8.5A) |
-| `kernel/process/` | The process manager and its process control blocks (8.1), kernel threads, the round-robin scheduler, the context switch (NASM) (5.7, §6); ring 3: user context, fault handler, flat-program loader (8.4, §9) |
-| `kernel/syscall/` | The system-call layer (8.5A, §9): the frame adapter, the dispatcher table, the calls, the counters and the demonstration runner. The ABI is `include/syscall/abi.hpp` |
+| `kernel/process/` | The process manager and its process control blocks (8.1), kernel threads, the round-robin scheduler, the context switch (NASM) (5.7, §6); ring 3: user context, fault handler, flat-program loader (8.4, §9), the table of applications embedded in the kernel image (8.5B, §9) |
+| `kernel/syscall/` | The system-call layer (8.5A, §9): the frame adapter, the dispatcher table, the calls, the counters and the demonstration runners (8.5A, 8.5B). The ABI is `include/syscall/abi.hpp` |
 | `kernel/services/` | The system service API's kernel side (5.1, §9): console, system, file and thread services |
 | `drivers/` | One subdirectory or file pair per device |
 | `filesystem/` | VFS, ramfs, initrd unpacking (5.5, §8). The path logic and the USTAR reader are constexpr headers in `include/fs/` |
 | `gui/` | Surfaces and drawing primitives, icons, font (8×16, 3.3), display (double buffering), window manager, terminal window, desktop (Day 6, §10) |
-| `userspace/` | Shell (`userspace/shell/`, 5.2–5.5) and the graphical applications `userspace/monitor/` and `userspace/about/` (6.7). May only include `include/sys/` (the service API) and the header-only `include/lib/`. `userspace/ring3/`: ring-3 programs in NASM that use only the system calls, the system-call demonstration (8.5A, §9); the kernel embeds them as data |
+| `userspace/` | Shell (`userspace/shell/`, 5.2–5.5) and the graphical applications `userspace/monitor/` and `userspace/about/` (6.7). May only include `include/sys/` (the service API) and the header-only `include/lib/`. `userspace/ring3/`: ring-3 programs in NASM that use only the system calls, the system-call demonstration (8.5A, §9); the kernel embeds them as data. `userspace/lib/` and `userspace/apps/` (8.5B, §9): the ring-3 user-space library and the C++ applications built on it, compiled and linked apart from the kernel (never in its sources), which embeds the applications' flat binaries |
 | `initrd/` | The initrd's files; `make iso` packs them into a USTAR archive (§8) |
-| `include/` | Public cross-module headers: `arch/x86/`, `lib/` (freestanding utilities), `sys/` (service API), `memory/` (address types and `phys_to_virt()`, §4), other `<module>/` interfaces |
-| `linker/` | `kernel.ld` (memory layout and section rules) |
+| `include/` | Public cross-module headers: `arch/x86/`, `lib/` (freestanding utilities), `sys/` (service API), `memory/` (address types and `phys_to_virt()`, §4), `user/` (the ring-3 user-space library, 8.5B, §9), other `<module>/` interfaces |
+| `linker/` | `kernel.ld` (memory layout and section rules); `user.ld` (a ring-3 application's flat layout, 8.5B, §9) |
 | `tests/` | Host unit tests (`tests/unit/`), compile-time tests (`tests/compile/`) and QEMU boot tests (`tests/boot/`) |
 
 Module-private headers live next to their `.cpp`. Only interfaces used by other modules go in `include/`.
@@ -1506,8 +1506,8 @@ flowchart TB
     AMD CPUs `SYSRET` can leave SS's hidden attributes unusable, which matters
     only for 32-bit code, and there is none. A system call runs with
     interrupts on, may be preempted or block (`yield`), and keeps nothing
-    shared across those points (§6). Not yet: a user-mode wrapper library,
-    more calls, and tests beyond the demonstration (ROADMAP 8.5B).
+    shared across those points (§6). The user-mode library over these calls
+    is 8.5B's (*User-space library*, below). Not yet: more calls.
   - *Counters.* `syscall::stats()` counts every call as it arrives (interrupts
     are still off in the handler), those that came through `SYSCALL`
     (`intr::syscall_instruction_entries()`, counted in
@@ -1543,6 +1543,123 @@ flowchart TB
     | `sc-exit` | `exit(42)` through `SYSCALL`; the code after it prints a failure, which must never appear | 42 |
     | `sc-badcall` | numbers 6, 1000, `0x100000002`, `0x8000000000000001` and −1 through `SYSCALL`, 1000 through `int 0x80`: all −1 (no truncation to 32 bits) | 0 |
     | `sc-badptr` | `write()` from the direct map, the kernel image, null, an unmapped user page, the end of its code pages into the next page, past `kUserEnd`, non-canonical, wrapping; kernel memory through `int 0x80`; `get_process_info()` into kernel memory: all −3 | 0 |
+- **User-space library (ROADMAP 8.5B).** The user side of the system-call
+  interface: a C++ library and a minimal runtime for ring-3 applications, and
+  eight applications built on it. Implemented, built with zero warnings, and
+  **demonstrated** on 2026-12-13 in QEMU (BIOS, `qemu64`) with the Phase 8.5B
+  development ISO: all eight ended as expected (evidence: ROADMAP 8.5B). Not
+  exercised: the ROADMAP's 8.5B backlog.
+  - *Structure.* Headers in `include/user/`, namespace `valk::ulib`;
+    sources in `userspace/lib/`; applications in `userspace/apps/`, one
+    source file each. An application includes `user/ulib.hpp`:
+
+    | Header | Contents |
+    |---|---|
+    | `user/runtime.hpp` | the entry point `int main()`, `abort()`, `require()`, `kAbortExitCode` (127) |
+    | `user/console.hpp` | `write(text)`, `print(format, args...)`, `println(...)`, `ConsoleBuffer` |
+    | `user/unistd.hpp` | `exit()`, `getpid()`, `yield()`, `uptime_ms()`, `write(channel, buffer, length)`, `ProcessId` |
+    | `user/process.hpp` | `get_process_info(pid)`, `self_info()`, `get_process_record(pid, buffer)`, `ProcessInfo`, `ProcessState`, `state_name()` |
+    | `user/result.hpp` | `Result<T>`, `Error`, `error_name()`, `error_code()`, `to_result()` |
+    | `user/syscall.hpp` | `valk_syscall()`, `raw_syscall(number, args...)`: any call by number |
+
+    The ABI is 8.5A's `syscall/abi.hpp`, shared unchanged: call numbers,
+    errors, the console channel and `ProcessRecord` exist once, for kernel
+    and library. Ring-3 code may include only `include/user/`,
+    `syscall/abi.hpp`, the header-only `include/lib/` (whose `StringView`,
+    `Span` and formatter it reuses) and its own `userspace/` headers;
+    `scripts/check-user-headers.sh` checks every ring-3 object's dependency
+    file after it is compiled and fails the build on any other project
+    header.
+  - *Calling convention.* One function enters the kernel:
+    `valk_syscall(number, a1, ..., a6)` in `userspace/lib/syscall_entry.asm`,
+    the only `SYSCALL` instruction in an application (checked with objdump
+    in the built programs). It moves the System V argument registers (RDI,
+    RSI, RDX, RCX, R8, R9, the 7th on the stack) to the ABI's (RAX, RDI, RSI,
+    RDX, R10, R8, R9) and executes `SYSCALL`; RAX is the result. RCX and R11,
+    which `SYSCALL` overwrites, and the argument registers are scratch
+    registers in the C convention, and the kernel returns all others
+    unchanged, so the stub saves nothing. Being a call the compiler cannot
+    see, it also stands for any memory the kernel writes. The library always
+    uses `SYSCALL`: every x86_64 CPU has it in 64-bit mode, and picking
+    `int 0x80` at run time would need a writable global.
+  - *Results and errors.* A call that the ABI says cannot fail returns its
+    value (`getpid()`, `uptime_ms()`; `yield()` returns nothing, `exit()`
+    does not return). One that can fail returns `Result<T>`, which holds the
+    value or an `Error`. `Error`'s values are the kernel's codes (−1 to −5),
+    so an unknown code survives, plus the library's `kBadResult` for an
+    answer of the wrong form (a record of the wrong size, a write that makes
+    no progress). `Result` is `[[nodiscard]]`; `value()` of a failed result
+    aborts the program instead of returning a meaningless value;
+    `value_or()` gives a fallback. No exceptions, no errno.
+  - *Process information.* `get_process_info(pid)` passes a
+    `ProcessRecord` on the caller's stack to the kernel, which checks and
+    fills it (8.5A), checks the returned size, and converts the record to a
+    `ProcessInfo`: the state as an enum (`kUnknown` for a value it does not
+    know), the name bounded and NUL-terminated. `ProcessInfo` is the
+    library's type and `ProcessRecord` the wire format; neither is the
+    kernel's process control block. A `ProcessId` has 32 bits, so the ABI's
+    refusal of a wider PID cannot arise from the typed call.
+  - *Console.* `print()` and `println()` take a format string checked at
+    compile time against their arguments, like the kernel log's
+    (`lib::FormatString`), and format into a 256-byte `ConsoleBuffer` on the
+    stack with `lib::format_to()`. Each buffer's worth goes out in one
+    `write()`, so a line up to 256 bytes arrives in one piece. They report no
+    error (their buffer is the program's own stack); `write(text)` returns
+    the bytes written or the error, and splits text above
+    `kMaxWriteLength`.
+  - *Runtime.* `crt0.asm`'s `_start`, which `linker/user.ld` puts at the
+    image's first byte, `kCodeBase`, where `spawn_flat()` starts the
+    program, clears RBP, aligns RSP and calls `valk_runtime_start()`, which
+    calls `main()` and `exit()` with its result. `abort(reason)` prints the
+    program's name, PID and reason, then exits with 127, below the codes the
+    kernel uses for faults (128 + vector). `memory.cpp` provides the `mem*`
+    functions GCC may call, over `lib/bytes.hpp`, as the kernel's do.
+  - *Build and linking* (`Makefile`, `linker/user.ld`). Ring-3 sources are
+    kept out of the kernel's source list. They are compiled with the
+    kernel's freestanding flags (no hosted runtime, exceptions, RTTI, global
+    constructors or FP/SIMD) but the user code model: `-mcmodel=small`, and
+    the red zone allowed, because nothing writes below a program's RSP
+    (interrupts from ring 3 and `SYSCALL` move to the kernel stack first).
+    The library's objects form an archive, `build/user/libvalk-user.a`. Each
+    application is linked on its own: `crt0`, the application, the archive
+    (only the members it needs), libgcc (the default, red-zone multilib),
+    at `0x400000` by `linker/user.ld`. That script refuses `.data`, `.bss`
+    and constructor tables, a misplaced `_start` and an image above
+    `kMaxCodeSize`, because the flat loader maps the image read and execute
+    only. `objcopy -O binary` makes the flat binary. `make user` builds only
+    these.
+  - *Embedding and starting.* `kernel/process/user_apps.asm` copies each
+    `build/user/bin/<name>.bin` into the kernel's `.rodata` with `INCBIN`
+    and writes a table of name and image; the Makefile gives NASM the
+    binaries' directory and makes the object depend on them. The kernel and
+    the applications are never linked together: to the kernel an application
+    is data. `user::find_app()` looks one up by name and `user::spawn_app()`
+    starts it with `spawn_flat()` (entry offset 0), as a process of that
+    name.
+  - *Demonstration* (`kernel/syscall/app_demos.cpp`). With `userlibdemo`
+    (GRUB entry "VALKRYIE OS (user library demo)"), `kmain` starts the
+    `app-demo` process, which runs the applications one after another like
+    the 8.5A runner (child processes collected with `proc::collect()`, 5 s
+    limit), compares each exit with the expected one and logs the system
+    calls they made. The 8.5A programs remain the reference for the raw ABI
+    (both entries, every register, RCX/R11), which the library hides by
+    design.
+
+    | Application | Shows | Exit |
+    |---|---|---|
+    | `hello` | `write()` and its result; `print()`/`println()` with integers, signs, hex, widths, flags, chars, strings; a 297-byte line in two `write()` calls | 0 |
+    | `getpid` | `getpid()` equal to `get_process_info(0)` and `(own PID)`; `main()` returns it | its PID |
+    | `uptime` | `uptime_ms()` advancing 100 ms while it yields, never going back | 0 |
+    | `yield` | 100 `yield()` calls, a checksum kept across them intact | 0 |
+    | `procinfo` | its own `ProcessInfo`, every field, checked; its parent's refused (`kNotPermitted`) | 0 |
+    | `exit` | `exit(42)` from a function below `main()` | 42 |
+    | `errors` | seven failures, each named with its code: invalid channel, null and kernel buffers, unknown PID, short and kernel record buffers, unknown call; `value_or()` | 0 |
+    | `abort` | `value()` of a failed call aborts the program with a message | 127 |
+  - *Limitations.* No writable globals, arguments, environment or heap yet;
+    one source file per application; applications are embedded in the
+    kernel image and started only by the runner; no input; no floating
+    point; on a CPU without `SYSCALL` a program would end with #UD. ROADMAP
+    8.5B lists them all.
 - **Prototype.** The shell lives in `userspace/shell/`, is linked into the kernel and
   runs in ring 0. However, it may only use the **system service API**
   (`include/sys/`), which has the same signatures as the future syscall wrappers.

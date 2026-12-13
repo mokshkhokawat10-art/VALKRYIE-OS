@@ -47,6 +47,7 @@
 #include "services/services.hpp"
 #include "shell/shell.hpp"
 #include "syscall/abi.hpp"
+#include "syscall/app_demos.hpp"
 #include "syscall/demos.hpp"
 #include "syscall/syscall.hpp"
 #include "sys/system.hpp"
@@ -339,14 +340,19 @@ void start_shell(bool keyboard_ok) {
 // The ring-3 demonstrations, each only with its word on the kernel command
 // line: "ring3demo" (ROADMAP 8.4), two flat programs, each a process of its
 // own; "syscalldemo" (8.5A), eight programs that use the system calls, run one
-// after another by the "syscall-demo" process. Without either nothing runs in
-// ring 3, and the boot is what it was.
+// after another by the "syscall-demo" process; "userlibdemo" (8.5B), the C++
+// applications built against the user-space library, run by the "app-demo"
+// process. Without any of them nothing runs in ring 3, and the boot is what it
+// was.
 void start_user_demos() {
     if (command_line_has("ring3demo")) {
         valk::user::start_demos();
     }
     if (command_line_has("syscalldemo")) {
         valk::syscall::start_demos();
+    }
+    if (command_line_has("userlibdemo")) {
+        valk::syscall::start_app_demos();
     }
 }
 

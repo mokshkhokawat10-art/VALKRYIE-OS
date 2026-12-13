@@ -15,6 +15,8 @@ MAKEFLAGS     += --no-builtin-rules
 # (its libgcc is not built with -mno-red-zone; see docs/ENVIRONMENT.md).
 CROSS         ?= x86_64-elf-
 CXX           := $(CROSS)g++
+AR            := $(CROSS)ar
+OBJCOPY       ?= $(CROSS)objcopy
 READELF       ?= $(CROSS)readelf
 NM            ?= $(CROSS)nm
 NASM          ?= nasm
@@ -38,11 +40,15 @@ INITRD     := $(BUILD_DIR)/initrd.tar
 INITRD_FILES := $(shell find $(INITRD_DIR) -type f 2>/dev/null | sort)
 
 # Everything linked into the kernel image. userspace/ is included because the
-# prototype runs system services (shell) in ring 0 — see ARCHITECTURE.md §9.
+# prototype runs system services (shell) in ring 0 — see ARCHITECTURE.md §9 —
+# except USER_SRC_DIRS, the ring-3 library and applications (ROADMAP 8.5B),
+# which the user-space build below compiles and links on their own.
 # tests/ is never linked into the kernel.
-SRC_DIRS := boot kernel drivers filesystem gui userspace
-CXX_SRCS := $(shell find $(SRC_DIRS) -type f -name '*.cpp' 2>/dev/null | sort)
-ASM_SRCS := $(shell find $(SRC_DIRS) -type f -name '*.asm' 2>/dev/null | sort)
+SRC_DIRS      := boot kernel drivers filesystem gui userspace
+USER_SRC_DIRS := userspace/lib userspace/apps
+NOT_USER_SRCS := $(foreach dir,$(USER_SRC_DIRS),-not -path '$(dir)/*')
+CXX_SRCS := $(shell find $(SRC_DIRS) -type f -name '*.cpp' $(NOT_USER_SRCS) 2>/dev/null | sort)
+ASM_SRCS := $(shell find $(SRC_DIRS) -type f -name '*.asm' $(NOT_USER_SRCS) 2>/dev/null | sort)
 OBJS     := $(ASM_SRCS:%=$(BUILD_DIR)/%.o) $(CXX_SRCS:%=$(BUILD_DIR)/%.o)
 
 # Inputs of the portability checks (check-i686, check-x86_64): every public
@@ -53,7 +59,31 @@ COMPILE_TESTS := $(sort $(wildcard tests/compile/*.cpp))
 CHECK64_DIR   := $(BUILD_DIR)/check-x86_64
 CHECK64_OBJS  := $(CXX_SRCS:%=$(CHECK64_DIR)/%.o)
 
-DEPS     := $(OBJS:.o=.d) $(CHECK64_OBJS:.o=.d)
+# Ring-3 user space (ROADMAP 8.5B, ARCHITECTURE.md §9): the user-space library
+# (userspace/lib/) and the applications (userspace/apps/, one source file each).
+# Each application becomes one flat binary (linker/user.ld): crt0 first, then
+# the application, then the library as an archive, so only the members it uses
+# are linked, then libgcc. The kernel embeds the binaries as data
+# (kernel/process/user_apps.asm); neither link sees the other's objects.
+USER_BUILD     := $(BUILD_DIR)/user
+USER_LDSCRIPT  := linker/user.ld
+USER_CRT0_SRC  := userspace/lib/crt0.asm
+USER_LIB_CXX   := $(sort $(wildcard userspace/lib/*.cpp))
+USER_LIB_ASM   := $(filter-out $(USER_CRT0_SRC),$(sort $(wildcard userspace/lib/*.asm)))
+USER_LIB_OBJS  := $(USER_LIB_ASM:%=$(USER_BUILD)/%.o) $(USER_LIB_CXX:%=$(USER_BUILD)/%.o)
+USER_CRT0      := $(USER_BUILD)/$(USER_CRT0_SRC).o
+USER_LIB       := $(USER_BUILD)/libvalk-user.a
+USER_APP_SRCS  := $(sort $(wildcard userspace/apps/*.cpp))
+USER_APPS      := $(basename $(notdir $(USER_APP_SRCS)))
+USER_APP_OBJS  := $(USER_APP_SRCS:%=$(USER_BUILD)/%.o)
+USER_BIN_DIR   := $(USER_BUILD)/bin
+USER_ELFS      := $(USER_APPS:%=$(USER_BIN_DIR)/%.elf)
+USER_BINS      := $(USER_APPS:%=$(USER_BIN_DIR)/%.bin)
+# The kernel object that INCBINs the binaries.
+USER_EMBED_OBJ := $(BUILD_DIR)/kernel/process/user_apps.asm.o
+
+DEPS     := $(OBJS:.o=.d) $(CHECK64_OBJS:.o=.d) \
+            $(USER_LIB_OBJS:.o=.d) $(USER_CRT0:.o=.d) $(USER_APP_OBJS:.o=.d)
 
 # ---- Flags -------------------------------------------------------------------
 OPT    ?= -O2
@@ -115,6 +145,25 @@ LDFLAGS := -T $(LDSCRIPT) -nostdlib -static -no-pie \
            -Wl,--build-id=none -Wl,-Map=$(KERNEL_MAP)
 LDLIBS  := -lgcc
 
+# Ring-3 code (ROADMAP 8.5B) keeps the kernel's freestanding rules
+# (CXXFLAGS_COMMON: no hosted runtime, exceptions, RTTI or global constructors,
+# and no FP/SIMD, because the kernel saves no FPU state for programs either),
+# with user code's model instead of the kernel's: the small code model (linked
+# at 0x400000), and the red zone allowed, since nothing writes below a
+# program's RSP (an interrupt from ring 3 and SYSCALL both move to the kernel
+# stack first). Without -mno-red-zone the driver links the default libgcc
+# multilib, which matches. The include path is the kernel's; what ring-3 code
+# may include is checked by scripts/check-user-headers.sh after each compile.
+USER_CXXFLAGS  := $(CXXFLAGS_COMMON) -m64 -mcmodel=small
+USER_CPPFLAGS  := $(INCLUDES) -MMD -MP
+USER_NASMFLAGS := -f elf64 -g -F dwarf -w+all
+ifeq ($(WERROR),1)
+USER_NASMFLAGS += -Werror
+endif
+USER_LDFLAGS   := -T $(USER_LDSCRIPT) -nostdlib -static -no-pie \
+                  -Wl,-z,max-page-size=0x1000 -Wl,-z,noexecstack -Wl,--build-id=none
+USER_LDLIBS    := -lgcc
+
 # ---- QEMU --------------------------------------------------------------------
 # -no-reboot/-no-shutdown: stop on triple fault instead of rebooting in a loop.
 # QEMU_CPU is the CPU model of `make run` and `make debug`: qemu64 is QEMU's
@@ -141,7 +190,7 @@ REQUIRE_UEFI ?= 0
 RELEASE_DIR  ?= $(BUILD_DIR)/release
 
 # ---- Targets -----------------------------------------------------------------
-.PHONY: all iso run run-uefi debug test release check-i686 check-x86_64 check-toolchain clean help
+.PHONY: all user iso run run-uefi debug test release check-i686 check-x86_64 check-toolchain clean help
 
 all: $(KERNEL_ELF)
 
@@ -157,6 +206,42 @@ $(BUILD_DIR)/%.cpp.o: %.cpp
 $(BUILD_DIR)/%.asm.o: %.asm
 	@mkdir -p $(@D)
 	$(NASM) $(NASMFLAGS) -MD $(@:.o=.d) -MP $< -o $@
+
+# ---- Ring-3 user space (ROADMAP 8.5B, ARCHITECTURE.md §9) ------------------------
+# The applications' flat binaries, without the kernel.
+user: $(USER_BINS)
+
+# Kept, although only steps towards the binaries: the ELF has the symbols and
+# the debug information, and the map shows what the library contributed.
+.SECONDARY: $(USER_CRT0) $(USER_APP_OBJS) $(USER_ELFS)
+
+$(USER_BUILD)/%.cpp.o: %.cpp scripts/check-user-headers.sh
+	@mkdir -p $(@D)
+	$(CXX) $(USER_CPPFLAGS) $(USER_CXXFLAGS) $(WARNINGS) -c $< -o $@
+	@bash scripts/check-user-headers.sh $(@:.o=.d)
+
+$(USER_BUILD)/%.asm.o: %.asm
+	@mkdir -p $(@D)
+	$(NASM) $(USER_NASMFLAGS) -MD $(@:.o=.d) -MP $< -o $@
+
+# The library as an archive (deterministic: no timestamps or owners).
+$(USER_LIB): $(USER_LIB_OBJS)
+	@mkdir -p $(@D)
+	rm -f $@
+	$(AR) rcsD $@ $^
+
+$(USER_BIN_DIR)/%.elf: $(USER_BUILD)/userspace/apps/%.cpp.o $(USER_CRT0) $(USER_LIB) $(USER_LDSCRIPT)
+	@mkdir -p $(@D)
+	$(CXX) $(USER_CXXFLAGS) $(USER_LDFLAGS) -Wl,-Map=$(@:.elf=.map) -o $@ \
+	  $(USER_CRT0) $< $(USER_LIB) $(USER_LDLIBS)
+
+# The allocated sections only, from user::kCodeBase on: what spawn_flat() loads.
+$(USER_BIN_DIR)/%.bin: $(USER_BIN_DIR)/%.elf
+	$(OBJCOPY) -O binary $< $@
+
+# The kernel embeds the binaries; INCBIN finds them on NASM's include path.
+$(USER_EMBED_OBJ): $(USER_BINS)
+$(USER_EMBED_OBJ): NASMFLAGS += -I$(USER_BIN_DIR)/
 
 # ---- Portability checks (docs/ARCHITECTURE.md §11, §12) ------------------------
 # Compile only, never linked. check-x86_64 compiles every kernel C++ source to an
@@ -245,7 +330,7 @@ test: $(ISO) check-i686 check-x86_64
 
 check-toolchain:
 	@missing=0; \
-	for t in $(CXX) $(NASM) $(GRUB_MKRESCUE) $(GRUB_FILE) $(XORRISO) mformat $(TAR) $(QEMU) $(GDB); do \
+	for t in $(CXX) $(AR) $(OBJCOPY) $(NASM) $(GRUB_MKRESCUE) $(GRUB_FILE) $(XORRISO) mformat $(TAR) $(QEMU) $(GDB); do \
 	  if p=$$(command -v $$t 2>/dev/null); then printf '  %-24s ok       %s\n' "$$t" "$$p"; \
 	  else printf '  %-24s MISSING\n' "$$t"; missing=1; fi; \
 	done; \
@@ -262,7 +347,8 @@ clean:
 	rm -rf $(BUILD_DIR)
 
 help:
-	@echo "make                  build $(KERNEL_ELF)"
+	@echo "make                  build $(KERNEL_ELF), with the ring-3 applications embedded"
+	@echo "make user             build only the ring-3 applications ($(USER_BIN_DIR)/*.bin)"
 	@echo "make iso              build bootable $(ISO) (GRUB, Multiboot2; BIOS, and UEFI if GRUB x86_64-efi is installed)"
 	@echo "make run              boot the ISO in QEMU (serial on stdio; CPU model QEMU_CPU)"
 	@echo "make run-uefi         boot the ISO in QEMU with OVMF (UEFI firmware)"
