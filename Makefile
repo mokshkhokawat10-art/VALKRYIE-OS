@@ -194,6 +194,18 @@ QEMU_FLAGS ?= -m $(QEMU_MEM) -serial stdio -no-reboot -no-shutdown
 QEMU_EXTRA ?=
 TEST_CPUS  ?= qemu64 qemu32
 
+# ---- Development disk (ROADMAP 9.2) ---------------------------------------------
+# A raw image for QEMU's primary IDE master, the ATA PIO driver's disk. It lives
+# outside BUILD_DIR, so `make clean` keeps it, and Git ignores it (/disks/).
+# `make disk` creates it only when it does not exist and never overwrites one:
+# zeros, with a header in sector 0 and a footer in the last sector, which the
+# ATA demonstration checks (it writes only to a disk with that header). QEMU
+# writes to the image in place, so its contents last from one run to the next.
+# `-boot order=d`: the image has no boot sector; boot from the CD.
+DISK_IMAGE ?= disks/valkryie-dev-disk.img
+DISK_MIB   ?= 32
+DISK_FLAGS ?= -drive file=$(DISK_IMAGE),format=raw,if=ide,index=0,media=disk -boot order=d
+
 # ---- Firmware (ROADMAP 7.6) ----------------------------------------------------
 # grub-mkrescue puts a boot loader on the ISO for every GRUB platform installed:
 # i386-pc (package grub-pc-bin) for BIOS, x86_64-efi (grub-efi-amd64-bin) for
@@ -209,7 +221,7 @@ REQUIRE_UEFI ?= 0
 RELEASE_DIR  ?= $(BUILD_DIR)/release
 
 # ---- Targets -----------------------------------------------------------------
-.PHONY: all user iso run run-uefi debug test release check-i686 check-x86_64 check-toolchain clean help
+.PHONY: all user iso disk run run-disk run-uefi debug test release check-i686 check-x86_64 check-toolchain clean help
 
 all: $(KERNEL_ELF) $(PROG_ELFS)
 
@@ -339,6 +351,28 @@ run-uefi: $(ISO)
 	  -drive if=pflash,format=raw,unit=1,file=$(BUILD_DIR)/ovmf_vars.fd \
 	  -cdrom $< -cpu $(QEMU_CPU) $(QEMU_FLAGS) $(QEMU_EXTRA)
 
+# The development disk (above). The image is written under a temporary name
+# and moved into place with mv -n, which never replaces an existing file.
+disk:
+	@if [ -e "$(DISK_IMAGE)" ]; then \
+	  echo "disk: $(DISK_IMAGE) exists; left as it is"; \
+	else \
+	  set -e; mkdir -p "$(dir $(DISK_IMAGE))"; \
+	  tmp="$(DISK_IMAGE).tmp.$$$$"; sectors=$$(( $(DISK_MIB) * 2048 )); \
+	  truncate -s $(DISK_MIB)M "$$tmp"; \
+	  printf 'VALKRYIE-DEV-DISK v1: raw development disk for the ATA PIO driver (ROADMAP 9.2), %s sectors of 512 bytes, made by make disk. No partition table. The ATA demonstration uses sectors 1-9, 1024-1151, 4096-4159 and 8192-8255, and restores sector 0 and the last sector after testing them.\n' "$$sectors" | \
+	    dd of="$$tmp" bs=512 seek=0 conv=notrunc status=none; \
+	  printf 'VALKRYIE-DEV-DISK-END: the last sector, %s of %s\n' "$$(( sectors - 1 ))" "$$sectors" | \
+	    dd of="$$tmp" bs=512 seek=$$(( sectors - 1 )) conv=notrunc status=none; \
+	  mv -n "$$tmp" "$(DISK_IMAGE)"; rm -f "$$tmp"; \
+	  echo "disk: $(DISK_IMAGE) created, $(DISK_MIB) MiB ($$sectors sectors of 512 bytes)"; \
+	fi
+
+# The ISO with the development disk as the primary IDE master (ROADMAP 9.2).
+# The CD-ROM is the secondary master. Blocks like `make run`.
+run-disk: $(ISO) disk
+	$(QEMU) -cdrom $< $(DISK_FLAGS) -cpu $(QEMU_CPU) $(QEMU_FLAGS) $(QEMU_EXTRA)
+
 # A release from scratch: build/release/valkryie-<version>-x86_64/ with the
 # ISO, the kernel's symbols, README, BUILDINFO and SHA256SUMS (docs/RELEASE.md).
 release:
@@ -386,6 +420,8 @@ help:
 	@echo "make iso              build bootable $(ISO) (GRUB, Multiboot2; BIOS, and UEFI if GRUB x86_64-efi is installed); the initrd gets /bin/<program>"
 	@echo "make run              boot the ISO in QEMU (serial on stdio; CPU model QEMU_CPU)"
 	@echo "make run-uefi         boot the ISO in QEMU with OVMF (UEFI firmware)"
+	@echo "make disk             create the development disk $(DISK_IMAGE) if it does not exist (never overwrites)"
+	@echo "make run-disk         like make run, with the development disk as the primary IDE master"
 	@echo "make release          release build into $(RELEASE_DIR)/ (REQUIRE_UEFI=1: fail without UEFI)"
 	@echo "make debug            boot paused with GDB stub on :1234"
 	@echo "make test             portability checks + headless boot tests under each model in TEST_CPUS"

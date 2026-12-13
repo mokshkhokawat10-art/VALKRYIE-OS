@@ -15,9 +15,11 @@
 // refuses its own storage). A backend therefore never sees a request it could
 // turn into an access outside its device or outside the caller's buffer.
 //
-// Synchronous: a call returns when the transfer is over. Not synchronized: one
-// thread at a time per device (ARCHITECTURE.md §7 on what interrupt-driven and
-// DMA backends add). Nothing here allocates.
+// Synchronous: a call returns when the transfer is over. The counters change
+// with interrupts off; whether a device takes requests from several threads at
+// once is its backend's business: the ATA driver serializes each channel's
+// commands (ROADMAP 9.2), the RAM disk copies memory and leaves overlapping
+// writes to its callers (ARCHITECTURE.md §7). Nothing here allocates.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -217,7 +219,8 @@ public:
         return (m_info.m_capabilities & capability) == capability;
     }
     [[nodiscard]] bool read_only() const { return !has(kCapabilityWrite); }
-    [[nodiscard]] Stats stats() const { return m_stats; }
+    // A copy of the counters, taken with interrupts off.
+    [[nodiscard]] Stats stats() const;
 
     // Copies `count` sectors from `lba` into `buffer`, which must be exactly
     // count * sector_size() bytes. On any status but kOk from the checks the

@@ -30,6 +30,7 @@ enum class Status : int32_t {
     kTooManyHandles = -9,   // every handle is in use
     kUnsupported = -10,     // the hardware or the service is not there
     kNotReady = -11,        // the service has not been started
+    kIoError = -12,         // a device failed the operation (ROADMAP 9.2)
 };
 
 [[nodiscard]] constexpr lib::StringView status_name(Status status) {
@@ -58,6 +59,8 @@ enum class Status : int32_t {
         return "not supported";
     case Status::kNotReady:
         return "service not ready";
+    case Status::kIoError:
+        return "I/O error";
     }
     return "unknown error";
 }

@@ -30,7 +30,8 @@ Version **0.1.0**, the result of a seven-day prototype sprint
 | Phase 8.5A: kernel system-call infrastructure (dispatcher; `exit`, `write`, `getpid`, `yield`, `uptime`, `get_process_info`; checked user-memory copies; `SYSCALL`/`SYSRET` beside `int 0x80`) | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-13. **Demonstrated** 2026-12-13 in QEMU with the Phase 8.5A development ISO (below): eight ring-3 programs used every call through `SYSCALL` and `int 0x80`, and unknown numbers and invalid pointers were refused. Not exercised: the boot and compile-time test suites, `SYSCALL` on a CPU without it, multi-threaded `exit`. Design: [ARCHITECTURE.md §9](docs/ARCHITECTURE.md) |
 | Phase 8.5B: user-space system-call library (C++ wrappers, `Result`/`Error`, process information, `print`/`println`, start-up and exit runtime, separate user build) and eight C++ applications, demo behind `userlibdemo` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-13. **Demonstrated** 2026-12-13 in QEMU with the Phase 8.5B development ISO (below): all eight applications ended as expected, every call through the library. Not exercised: the boot and compile-time test suites, the library's rarer error paths, UEFI. Design: [ARCHITECTURE.md §9](docs/ARCHITECTURE.md) |
 | Phase 8.6: ELF64 executable loader (static ET_EXEC files from the file system into processes of their own: checks, per-segment permissions, W^X, zero-filled .bss, user stack with a guard) and four ELF programs in the initrd's `/bin`, demo behind `elfdemo` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-13. **Demonstrated** 2026-12-13 in QEMU with the Phase 8.6 development ISO (below): 31 of 31 checks in each of three boots; 23 bad files and paths refused with no memory left behind; the four programs loaded, ran and exited as expected. Not exercised: the boot and compile-time test suites, the loader's out-of-memory clean-up, UEFI. Design: [ARCHITECTURE.md §9](docs/ARCHITECTURE.md) |
-| Phase 9.1: block device subsystem (generic `BlockDevice` interface with checked requests, device registry with stable ids, RAM-backed device, `fs::Volume` boundary for future file systems), demo behind `blkdemo` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-13. **Demonstrated** 2026-12-13 in QEMU with the Phase 9.1 development ISO (below): 69 of 69 checks in each of two boots. No hardware storage driver yet; nothing persists. Not exercised: the boot and compile-time test suites, UEFI. Design: [ARCHITECTURE.md §7, §8](docs/ARCHITECTURE.md) |
+| Phase 9.1: block device subsystem (generic `BlockDevice` interface with checked requests, device registry with stable ids, RAM-backed device, `fs::Volume` boundary for future file systems), demo behind `blkdemo` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-13. **Demonstrated** 2026-12-13 in QEMU with the Phase 9.1 development ISO (below): 69 of 69 checks in each of two boots. Nothing persists on a RAM disk. Not exercised: the boot and compile-time test suites, UEFI. Design: [ARCHITECTURE.md §7, §8](docs/ARCHITECTURE.md) |
+| Phase 9.2: ATA/IDE PIO driver (legacy primary and secondary channels, IDENTIFY DEVICE, LBA28 PIO reads and writes with bounded waits, FLUSH CACHE, read-only disks, a lock per channel; disks registered as `ata0`…), a persistent development disk for QEMU (`make disk`, `make run-disk`), shell commands `lsblk` and `readsec`, demo behind `atademo` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-13. **Demonstrated** 2026-12-13 in QEMU with the Phase 9.2 development ISO and the development disk (below): 48 of 48 checks in each boot with the disk, writes found intact by the next boot, read-only mode and a boot without a disk as expected; `lsblk` and `readsec` used in the shell. Seen only with QEMU's emulated IDE disk as primary master. Not exercised: slave and secondary-channel disks, timeouts, real hardware, the boot and compile-time test suites, UEFI. Design: [ARCHITECTURE.md §7](docs/ARCHITECTURE.md) |
 
 "Not run" and "not verified" are literal: the boot test suite (`make test`), a
 UEFI boot and the systematic checks of Days 3–8 are in the verification backlog
@@ -189,6 +190,63 @@ boots "VALKRYIE OS (ELF demo)" (`elfdemo`) by default. Three boots in QEMU
 
 Evidence: [docs/ROADMAP.md](docs/ROADMAP.md), task 8.6.
 
+### ATA disk demonstration (Phase 9.2 development image, after 0.1.0)
+
+Phase 9.2 adds the first driver for real (emulated) storage hardware, an
+ATA/IDE PIO driver under the Phase 9.1 block layer:
+
+- **Channels** (`include/drivers/ata.hpp`): the two legacy IDE channels,
+  primary at `0x1F0`/`0x3F6` and secondary at `0x170`/`0x376`, each with a
+  master and a slave, in one configuration table. Commands are polled (the
+  channel's interrupt is off), every wait has a time limit, and a sleeping
+  lock per channel keeps two threads from mixing commands on shared registers.
+- **Detection and IDENTIFY DEVICE**: at boot the kernel resets each channel,
+  tells ATA disks from ATAPI and SATA devices by their signatures, and asks
+  each ATA disk for its IDENTIFY data: model, serial number, firmware, sector
+  count, LBA28/LBA48 support, logical sector size, write cache. Each ATA disk
+  becomes a block device, `ata0`, `ata1`, …; other devices (QEMU's CD-ROM
+  drive) are logged and left alone. Absent drives are reported at once; a
+  drive that stops answering costs at most its timeout.
+- **LBA28 PIO reads and writes** of up to 128 sectors per request, FLUSH CACHE,
+  read-only disks (`ataro` on the kernel command line), and errors as status
+  codes: out-of-range requests are refused before the drive sees them, and a
+  drive's own error (ERR, with its error register) or a timeout comes back as
+  `I/O error` or `timeout`.
+- **Shell**: `lsblk` lists the block devices; `readsec <device> <sector>
+  [bytes]` shows the start of a sector in hex and ASCII (read-only).
+
+`make disk` creates the development disk `disks/valkryie-dev-disk.img` (32 MiB,
+raw, ignored by Git; never overwritten once it exists) and `make run-disk`
+boots the ISO with it as the primary IDE master; QEMU writes to the file
+directly, so the disk keeps its contents between launches.
+
+The development ISO `build/dev/phase9.2/valkryie-phase9.2-dev.iso` (local
+only, not a release) boots "VALKRYIE OS (ATA disk demo)" (`atademo`) by
+default. In QEMU (BIOS, `qemu64`) with the development disk attached, each boot
+ended with `ata-demo: all 48 checks passed`:
+
+- The disk was found as primary master and registered as `ata0`: `"QEMU
+  HARDDISK"`, serial `QM00001`, 65536 sectors of 512 bytes (32 MiB), LBA28 and
+  LBA48, write cache with FLUSH CACHE. The CD-ROM drive was recognized as
+  ATAPI and not registered.
+- Sectors written and read back byte for byte: 8 sectors, then 128 in one
+  command; sector 0 and the last valid sector (65535) written, read back and
+  restored. What one boot wrote, the next boot found intact.
+- 10 invalid requests (past the end, crossing it, LBA 2^28, zero or 129
+  sectors, wrong buffer sizes, null and user-space buffers) were refused
+  without a command reaching the drive; a read past the end sent to the drive
+  itself came back as the drive's own error, and the next command worked.
+- Two threads wrote and read on the same channel at once, 24 rounds each, all
+  verified; a RAM disk still worked beside the ATA disk.
+- Without a disk, the kernel found no ATA drive and booted normally. With
+  `ataro` (on a copy of the disk), every write was refused and the copy was
+  unchanged.
+- In the shell: `lsblk`, then `readsec ata0 1 128`, `readsec ata0 65535 64`
+  and `readsec ata0 0 64` showed the demonstration's record, the footer and
+  the disk's header; `readsec ata0 65536` was refused.
+
+Evidence: [docs/ROADMAP.md](docs/ROADMAP.md), task 9.2.
+
 ### Block device demonstration (Phase 9.1 development image, after 0.1.0)
 
 Phase 9.1 adds the block device subsystem, the base for persistent file
@@ -245,10 +303,10 @@ Evidence: [docs/ROADMAP.md](docs/ROADMAP.md), task 9.1.
 | CPU | GDT + TSS (double fault on its own stack), IDT, exception reports with a register dump, 8259 PIC, PIT at 100 Hz |
 | Memory | Bitmap frame allocator (RAM below 4 GiB), kernel page tables with a 4 GiB direct map and per-section permissions (NX, W^X), kernel heap |
 | Threads | Kernel threads, preemptive round-robin scheduler (10 ms), sleeping, wait queues with timeouts |
-| Drivers | Serial COM1 (kernel log), VGA text, linear framebuffer, PS/2 keyboard and mouse, CMOS RTC, reboot and power off |
+| Drivers | Serial COM1 (kernel log), VGA text, linear framebuffer, PS/2 keyboard and mouse, CMOS RTC, reboot and power off, ATA/IDE disks (polled PIO, LBA28; Phase 9.2) |
 | Files | VFS with an in-memory filesystem, filled at boot from an initrd (USTAR) |
-| Storage | Block device interface with checked sector requests, a device registry, RAM disks, volumes for future disk file systems (Phase 9.1; no disk driver yet) |
-| Shell | Line editing and history; `help`, `clear`, `echo`, `version`, `meminfo`, `uptime`, `date`, `cpuinfo`, `ps`, `programs`, `run`, `sleep`, `ls`, `cat`, `pwd`, `cd`, `mkdir`, `touch`, `reboot`, `shutdown` |
+| Storage | Block device interface with checked sector requests, a device registry, RAM disks, volumes for future disk file systems (Phase 9.1); ATA/IDE disks as block devices `ata0`…, found at boot (Phase 9.2); no file system on a disk yet |
+| Shell | Line editing and history; `help`, `clear`, `echo`, `version`, `meminfo`, `uptime`, `date`, `cpuinfo`, `ps`, `programs`, `run`, `sleep`, `ls`, `cat`, `pwd`, `cd`, `mkdir`, `touch`, `lsblk`, `readsec`, `reboot`, `shutdown` |
 | Desktop | Double-buffered compositor with dirty rectangles; window manager (move, resize, minimize, maximize, close, focus, Alt+Tab); wallpaper, icons, taskbar with clock and CPU/RAM use, start menu; resizable terminal window with a blinking cursor; System Monitor and About applications |
 
 The shell and the applications use only a system service API
@@ -292,6 +350,7 @@ make check-toolchain
 | `make user` | Only the ring-3 applications: `build/user/bin/<name>.bin` (and `.elf`, `.map`), and the ELF programs |
 | `make iso` | `build/valkryie.iso`: BIOS, plus UEFI if GRUB's `x86_64-efi` platform is installed |
 | `make release` | `build/release/valkryie-0.1.0-x86_64/`: the ISO, kernel symbols, README, BUILDINFO, SHA256SUMS ([docs/RELEASE.md](docs/RELEASE.md)) |
+| `make disk` | `disks/valkryie-dev-disk.img`: a 32 MiB raw development disk for the ATA driver (Phase 9.2), created only if it does not exist; ignored by Git and kept by `make clean` |
 | `make test` | Portability checks, then the headless boot tests |
 | `make clean` | Removes `build/` |
 
@@ -302,6 +361,7 @@ Details of the environment: [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md).
 ```bash
 make run        # BIOS (SeaBIOS) in QEMU; serial log in the terminal
 make run-uefi   # UEFI (OVMF) in QEMU; needs the UEFI-capable ISO and the ovmf package
+make run-disk   # like make run, with the development disk as primary IDE master (makes it first)
 make debug      # paused, with a GDB stub on :1234
 ```
 
@@ -314,13 +374,20 @@ menu, Alt+Tab switches windows and Alt+F4 closes an application window; in the
 shell, `help` lists the commands and `run monitor` opens the System Monitor. A guided
 tour: [docs/DEMO.md](docs/DEMO.md).
 
+With `make run-disk` the shell's `lsblk` and `readsec` reach the development
+disk. The menu entry **"VALKRYIE OS (ATA disk demo)"** runs the Phase 9.2
+demonstration, which writes to test sectors of the development disk (and only
+to a disk carrying its header); add `ataro` to the kernel command line in
+GRUB's editor to register ATA disks read-only.
+
 ## Limitations
 
 - **Lightly exercised:** Days 3–7 have booted on BIOS as release 0.1.0 (desktop,
   shell, System Monitor); UEFI boot, the boot test suite and the other features are
   not verified. Of Phase 8, only the ring 3 (8.4), system call (8.5A),
   user library (8.5B) and ELF loader (8.6) demonstration paths have been
-  exercised, and of Phase 9 the block device demonstration (9.1) (see Status).
+  exercised, and of Phase 9 the block device (9.1) and ATA disk (9.2)
+  demonstrations (see Status).
 - Seen in the Phase 8 demonstrations, not fixed: log lines from
   two threads can interleave in the middle of a line, and the shell redraws its
   input line and output at its first prompt's row, over messages printed after
@@ -340,13 +407,16 @@ tour: [docs/DEMO.md](docs/DEMO.md).
 - The ELF loader takes static ET_EXEC executables only: no position-independent
   executables, dynamic linking, shared libraries or thread-local storage; a
   fixed 64 KiB stack; files up to 4 MiB, read whole into memory first.
-- One CPU; no APIC, ACPI, USB, disks, networking or sound.
+- One CPU; no APIC, ACPI, USB, networking or sound. Disks only through the
+  legacy IDE ports (Phase 9.2): no AHCI, VirtIO or other PCI storage.
 - Files live in memory only and are lost at reboot.
-- Block devices (Phase 9.1) are RAM disks only, made by the demonstration. No
-  driver reaches a real disk (ATA, AHCI and VirtIO are prepared, not written),
-  no file system runs on a block device yet, and no shell command or system call
-  reaches them. Requests are synchronous and polled, with one user at a time
-  per device.
+- Block devices: RAM disks (Phase 9.1, made only by the demonstrations) and
+  ATA/IDE disks (Phase 9.2). The ATA driver is polled PIO with LBA28 only (at
+  most 128 GiB of a disk, no DMA or interrupts), probes once at boot (no hot
+  plug), and has been seen working only with QEMU's emulated IDE disk as
+  primary master. No file system runs on a block device yet; the shell can
+  list devices and read sectors but not write them, and no system call
+  reaches them. Requests are synchronous; a RAM disk has no lock of its own.
 - RAM and framebuffers above 4 GiB are not used; the kernel is fixed at 1 MiB
   physical. UEFI runtime services are not used (power off uses QEMU's ports).
 - The terminal window can be resized but not closed, and does not re-wrap lines
@@ -361,10 +431,10 @@ VALKRYIE/
 ├── boot/            Multiboot2 header, 32-bit entry, long-mode switch, grub.cfg
 ├── kernel/          core (kmain, log, panic, GDT), memory, interrupts, process,
 │                    syscall, exec (ELF loader), storage (block device registry,
-│                    RAM disks), boot info, console, terminal, time, services
+│                    RAM disks, ATA disks), boot info, console, terminal, time, services
 │                    (system service API)
 ├── drivers/         serial, VGA, framebuffer, PS/2 keyboard and mouse, PIT, RTC, power,
-│                    block (block device interface, RAM disk)
+│                    block (block device interface, RAM disk), ata (ATA/IDE PIO)
 ├── filesystem/      VFS, ramfs, initrd, volumes (block devices for file systems)
 ├── gui/             surfaces, display, window manager, desktop, terminal window
 ├── userspace/       shell, System Monitor, About (system service API only);
@@ -375,6 +445,7 @@ VALKRYIE/
 │                    ring-3 library, exec = the ELF format and loader, storage =
 │                    the block device registry, subsystems)
 ├── initrd/          files packed into the initrd (plus bin/, built)
+├── disks/           development disk images (`make disk`; not in Git)
 ├── release/         files copied into release builds
 ├── linker/          kernel.ld, user.ld (ring-3 applications), user_elf.ld (ELF
 │                    executables)
@@ -397,8 +468,8 @@ VALKRYIE/
 ## Future objectives
 
 Ring-3 processes with system calls and an ELF loader, per-process address spaces,
-persistent storage (disk drivers under the Phase 9.1 block layer, then a FAT
-file system on a volume), APIC and SMP, and eventually networking.
+persistent storage (a FAT file system on a volume over the Phase 9.2 ATA
+disk; AHCI and VirtIO drivers after PCI enumeration), APIC and SMP, and eventually networking.
 
 ## License
 

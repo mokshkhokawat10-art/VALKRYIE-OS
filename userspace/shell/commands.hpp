@@ -44,6 +44,10 @@ void run_cd(const Arguments& args);
 void run_mkdir(const Arguments& args);
 void run_touch(const Arguments& args);
 
+// storage_commands.cpp (ROADMAP 9.2)
+void run_lsblk(const Arguments& args);
+void run_readsec(const Arguments& args);
+
 // shell.cpp: an error line in red, "<command>: <message>" or
 // "<command>: <subject>: <status>".
 void report(lib::StringView command, lib::StringView message);

@@ -6,6 +6,8 @@
 *.elf
 *.iso
 *.img
+# Development disk images (ROADMAP 9.2, `make disk`): never committed.
+/disks/
 *.map
 *.sym
 

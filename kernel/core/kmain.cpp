@@ -47,6 +47,7 @@
 #include "process/user_mode.hpp"
 #include "services/services.hpp"
 #include "shell/shell.hpp"
+#include "storage/ata_disks.hpp"
 #include "storage/demos.hpp"
 #include "storage/registry.hpp"
 #include "syscall/abi.hpp"
@@ -363,12 +364,16 @@ void start_user_demos() {
     }
 }
 
-// The block device demonstration (ROADMAP 9.1), only with "blkdemo" on the
-// kernel command line: the "blk-demo" process exercises the registry, RAM
-// disks, the request checks and volumes. Without it no block device exists.
+// The storage demonstrations, each only with its word on the kernel command
+// line: "blkdemo" (ROADMAP 9.1), the "blk-demo" process exercises the
+// registry, RAM disks, the request checks and volumes; "atademo" (9.2), the
+// "ata-demo" process reads and writes the first ATA disk the probe found.
 void start_storage_demo() {
     if (command_line_has("blkdemo")) {
         valk::storage::start_demos();
+    }
+    if (command_line_has("atademo")) {
+        valk::storage::start_ata_demo();
     }
 }
 
@@ -634,12 +639,14 @@ extern "C" void kmain(uint32_t magic, uint32_t boot_info_phys) {
     //     until the scheduler starts (ROADMAP 3.1).
     const bool keyboard_ok = start_keyboard();
 
-    // 11. The block device registry (ROADMAP 9.1), empty: no storage driver
-    //     probes hardware yet, and RAM disks are made on demand. Then the root
+    // 11. The block device registry (ROADMAP 9.1); the ATA PIO driver probes the
+    //     two legacy IDE channels and registers each ATA disk (9.2; its waits
+    //     use the PIT's counter, since interrupts are still off; "ataro" makes
+    //     the disks read-only). RAM disks are made on demand. Then the root
     //     file system, filled from the initrd (ROADMAP 5.5).
     storage::init();
-    log::info("storage: block device registry ready, %u slots; no storage driver yet",
-              storage::kMaxDevices);
+    log::info("storage: block device registry ready, %u slots", storage::kMaxDevices);
+    storage::start_ata(command_line_has("ataro"));
     start_filesystem();
 
     // 12. The real-time clock (ROADMAP 5.6).

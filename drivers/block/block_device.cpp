@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "arch/x86/cpu.hpp"
 #include "lib/span.hpp"
 #include "memory/layout.hpp"
 
@@ -67,10 +68,12 @@ Status BlockDevice::check(uint64_t lba, uint32_t count, const void* buffer, size
 Status BlockDevice::read(uint64_t lba, uint32_t count, lib::Span<uint8_t> buffer) {
     if (const Status status = check(lba, count, buffer.data(), buffer.size(), false);
         status != Status::kOk) {
+        arch::InterruptGuard guard;
         ++m_stats.m_refused;
         return status;
     }
     const Status status = do_read(lba, count, buffer);
+    arch::InterruptGuard guard;
     if (status == Status::kOk) {
         ++m_stats.m_reads;
         m_stats.m_sectors_read += count;
@@ -83,10 +86,12 @@ Status BlockDevice::read(uint64_t lba, uint32_t count, lib::Span<uint8_t> buffer
 Status BlockDevice::write(uint64_t lba, uint32_t count, lib::Span<const uint8_t> data) {
     if (const Status status = check(lba, count, data.data(), data.size(), true);
         status != Status::kOk) {
+        arch::InterruptGuard guard;
         ++m_stats.m_refused;
         return status;
     }
     const Status status = do_write(lba, count, data);
+    arch::InterruptGuard guard;
     if (status == Status::kOk) {
         ++m_stats.m_writes;
         m_stats.m_sectors_written += count;
@@ -94,6 +99,11 @@ Status BlockDevice::write(uint64_t lba, uint32_t count, lib::Span<const uint8_t>
         ++m_stats.m_errors;
     }
     return status;
+}
+
+Stats BlockDevice::stats() const {
+    arch::InterruptGuard guard;
+    return m_stats;
 }
 
 Status BlockDevice::flush() {

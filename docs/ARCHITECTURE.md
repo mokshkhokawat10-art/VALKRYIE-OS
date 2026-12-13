@@ -78,9 +78,9 @@ is `panic()` and `VALK_ASSERT` (§2): every layer may use them.
 | `kernel/process/` | The process manager and its process control blocks (8.1), kernel threads, the round-robin scheduler, the context switch (NASM) (5.7, §6); ring 3: user context, fault handler, flat-program loader (8.4, §9), the table of applications embedded in the kernel image (8.5B, §9) |
 | `kernel/syscall/` | The system-call layer (8.5A, §9): the frame adapter, the dispatcher table, the calls, the counters and the demonstration runners (8.5A, 8.5B). The ABI is `include/syscall/abi.hpp` |
 | `kernel/exec/` | The ELF loader (8.6, §9): executables from the VFS into processes of their own, its compile-time checks and its demonstration runner. The parser is the constexpr `include/exec/elf.hpp` |
-| `kernel/storage/` | The block device registry, the RAM disk factory and the block device demonstration runner (9.1, §7). Interfaces in `include/storage/` |
+| `kernel/storage/` | The block device registry, the RAM disk factory and the block device demonstration runner (9.1, §7); the ATA disk setup (the two channels, their sleeping locks, the boot-time probe and registration) and the ATA demonstration runner (9.2, §7). Interfaces in `include/storage/` |
 | `kernel/services/` | The system service API's kernel side (5.1, §9): console, system, file and thread services |
-| `drivers/` | One subdirectory or file pair per device. `drivers/block/` (9.1, §7): the block device interface's common checks, the RAM disk and the request checks' `static_assert`s |
+| `drivers/` | One subdirectory or file pair per device. `drivers/block/` (9.1, §7): the block device interface's common checks, the RAM disk and the request checks' `static_assert`s. `drivers/ata/` (9.2, §7): the ATA/IDE PIO driver and the `static_assert`s on its constexpr protocol helpers (`include/drivers/ata_identify.hpp`) |
 | `filesystem/` | VFS, ramfs, initrd unpacking (5.5, §8); volumes, the file systems' view of a block device (9.1, §8). The path logic and the USTAR reader are constexpr headers in `include/fs/` |
 | `gui/` | Surfaces and drawing primitives, icons, font (8×16, 3.3), display (double buffering), window manager, terminal window, desktop (Day 6, §10) |
 | `userspace/` | Shell (`userspace/shell/`, 5.2–5.5) and the graphical applications `userspace/monitor/` and `userspace/about/` (6.7). May only include `include/sys/` (the service API) and the header-only `include/lib/`. `userspace/ring3/`: ring-3 programs in NASM that use only the system calls, the system-call demonstration (8.5A, §9); the kernel embeds them as data. `userspace/lib/` and `userspace/apps/` (8.5B, §9): the ring-3 user-space library and the C++ applications built on it, compiled and linked apart from the kernel (never in its sources), which embeds the applications' flat binaries. `userspace/programs/` (8.6, §9): standalone ELF64 programs on the same library, linked by `linker/user_elf.ld` and stored in the initrd's `/bin`, never in the kernel image |
@@ -358,7 +358,7 @@ Day 7 (ROADMAP 7.1) completes the order without moving any step. Final order, as
 | 8 | PMM, VMM, heap | panic: no kernel without memory |
 | 9 | PIT on IRQ0 | — |
 | 10 | PS/2 keyboard on IRQ1 (the handler wakes the line readers and the desktop) | warning; no shell |
-| 11 | Block device registry (9.1, §7; empty: no storage driver yet), then the root ramfs + initrd | registry: — ; ramfs: warning without a module, panic without memory |
+| 11 | Block device registry (9.1, §7), the ATA probe of both legacy IDE channels, which registers the ATA disks it finds as `ata0`… (9.2, §7; `ataro` registers them read-only), then the root ramfs + initrd | registry: — ; ATA: a floating or failing channel and a drive that fails IDENTIFY are logged and skipped, each wait bounded; ramfs: warning without a module, panic without memory |
 | 12 | RTC | warning |
 | 13 | Process table with process 0 (8.1), scheduler, services, program registry (the shell's `run`) | — |
 | — | `kmain: initialization complete`, `qemu_debug_exit()` (the boot tests end here) | — |
@@ -1128,12 +1128,12 @@ flowchart LR
 | PS/2 keyboard | `0x60/0x64`, IRQ1 | 8042 set up with translation to set 1; IRQ1 handler queues bytes, `poll()` decodes set 1 → `KeyEvent`, US layout | P0 · Day 3 (3.1) |
 | Framebuffer | Multiboot2 tag 8, linear, 16/24/32 bpp | MMIO through the direct map; honours pitch and colour field layout; clipped drawing | P0 · Day 3 (3.2) |
 | 8259 PIC pair | `0x20/0x21`, `0xA0/0xA1` | Remapped to vectors 32–47, IMR masks, specific EOI. Part of `kernel/interrupts/` (§5), not `drivers/` | P0 · Day 2 (2.7) |
-| PIT 8254 | `0x40–0x43`, IRQ0 | Channel 0, mode 2, divisor 11932 (99.998 Hz). The driver (`drivers/pit/`) only programs the rate; the timer service (`kernel/time/`) owns IRQ0, counts 64-bit ticks and gives `uptime_ms()` from the exact rate and `sleep_ms()` (halts between ticks) | P0 · Day 4 (4.2) |
+| PIT 8254 | `0x40–0x43`, IRQ0 | Channel 0, mode 2, divisor 11932 (99.998 Hz). The driver (`drivers/pit/`) only programs the rate; the timer service (`kernel/time/`) owns IRQ0, counts 64-bit ticks and gives `uptime_ms()` from the exact rate and `sleep_ms()` (halts between ticks). Since 9.2 the driver also reads channel 0's counter (latch command) for `pit::Stopwatch`, which measures short waits even with interrupts off (the ATA driver's timeouts) | P0 · Day 4 (4.2) |
 | PS/2 mouse | 8042 second port (`0xD4` prefix), IRQ12 | Port test and enable, defaults, IntelliMouse wheel detection, 100 samples/s; IRQ12 handler queues bytes, `poll()` decodes 3- or 4-byte packets → `MouseEvent` (`drivers/ps2/ps2_mouse.cpp`) | P1 · Day 6 (6.6) |
 | CMOS RTC | `0x70/0x71` | Polled. Each register read with interrupts off and NMI masked (bit 7 of `0x70`); waits out update-in-progress (bounded); reads until two agree; BCD or binary, 12/24 h, century register `0x32` (`drivers/rtc/`) | P1 · Day 5 (5.6) |
 | Power control | 8042 `0x64`; emulator ports `0x604`, `0xB004`, `0x4004` | Reset: 8042 pulse `0xFE`, then a triple fault. Power-off: the QEMU, Bochs and VirtualBox ports only; real ACPI is P2 (`drivers/power/`) | P0 · Day 5 (5.3) |
 | RAM disk | Kernel memory | A block device over memory core provides; memory copies within checked bounds (`drivers/block/ram_disk.cpp`, below) | P2 · 9.1 |
-| ATA PIO | `0x1F0` | Polled sector reads and writes behind the block device interface (below); not written yet | P2 |
+| ATA/IDE PIO | Primary `0x1F0`/`0x3F6`, secondary `0x170`/`0x376`; IRQ 14/15 unused | Polled (nIEN). IDENTIFY DEVICE; LBA28 READ/WRITE SECTORS, one command per request (at most 128 sectors); FLUSH CACHE; every wait bounded on the PIT counter; a sleeping lock per channel; ATAPI and SATA signatures recognized and left alone (`drivers/ata/`, below) | P2 · 9.2 |
 | QEMU debug exit | `isa-debug-exit` at `0xF4` | Test harness only | P0 · Day 1 |
 
 **Kernel log (ROADMAP 2.1).** The log (`include/core/log.hpp`, `kernel/core/log.cpp`)
@@ -1317,11 +1317,12 @@ ROADMAP 9.1, below).
 flowchart TB
     FS["File systems to come (FAT, ...)"] -.-> VOL
     VOL["fs::Volume: sectors, and bytes through a scratch sector"] --> REG
-    DEMO["blk-demo (blkdemo)"] --> REG
+    DEMO["blk-demo (blkdemo), ata-demo (atademo), lsblk, readsec"] --> REG
     FACT["storage::create_ram_disk(): heap memory"] --> REG
+    PROBE["storage::start_ata(): boot-time probe"] --> REG
     REG["storage registry: ids, names, open/close"] --> BD
-    BD["drivers::block::BlockDevice: checked init/read/write/flush"] --> RAM["RamDisk"]
-    BD -. "to come" .-> ATA["ATA/IDE PIO"] & AHCI["AHCI/SATA"] & VIO["VirtIO block"]
+    BD["drivers::block::BlockDevice: checked init/read/write/flush"] --> RAM["RamDisk"] & ATA["AtaDevice: ATA/IDE PIO (9.2)"]
+    BD -. "to come" .-> AHCI["AHCI/SATA"] & VIO["VirtIO block"]
 ```
 
 The block layer spans three layers, each depending only on the one below:
@@ -1336,8 +1337,8 @@ I/O path.
   64-bit LBA. `Geometry`: a sector size that is a power of two from 512 to 4096
   bytes (ATA and VirtIO use 512, 4Kn disks 4096), and 1 to 2^48 sectors (LBA48's
   limit, so a byte offset stays below 2^60). `Info` adds the `Kind` (`kRam`,
-  `kAtaPio`, `kAhci`, `kVirtio`: the families the interface is designed for; only
-  the RAM disk has a driver), a static model string, and `Capabilities`, a bit
+  `kAtaPio`, `kAhci`, `kVirtio`: the families the interface is designed for; the
+  RAM disk (9.1) and ATA PIO (9.2) have drivers), a static model string, and `Capabilities`, a bit
   set: read, write (without it the device is read-only), flush (a write cache),
   removable, DMA, interrupt-driven. Byte counts are shifts by the sector size's
   log2 (`sector_shift()`), never divisions.
@@ -1381,7 +1382,7 @@ I/O path.
   as a warning; no id used) or assigns the next **id** (1, 2, 3, … never reused
   during a boot, so an old id finds nothing instead of another device) and a
   **name** from the kind's prefix and a per-kind counter, also never reused
-  (`ram0`, `ram1`, later `ata0`, `sata0`, `vblk0`), and logs the device. Users
+  (`ram0`, `ram1`, `ata0`, later `sata0`, `vblk0`), and logs the device. Users
   find devices with `lookup()` by id or name and `device_at()` in id order
   (copies of the entry), and get one for I/O with `open()`, paired with
   `close()`. An open device cannot be unregistered (`kBusy`), so a user's
@@ -1401,25 +1402,22 @@ I/O path.
   disk image loaded by GRUB as a module could become one, through
   `phys_to_virt()`, for a file system to mount.
 - **Concurrency.** Requests are synchronous: a call returns when the transfer
-  is over. The registry is safe from any thread; a device is used by one
-  thread at a time (no per-device lock yet, see below).
+  is over. The registry is safe from any thread, and a device's counters change
+  with interrupts off (since 9.2). Whether a device takes requests from several
+  threads at once is its backend's business: the ATA driver serializes each
+  channel with a sleeping lock (below); the RAM disk only copies memory, so
+  overlapping writes from two threads are for their callers to order.
 - **Demonstration** (`kernel/storage/demos.cpp`, ROADMAP 9.1). With `blkdemo`
   (GRUB entry "VALKRYIE OS (block device demo)") kmain starts the `blk-demo`
   process, which exercises all of the above through the public interfaces
   (`include/storage/demos.hpp` lists the steps) and checks that every frame and
-  heap block comes back. Without `blkdemo` no block device exists.
+  heap block comes back. Without `blkdemo` there are no RAM disks; ATA disks come
+  from the probe at boot (below).
 
 **Drivers to come** plug in without changing the interface or the registry: a
 driver implements the hooks for each device it finds and calls
 `register_device()`.
 
-- **ATA/IDE PIO** (`drivers/ata/`, kind `kAtaPio`). `do_init()`: probe the
-  channel (a floating bus reads `0xFF`: `kNotPresent`), `IDENTIFY DEVICE`, take
-  the model string and the LBA28 or LBA48 sector count, 512-byte sectors.
-  `do_read()`/`do_write()`: per sector, program the task file and move 256 words
-  through the data port, polling BSY/DRQ with a bound (`kTimeout`) and ERR
-  (`kIoError`); a write ends with `CACHE FLUSH` in `do_flush()`
-  (`kCapabilityFlush`). One device per drive found (ata0–ata3).
 - **AHCI/SATA** (kind `kAhci`) and **VirtIO block** (kind `kVirtio`) need PCI
   enumeration first (not yet). Core maps their registers through
   `phys_to_virt()` and hands them over, as for the framebuffer; each port or
@@ -1433,13 +1431,145 @@ driver implements the hooks for each device it finds and calls
 - **Interrupt-driven completion** (`kCapabilityInterrupts`). The calling thread
   sleeps on a wait queue until the device's IRQ completes the request; the
   handler only records the completion and wakes it (no heap, no blocking in
-  interrupt context). The interface stays synchronous. Such a driver adds a
-  sleeping per-device lock around its hooks, which is when devices become safe
-  for several threads.
+  interrupt context). The interface stays synchronous. The ATA driver's
+  per-channel sleeping lock (below) already serializes its commands; an
+  interrupt-driven ATA driver would keep it and sleep on IRQ 14/15 instead of
+  polling.
 - **Several devices and partitions.** The registry holds 8 devices of any
   kinds. Partitions (MBR/GPT) are planned as block devices that forward to a
   range of a parent device with an LBA offset, registered under names such as
   `ata0p1`, so file systems see them like any device.
+
+### ATA/IDE PIO (ROADMAP 9.2)
+
+The first hardware-backed block device. It is split along the layers: the
+driver (`valk::drivers::ata`: `include/drivers/ata.hpp`, `drivers/ata/ata.cpp`)
+owns the registers and the protocol; the constexpr protocol helpers
+(`include/drivers/ata_identify.hpp`) are checked at compile time by
+`drivers/ata/ata_checks.cpp`; core (`valk::storage`:
+`include/storage/ata_disks.hpp`, `kernel/storage/ata_disks.cpp`) owns the
+objects, the channel locks and the probe, and registers the disks. Nothing in
+it allocates.
+
+- **Channels.** A `ChannelConfig` (name, command block base, control block
+  base, IRQ) describes a channel; `kLegacyChannels` holds the two legacy ones,
+  primary `0x1F0`/`0x3F6` (IRQ 14) and secondary `0x170`/`0x376` (IRQ 15). A
+  native-mode PCI IDE controller adds entries with the ports from its BARs
+  (needs PCI, not yet). A `Channel` owns one channel's registers: the command
+  block (data, error/features, sector count, LBA low/mid/high, device,
+  status/command) and the control block (alternate status, device control).
+  The master and the slave share them, so every command holds the channel's
+  lock from drive selection to its last status read. Interrupts are disabled
+  at the drive (nIEN); IRQ 14 and 15 stay masked.
+- **Timeouts.** Every wait polls the alternate status (which does not
+  acknowledge anything) and is bounded twice: by milliseconds measured with
+  `pit::Stopwatch` on the PIT's channel 0 counter, which works with interrupts
+  off (the probe runs at kmain step 11, before interrupts are on), and by a
+  poll count (100 000 per millisecond) in case the counter misbehaves. Limits:
+  5 s for a reset, 2 s for the drive to become ready, 5 s per data block,
+  15 s for FLUSH CACHE. Preemption can only make a wait longer than its limit,
+  never shorter. A command that times out fails with `kTimeout`, is counted,
+  and the channel is reset (SRST) before its next command.
+- **Detection** (`Channel::probe()`, once per channel at boot). Status `0xFF`
+  on both the status and alternate status ports means a floating bus: no
+  controller or no drives (`kFloating`, nothing written). Otherwise a software
+  reset (SRST with nIEN, at least 5 µs, then 2 ms), then each drive is
+  selected and classified by the signature the reset leaves in LBA mid/high:
+  `00/00` ATA, `14/EB` ATAPI, `3C/C3` SATA, `69/96` SATAPI. A status of 0
+  without a packet signature means no drive. Packet devices (the CD-ROM drive
+  QEMU attaches as secondary master) are logged and left alone; only ATA
+  devices get an `AtaDevice`. Observed in QEMU: a primary channel with no
+  drives reads 0 rather than `0xFF`, and an absent slave beside a master reads
+  status 0; both come out as "no device" (IDENTIFY on the absent slave
+  returned in under a millisecond).
+- **IDENTIFY DEVICE** (`0xEC`). `AtaDevice::do_init()`, run by
+  `register_device()`, selects the drive, checks the signature again, issues
+  IDENTIFY and reads its 256 words; a packet device answering with ERR is
+  `kNotPresent`. `parse_identify()` takes word 0 (ATA, removable, incomplete),
+  the serial number (words 10–19), firmware (23–26) and model (27–46), each
+  stored high byte first and trimmed; LBA and DMA support (word 49); the
+  LBA28 sector count (60–61); the ATA major version (80); the command sets
+  (82–87, used only when word 83 says they are valid): write cache, LBA48,
+  FLUSH CACHE; the LBA48 count (100–103); the logical and physical sector sizes
+  (106, 117–118; 512 bytes unless word 106 says otherwise); and the checksum
+  (word 255, when its low byte is `0xA5`). A drive without LBA, with a capacity
+  of 0 or a sector size the block layer refuses is `kBadGeometry`. The model
+  becomes the device's model string; the geometry is the logical sector size
+  and the LBA28 capacity (`lba28_capacity()`, the LBA28 count capped at
+  2^28 − 1).
+- **LBA28 addressing.** The device register is `0xE0 | drive << 4 | LBA bits
+  27:24` (LBA mode, the two obsolete always-one bits), LBA low/mid/high take
+  bits 0–23, and a sector count register of 0 means 256 (`lba28_count_register()`).
+  `lba28_request_ok()` accepts 1–256 sectors that end at or before the
+  capacity, which itself must lie within 2^28 − 1 sectors; it is written
+  without overflow (`count <= capacity - lba`) and checked at compile time for
+  sector 0, the last sector, a request across the end, LBA 2^28 and 2^64 − 1.
+  `do_read()` and `do_write()` check it again before any register is written,
+  after the block layer's own checks (§7 above). The block layer's limit of
+  128 sectors per request means each request is one command. LBA48 is parsed
+  but not used: a disk over 2^28 sectors (128 GiB at 512 bytes) shows only its
+  first 2^28 − 1.
+- **PIO transfers.** Each command: wait for BSY clear, select the drive, wait
+  for BSY clear and DRDY (DF fails it), program features, count and LBA,
+  issue. READ SECTORS (`0x20`): for each sector, wait for DRQ (ERR or DF once
+  BSY is clear fails it, with the error register saved), then `rep insw` of
+  sector size / 2 words into the caller's buffer; at the end wait for BSY
+  clear and read the status once (acknowledging the command). WRITE SECTORS
+  (`0x30`): for each sector, wait for DRQ, then `outw` word by word
+  (little-endian from bytes, so the buffer need not be aligned); at the end
+  wait for BSY clear and check ERR and DF. Errors carry the command, status,
+  error register, drive and LBA (`last_error()`), and each channel counts
+  commands, errors, timeouts and resets. `kIoError` and `kTimeout` reach the
+  caller; the block layer counts them as backend errors.
+- **Write cache.** QEMU's drive reports a write cache, enabled. Writes do not
+  flush by themselves: `flush()` issues FLUSH CACHE (`0xE7`) when IDENTIFY
+  reports it (`kCapabilityFlush`), and a caller that needs data on the medium
+  calls it (the demonstration does, after its writes).
+- **Read-only disks.** With `ataro` on the kernel command line, core registers
+  ATA disks without `kCapabilityWrite`, so the block layer refuses writes
+  (`kReadOnly`) before the driver sees them; `do_write()` asserts it never gets
+  one.
+- **Synchronization.** The driver needs a lock but cannot call the scheduler
+  (§1), so core injects one through the `ata::ChannelLock` interface: a
+  sleeping lock per channel (`SleepLock` in `kernel/storage/ata_disks.cpp`)
+  built on `arch::InterruptGuard` and a `sched::WaitQueue`. A thread that finds
+  the lock held sleeps until the holder's `unlock()` wakes it (the holder may
+  be preempted while it polls). At boot only one thread runs, so the probe
+  never contends. The two channels have independent locks.
+- **Registration.** `storage::start_ata()` (kmain step 11) probes both
+  channels, attaches an `AtaDevice` (constinit, 4 positions) to each ATA drive
+  and registers it, so the disks get ids and names `ata0`… in probe order
+  (primary master, primary slave, secondary master, secondary slave). A drive
+  whose `init()` fails is logged and its slot freed; nothing is retried. The
+  position table (`ata_position()`), channel statistics, last errors and lock
+  statistics are available to core (the demonstration, the storage service).
+  The probe's log lines name each channel's state and devices, each disk's
+  IDENTIFY data, and a summary.
+- **Supported hardware.** Observed: QEMU's PIIX IDE controller (`pc` machine)
+  with a raw image as primary master (`QEMU HARDDISK`, 512-byte sectors, ATA-7,
+  LBA48 and write cache reported) beside the CD-ROM drive as secondary master.
+  Written for, not observed: slaves, disks on the secondary channel, the
+  floating-bus path, 4096-byte logical sectors (parsed and accepted by the
+  block layer), real hardware. Not supported: LBA48 commands, CHS-only drives,
+  DMA, interrupt-driven completion, native-mode or PCI-relocated controllers,
+  ATAPI devices, hot plug.
+- **The development disk.** `make disk` creates `disks/valkryie-dev-disk.img`
+  (32 MiB raw, `DISK_IMAGE`, `DISK_MIB`), only if it does not exist: a header
+  in sector 0 and a footer in the last sector, no partition table. The
+  directory is outside `build/` (so `make clean` keeps it) and ignored by Git.
+  `make run-disk` boots the ISO with it as primary IDE master
+  (`-drive file=…,format=raw,if=ide,index=0,media=disk -boot order=d`, the
+  ISO stays the boot device); QEMU writes to the image directly, so it keeps
+  its contents between launches.
+- **Demonstration** (`kernel/storage/ata_demo.cpp`). With `atademo` (GRUB
+  entry "VALKRYIE OS (ATA disk demo)") kmain starts the `ata-demo` process
+  (`include/storage/demos.hpp` lists its 10 parts). It writes only to a disk
+  whose sector 0 holds the development disk's header, only in the sectors the
+  header names, and restores sectors 0 and the last after testing them; a
+  record in sector 1 and a pattern in sectors 2–9 let the next boot check that
+  the previous boot's writes survived. Its part 8 calls the channel directly,
+  past the block layer, to send a read past the end of the disk to the drive
+  and see the drive's own error.
 
 ## 8. Filesystem architecture
 
@@ -1505,7 +1635,8 @@ flowchart TB
   mapped by the file system to `fs::Status` (which will need an I/O error
   value).
 - **Persistent storage (P2).** FAT over a volume, on an ATA PIO disk (§7).
-  Phase 9.1 provides the block layer and the RAM disk to develop against.
+  Phase 9.1 provides the block layer and the RAM disk to develop against, 9.2
+  the ATA PIO disk (`ata0`; the development disk from `make disk`).
 
 ## 9. User-space architecture
 
@@ -1948,6 +2079,14 @@ flowchart TB
   stack, so several instances can run. The thread that creates a window owns it;
   when the thread ends, the scheduler's exit hook closes the windows it left
   open (§6).
+- **Storage services (ROADMAP 9.2).** `include/sys/storage.hpp`, `valk::sys`:
+  `block_device_count()`, `block_device_info(index, out)` (a copy: id, name,
+  kind, model, geometry, read-only, flush, counters) and `read_block(name, lba,
+  out, sector_size)`, which reads one sector into a kernel buffer of its own
+  and copies the first `out.size()` bytes, so a caller needs no 4 KiB buffer
+  (`kernel/services/storage_service.cpp`, through the registry's
+  `open()`/`close()`). There is no write call: a shell command cannot write a
+  disk. `kIoError` joins `sys::Status` for device errors.
 - **Programs (ROADMAP 7.1).** `kmain` registers a constant table of programs
   (`services::register_programs()`: name, description, entry, whether it needs
   the desktop) after `services::init()`. `sys::program_info()` lists it and
@@ -1964,7 +2103,9 @@ flowchart TB
   double quotes, 16 arguments) → command table → builtins. Commands: `help`,
   `clear`, `echo`, `version`, `meminfo`, `uptime`, `date`, `cpuinfo`, `ps`, `sleep`,
   `reboot`, `shutdown`/`halt`, `ls`, `cat`, `pwd`, `cd`, `mkdir`, `touch`, and
-  since ROADMAP 7.1 `programs` and `run`. Errors
+  since ROADMAP 7.1 `programs` and `run`, since 9.2 `lsblk` (the block
+  devices) and `readsec <device> <sector> [bytes]` (a sector in hex and ASCII,
+  read-only). Errors
   print in red as `<command>: <subject>: <status>`.
 
 ## 10. Graphical environment architecture
