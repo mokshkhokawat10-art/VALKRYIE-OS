@@ -27,6 +27,7 @@ Version **0.1.0**, the result of a seven-day prototype sprint
 | Phase 8.2: private process address spaces, CR3 switching | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-12. Exercised by the ring 3 demonstration: each program ran on its own PML4; not verified otherwise |
 | Phase 8.3: process lifecycle (exit, terminate, wait, zombies, orphans, cleanup) | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-12. Exercised: ending a process with an exit code (the `exit` call and a fault). Not exercised: `terminate()`, `wait()`, zombies, orphans |
 | Phase 8.4: ring 3 foundation (TSS RSP0, user context, `iretq` entry, user faults, `int 0x80` gate with `exit`, demo behind `ring3demo`) | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-12. **Ring 3 demonstration exercised** 2026-12-12 in QEMU with the Phase 8.4 development ISO (below). Not exercised: timer preemption in ring 3, `terminate()`, other user faults |
+| Phase 8.5A: kernel system-call infrastructure (dispatcher; `exit`, `write`, `getpid`, `yield`, `uptime`, `get_process_info`; checked user-memory copies; `SYSCALL`/`SYSRET` beside `int 0x80`) | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-13. **Demonstrated** 2026-12-13 in QEMU with the Phase 8.5A development ISO (below): eight ring-3 programs used every call through `SYSCALL` and `int 0x80`, and unknown numbers and invalid pointers were refused. Not exercised: the boot and compile-time test suites, `SYSCALL` on a CPU without it, multi-threaded `exit`. Design: [ARCHITECTURE.md §9](docs/ARCHITECTURE.md) |
 
 "Not run" and "not verified" are literal: the boot test suite (`make test`), a
 UEFI boot and the systematic checks of Days 3–8 are in the verification backlog
@@ -73,6 +74,32 @@ Phase 8 working tree before it was committed, from the same sources. It is
 This shows the demonstration paths only. Timer preemption of a ring-3 program,
 `terminate()`, other user faults and the boot test suite have not been exercised.
 Evidence: [docs/ROADMAP.md](docs/ROADMAP.md), task 8.4.
+
+### System call demonstration (Phase 8.5A development image, after 0.1.0)
+
+Phase 8.5A was demonstrated on 2026-12-13 with another development ISO, not a
+release: `build/dev/phase8.5a/valkryie-phase8.5a-dev.iso` (local only). It is
+`make iso`'s image with its own copy of the GRUB configuration: a visible
+5-second menu whose default is "VALKRYIE OS (system call demo)" (kernel command
+line `syscalldemo`). The repository's `boot/grub.cfg` has the same entry, hidden
+behind its zero timeout like the others. The kernel then runs eight ring-3
+programs one after another, each a process of its own. Two boots in QEMU (BIOS,
+CPU model `qemu64`) showed, in the serial log and the terminal window:
+
+- `getpid` returned the program's PID through both `SYSCALL` and `int 0x80`.
+- `write` printed lines from ring 3 through both entries and returned their lengths.
+- `uptime` returned milliseconds that advanced while the program yielded.
+- 100 `yield` calls returned 0 and came back with every register intact.
+- `get_process_info` returned the caller's own record and refused its parent's
+  record, a short buffer, a read-only buffer and unknown PIDs.
+- `exit(42)` ended the program, and the kernel recorded exit code 42.
+- Unknown call numbers returned −1, and ten invalid user pointers (kernel
+  addresses, null, unmapped, non-canonical, wrapping) returned −3.
+- The kernel kept running: the desktop, the shell (`uptime`, `ps`) and the clock
+  worked afterwards.
+
+The first boot's QEMU exited right after the demonstration, for a reason not
+found; the second stayed up. Evidence: [docs/ROADMAP.md](docs/ROADMAP.md), task 8.5A.
 
 ## Features
 
@@ -153,17 +180,20 @@ tour: [docs/DEMO.md](docs/DEMO.md).
 
 - **Lightly exercised:** Days 3–7 have booted on BIOS as release 0.1.0 (desktop,
   shell, System Monitor); UEFI boot, the boot test suite and the other features are
-  not verified. Of Phase 8, only the ring 3 demonstration paths have been
-  exercised (see Status).
-- Seen in the ring 3 demonstration, not fixed: log lines from two threads can
-  interleave in the middle of a line, and the shell redraws its input line over
-  messages printed after its prompt, which then vanish from the terminal window
-  (the serial log keeps them).
+  not verified. Of Phase 8, only the ring 3 (8.4) and system call (8.5A)
+  demonstration paths have been exercised (see Status).
+- Seen in the ring 3 and system call demonstrations, not fixed: log lines from
+  two threads can interleave in the middle of a line, and the shell redraws its
+  input line and output at its first prompt's row, over messages printed after
+  that prompt, which then vanish from the terminal window (the serial log keeps
+  them).
 - The shell and the applications run in **ring 0** as kernel threads. Since
   Phase 8.1 (after 0.1.0) each is a kernel process with, since 8.2, a private
   address space. Phase 8.4 adds the ring-3 foundation, used so far only by two
   demonstration programs (the GRUB entry "VALKRYIE OS (ring 3 demo)"): there is
-  no ELF loader and one system call, `exit`.
+  no ELF loader. Phase 8.5A adds six system calls through `int 0x80` and
+  `SYSCALL`, used so far only by eight demonstration programs (the GRUB entry
+  "VALKRYIE OS (system call demo)"); there is no user-side library yet.
 - One CPU; no APIC, ACPI, USB, disks, networking or sound.
 - Files live in memory only and are lost at reboot.
 - RAM and framebuffers above 4 GiB are not used; the kernel is fixed at 1 MiB

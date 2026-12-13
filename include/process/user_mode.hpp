@@ -3,11 +3,11 @@
 // Ring 3 (ROADMAP 8.4, ARCHITECTURE.md §9): the kernel's side of user-mode
 // execution.
 //
-// - init() installs the handlers of the two entries from ring 3 that the
+// - init() installs the handler of a ring-3 program's exceptions, which the
 //   interrupt dispatcher passes on (interrupts/user_entry.hpp). An exception
 //   of a program's own is reported and ends its process (ExitReason::kFaulted),
-//   with no panic. A system call (INT 0x80) reaches the one call there is so
-//   far, exit.
+//   with no panic. System calls belong to the syscall module since ROADMAP
+//   8.5A (syscall/syscall.hpp, the ABI in syscall/abi.hpp).
 // - spawn_flat() loads a flat binary into a new address space, maps a stack
 //   below it, and starts it in ring 3 as a process of its own
 //   (proc::spawn_user()). There is no ELF loader yet.
@@ -15,8 +15,8 @@
 //   returns from an unknown system call, uses its stack and exits with code
 //   55, and one that reads kernel memory and is ended by the page fault.
 //
-// Ring 3 gets no kernel function: only the system-call gate, which checks the
-// call number.
+// Ring 3 gets no kernel function: only the system-call entries, which check
+// the call number.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -30,16 +30,6 @@
 #include "process/scheduler.hpp"
 
 namespace valk::user {
-
-// The system calls through INT intr::kSystemCall: the number in RAX, the
-// arguments in RDI, RSI, RDX, R10, R8 and R9, the result in RAX, negative for
-// an error (ARCHITECTURE.md §9). Every other register comes back unchanged.
-enum class SystemCall : uint64_t {
-    kExit = 0,  // exit(code: RDI, low 32 bits): ends the process; does not return
-};
-
-// RAX after a system call with a number that is not a SystemCall.
-inline constexpr int64_t kErrorNoSuchCall = -1;
 
 // A flat program's address space: its code from kCodeBase, then nothing up to
 // its stack, kStackSize bytes below kStackTop, then one unmapped page below
@@ -65,8 +55,8 @@ struct FlatProgram {
     uint64_t m_entry = 0;  // offset of the first instruction in m_code
 };
 
-// Installs the ring-3 handlers. Once, after idt::init() and before the first
-// ring-3 thread; with interrupts off.
+// Installs the ring-3 exception handler. Once, after idt::init() and before
+// the first ring-3 thread; with interrupts off.
 void init();
 
 // True after init().

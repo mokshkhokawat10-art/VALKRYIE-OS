@@ -19,8 +19,11 @@ inline constexpr size_t kExceptionCount = 32;
 [[nodiscard]] lib::StringView exception_name(uint64_t vector);
 
 // The exception vectors that the kernel treats specially.
+inline constexpr uint64_t kNmi = 2;
 inline constexpr uint64_t kDoubleFault = 8;
+inline constexpr uint64_t kGeneralProtection = 13;
 inline constexpr uint64_t kPageFault = 14;
+inline constexpr uint64_t kMachineCheck = 18;
 
 // The system-call gate (ROADMAP 8.4, ARCHITECTURE.md §9): the only gate with
 // DPL 3, so the only vector that ring 3 may raise with INT. Every other INT

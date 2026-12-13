@@ -14,6 +14,25 @@ How a release image is made (ROADMAP 7.3), and the current release.
 | Tools | x86_64-elf-g++ 15.2.0, NASM 2.16.01, grub-mkrescue 2.12-1ubuntu7.3, xorriso 1.5.6, GNU tar 1.35 (from `BUILDINFO.txt`) |
 | Status | Generated, **not booted yet** on BIOS or UEFI; the boot tests have not been run; a second build to confirm reproducibility has not been made |
 
+## Development images (not releases)
+
+Phase demonstrations after 0.1.0 use development ISOs. They are `make iso`'s
+image built into their own directory under `build/dev/` (local only, not in
+git, never published), each with its own copy of `boot/grub.cfg` that shows a
+5-second menu and boots that phase's demonstration entry by default. They
+neither replace nor touch the 0.1.0 release directory, and each keeps its own
+`DEVINFO.txt`, `SHA256SUMS`, build log and the serial logs and screenshots of
+its boots.
+
+| Image | Built from | Default entry | Status |
+|---|---|---|---|
+| `build/dev/phase8.4/valkryie-phase8.4-dev.iso`, SHA-256 `5239cb97d0b9c7780abfbba1317c6599a035dbd68c3db43ed14210fc401ce7fa` | the Phase 8.1–8.4 working tree, committed unchanged afterwards | "VALKRYIE OS (ring 3 demo)", `ring3demo` | Booted twice on BIOS, 2026-12-12 (ROADMAP 8.4) |
+| `build/dev/phase8.5a/valkryie-phase8.5a-dev.iso`, SHA-256 `98df9d4dc79f720189bdf14ef896d8a3ce05b33e2a8cca722303d26f506261aa` (kernel `3e25fdf5f21a2e85fe3bdaa650a81ff2fd6a822b9dc8992c7aa2216ae3e50e9f`) | the Phase 8.5A working tree, committed unchanged afterwards (only the documents changed) | "VALKRYIE OS (system call demo)", `syscalldemo` | Booted on BIOS, 2026-12-13, run 2 (ROADMAP 8.5A). Run 1 used an earlier build of the same day (ISO `63a5afce…`, checksums in `SHA256SUMS-run1`), before the demonstration runner's log-ordering change |
+
+Both carry GRUB's BIOS and UEFI loaders, like the release; neither has been
+booted on UEFI. Rebuild one with `make iso ISO=<dir>/<name>.iso
+ISO_ROOT=<dir>/iso_root GRUB_CFG=<dir>/grub.cfg`.
+
 ## Prerequisites
 
 The build tools of [ENVIRONMENT.md](ENVIRONMENT.md), with the cross compiler on
@@ -60,7 +79,9 @@ in it:
 /boot/valkryie.elf        the kernel (Multiboot2)
 /boot/initrd.tar          the initrd: initrd/ as a USTAR archive
 /boot/grub/grub.cfg       boot/grub.cfg: "VALKRYIE OS", "VALKRYIE OS (text console)",
-                          and on UEFI "UEFI firmware settings"
+                          and on UEFI "UEFI firmware settings"; after 0.1.0 also
+                          "VALKRYIE OS (ring 3 demo)" (Phase 8.4) and
+                          "VALKRYIE OS (system call demo)" (Phase 8.5A)
 ```
 
 What `grub-mkrescue` adds, per GRUB platform installed: for `i386-pc`, GRUB's

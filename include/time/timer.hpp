@@ -25,6 +25,10 @@ void init();
 // kTickHz), so it does not drift by the rounding of the divisor.
 [[nodiscard]] uint64_t uptime_ms();
 
+// A number of ticks as milliseconds, at the same exact rate; 0 before init().
+// For tick counts kept elsewhere, such as a process's CPU time (ROADMAP 8.5A).
+[[nodiscard]] uint64_t ticks_to_ms(uint64_t count);
+
 // The programmed PIT divisor and the tick rate it gives, in millihertz.
 [[nodiscard]] uint32_t divisor();
 [[nodiscard]] uint64_t frequency_millihz();

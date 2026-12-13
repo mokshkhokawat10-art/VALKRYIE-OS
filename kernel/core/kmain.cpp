@@ -29,6 +29,7 @@
 #include "gui/desktop.hpp"
 #include "interrupts/idt.hpp"
 #include "interrupts/irq.hpp"
+#include "interrupts/syscall_entry.hpp"
 #include "interrupts/vectors.hpp"
 #include "memory/address.hpp"
 #include "memory/frame_bitmap.hpp"
@@ -45,6 +46,9 @@
 #include "process/user_mode.hpp"
 #include "services/services.hpp"
 #include "shell/shell.hpp"
+#include "syscall/abi.hpp"
+#include "syscall/demos.hpp"
+#include "syscall/syscall.hpp"
 #include "sys/system.hpp"
 #include "terminal/terminal.hpp"
 #include "time/timer.hpp"
@@ -332,12 +336,17 @@ void start_shell(bool keyboard_ok) {
     return false;
 }
 
-// The ring-3 demonstration (ROADMAP 8.4), only with "ring3demo" on the kernel
-// command line: two flat programs, each a process of its own. Without it
-// nothing runs in ring 3, and the boot is what it was.
+// The ring-3 demonstrations, each only with its word on the kernel command
+// line: "ring3demo" (ROADMAP 8.4), two flat programs, each a process of its
+// own; "syscalldemo" (8.5A), eight programs that use the system calls, run one
+// after another by the "syscall-demo" process. Without either nothing runs in
+// ring 3, and the boot is what it was.
 void start_user_demos() {
     if (command_line_has("ring3demo")) {
         valk::user::start_demos();
+    }
+    if (command_line_has("syscalldemo")) {
+        valk::syscall::start_demos();
     }
 }
 
@@ -623,12 +632,15 @@ extern "C" void kmain(uint32_t magic, uint32_t boot_info_phys) {
     services::register_programs(kPrograms);
     log::info("sched: round-robin, %u ms quantum; services ready", sched::kQuantumTicks * 1000 /
                                                                      timer::kTickHz);
-    // Ring 3 (ROADMAP 8.4): the handlers for a program's exceptions and for
-    // the system-call gate. Nothing runs in ring 3 unless something starts it.
+    // Ring 3 (ROADMAP 8.4): the handler for a program's exceptions. Then the
+    // system calls (8.5A): INT 0x80 and, where the CPU has it, SYSCALL. Nothing
+    // runs in ring 3 unless something starts it.
     user::init();
-    log::info("user: ring 3 ready; system calls through INT 0x%X, kernel stacks through the "
-              "TSS's RSP0",
-              intr::kSystemCall);
+    syscall::init();
+    log::info("user: ring 3 ready; %u system calls through INT 0x%X%s, kernel stacks through "
+              "the TSS's RSP0",
+              syscall::kCallCount, intr::kSystemCall,
+              intr::syscall_instruction_enabled() ? " and SYSCALL" : " (no SYSCALL in this CPU)");
 
     log::info("kmain: initialization complete");
     log::flush();

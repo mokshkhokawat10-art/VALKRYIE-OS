@@ -54,10 +54,14 @@ uint64_t ticks() {
 // ticks * divisor input cycles, at kInputFrequencyHz. The product overflows
 // after about 490 years of uptime.
 uint64_t uptime_ms() {
+    return ticks_to_ms(ticks());
+}
+
+uint64_t ticks_to_ms(uint64_t count) {
     if (!initialized) {
         return 0;
     }
-    return ticks() * pit_divisor * 1000 / pit::kInputFrequencyHz;
+    return count * pit_divisor * 1000 / pit::kInputFrequencyHz;
 }
 
 uint32_t divisor() {

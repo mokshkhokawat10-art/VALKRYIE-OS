@@ -65,7 +65,6 @@ constexpr lib::StringView kExceptionClasses[kExceptionCount] = {
 
 constexpr uint64_t kInvalidTss = 10;
 constexpr uint64_t kStackSegmentFault = 12;
-constexpr uint64_t kGeneralProtection = 13;
 constexpr uint64_t kNullPageEnd = 0x1000;  // accesses below this are null-pointer dereferences
 
 // How many exceptions have been entered. They all end in a panic, so a second

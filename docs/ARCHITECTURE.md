@@ -30,7 +30,7 @@ flowchart TB
     end
     subgraph KS["Kernel space: ring 0"]
         SVC["System services: shell, desktop session<br/>(prototype: run in ring 0 via the service API)"]
-        SYS["System call interface: int 0x80"]
+        SYS["System call interface: int 0x80 and SYSCALL"]
         subgraph CORE["Core kernel"]
             MM["Memory: PMM, VMM, heap"]
             INT["Interrupts: IDT, exceptions, IRQs"]
@@ -57,7 +57,7 @@ is `panic()` and `VALK_ASSERT` (§2): every layer may use them.
 |---|---|---|---|
 | Hardware abstraction | `include/arch/x86/` inline primitives, GDT/TSS, CR/MSR access | ✔ | ✔ |
 | Kernel space | `boot/`, `kernel/`, `drivers/`, `filesystem/`, `gui/` | ✔ | ✔ |
-| System calls | `int 0x80` gate (DPL 3), register ABI (§9) | service API only (direct calls); since 8.4 the gate, with `exit` only | ✔ |
+| System calls | `int 0x80` gate (DPL 3) and `SYSCALL`, register ABI (§9) | service API only (direct calls); the gate since 8.4; since 8.5A a dispatcher with six calls behind both entries, demonstrated 2026-12-13 by eight ring-3 programs | ✔ |
 | System services | shell (`userspace/shell`), desktop session | ring 0 | ring 3 |
 | User space | ELF64 processes with private address spaces | since 8.4: ring-3 flat programs on private address spaces, no ELF yet | ✔ |
 | Graphical interface | `gui/` compositor + desktop | ring 0 | compositor in kernel, apps in ring 3 |
@@ -71,15 +71,16 @@ is `panic()` and `VALK_ASSERT` (§2): every layer may use them.
 | `kernel/console/` | Text console and its screen backends: VGA text (2.2), framebuffer (3.3) (§7) |
 | `kernel/boot/` | Boot information: the Multiboot2 parser's kernel side (2.3, §3). The parser itself and the protocol constants are in `include/boot/` |
 | `kernel/terminal/` | The terminal, the kernel's line discipline: prompt, line editing and history on the console (3.5, 5.2, 5.4, §7). The line editor and the history are in `include/terminal/` |
-| `kernel/memory/` | PMM (4.1), VMM/paging (4.5), kernel heap (4.6), kernel image ranges, thread stacks (5.7), address spaces (8.2) (§4) |
+| `kernel/memory/` | PMM (4.1), VMM/paging (4.5), kernel heap (4.6), kernel image ranges, thread stacks (5.7), address spaces (8.2), checked copies to and from user memory (8.5A) (§4, §9) |
 | `kernel/time/` | The system tick on the PIT: ticks, uptime, `sleep_ms`, the scheduler's tick hook (4.2, §7) |
-| `kernel/interrupts/` | IDT, ISR stubs (NASM), exception handlers, PIC, IRQ dispatch; routing of ring-3 faults and `int 0x80` (8.4) |
-| `kernel/process/` | The process manager and its process control blocks (8.1), kernel threads, the round-robin scheduler, the context switch (NASM) (5.7, §6); ring 3: user context, fault and system-call handlers, flat-program loader (8.4, §9) |
+| `kernel/interrupts/` | IDT, ISR stubs (NASM), exception handlers, PIC, IRQ dispatch; routing of ring-3 faults and `int 0x80` (8.4); the `SYSCALL` entry stub (NASM) and its MSR setup (8.5A) |
+| `kernel/process/` | The process manager and its process control blocks (8.1), kernel threads, the round-robin scheduler, the context switch (NASM) (5.7, §6); ring 3: user context, fault handler, flat-program loader (8.4, §9) |
+| `kernel/syscall/` | The system-call layer (8.5A, §9): the frame adapter, the dispatcher table, the calls, the counters and the demonstration runner. The ABI is `include/syscall/abi.hpp` |
 | `kernel/services/` | The system service API's kernel side (5.1, §9): console, system, file and thread services |
 | `drivers/` | One subdirectory or file pair per device |
 | `filesystem/` | VFS, ramfs, initrd unpacking (5.5, §8). The path logic and the USTAR reader are constexpr headers in `include/fs/` |
 | `gui/` | Surfaces and drawing primitives, icons, font (8×16, 3.3), display (double buffering), window manager, terminal window, desktop (Day 6, §10) |
-| `userspace/` | Shell (`userspace/shell/`, 5.2–5.5) and the graphical applications `userspace/monitor/` and `userspace/about/` (6.7). May only include `include/sys/` (the service API) and the header-only `include/lib/` |
+| `userspace/` | Shell (`userspace/shell/`, 5.2–5.5) and the graphical applications `userspace/monitor/` and `userspace/about/` (6.7). May only include `include/sys/` (the service API) and the header-only `include/lib/`. `userspace/ring3/`: ring-3 programs in NASM that use only the system calls, the system-call demonstration (8.5A, §9); the kernel embeds them as data |
 | `initrd/` | The initrd's files; `make iso` packs them into a USTAR archive (§8) |
 | `include/` | Public cross-module headers: `arch/x86/`, `lib/` (freestanding utilities), `sys/` (service API), `memory/` (address types and `phys_to_virt()`, §4), other `<module>/` interfaces |
 | `linker/` | `kernel.ld` (memory layout and section rules) |
@@ -646,9 +647,11 @@ instructions are in `include/arch/x86/descriptors.hpp`.
 - The kernel selectors are the boot GDT's (`boot/boot.inc`), so whatever relies
   on them, the boot tests included, holds before and after the switch. Only
   the entry to ring 3 loads the user segments (CS `0x23`, SS `0x1B`, through
-  `iretq`, ROADMAP 8.4, §9). User data comes before user code
-  because `SYSRET` takes SS and CS from consecutive entries in that order. System
-  calls use `int 0x80` (§9), but the order keeps `SYSCALL` possible.
+  `iretq`, ROADMAP 8.4, §9; `SYSRET` since 8.5A). User data comes before user
+  code because `SYSRET` takes SS and CS from consecutive entries in that order,
+  and kernel data follows kernel code because `SYSCALL` takes CS and SS in that
+  order. `STAR` is built from these selectors and `static_assert`ed against
+  them (`kernel/interrupts/syscall_entry.cpp`, §9).
 - The table is in `.data`, in the higher half. It must be writable because `ltr`
   sets the busy bit in the TSS descriptor. The code and data descriptors have
   their accessed bits preset, so the CPU writes nothing else. Its higher-half
@@ -658,9 +661,14 @@ instructions are in `include/arch/x86/descriptors.hpp`.
   GS and SS with `0x10`, and loads the task register. It runs once: a second
   `ltr` of the busy descriptor would raise #GP, and a `VALK_ASSERT` stops a second call.
 - **TSS.** In long mode the TSS holds only stack pointers. IST1
-  (`gdt::kDoubleFaultIst`) points to the top of a 16 KiB stack in `.bss` for #DF.
-  RSP0 is the stack the CPU switches to for an interrupt, exception or system
-  call that arrives in ring 3. Since ROADMAP 8.4 the scheduler sets it to the
+  (`gdt::kDoubleFaultIst`) points to the top of a 16 KiB stack in `.bss` for #DF,
+  and since ROADMAP 8.5A IST2 (`gdt::kNmiIst`) and IST3
+  (`gdt::kMachineCheckIst`) to others for NMI and #MC, which can arrive in the
+  two places where the `SYSCALL` stub still runs on the program's RSP (§9).
+  RSP0 is the stack the CPU switches to for an interrupt,
+  exception or system call that arrives in ring 3; the `SYSCALL` stub, which
+  the CPU leaves on the user stack, loads the same value itself
+  (`gdt::kernel_stack_slot()`). Since ROADMAP 8.4 the scheduler sets it to the
   top of the next thread's kernel stack on every switch
   (`gdt::set_kernel_stack()`, §6), kernel threads included, so it always names
   the current thread's stack and never a freed one. A thread in ring 3 has
@@ -686,7 +694,7 @@ flowchart LR
 | 34 | Cascade (IRQ2) | Never raised by the PICs: an unexpected interrupt (2.7) |
 | 44 | PS/2 mouse (IRQ12) | Assemble packet, push event (P1) |
 | 39 / 47 | Spurious IRQ7/15 | Check the chip's ISR. Spurious: no EOI for IRQ7, EOI to the master only for IRQ15 (2.7) |
-| `0x80` | System call (`int 0x80` from ring 3, gate DPL 3, ROADMAP 8.4) | The ring-3 module's handler (§9); from ring 0, an unexpected interrupt |
+| `0x80` | System call (`int 0x80` from ring 3, gate DPL 3, ROADMAP 8.4); since 8.5A also the vector of the frame the `SYSCALL` stub builds | The syscall module's handler (§9); from ring 0, an unexpected interrupt |
 | 48–255 | Free | Unexpected interrupt, panic |
 
 - Handler rules: be short, never allocate, never block, communicate through ring buffers.
@@ -697,9 +705,11 @@ gate (the CPU clears IF on entry) through `gdt::kKernelCodeSelector`, with DPL 0
 to that vector's entry stub. The exception is the system-call gate,
 `intr::kSystemCall` (`0x80`), with DPL 3 since ROADMAP 8.4: the only vector
 ring 3 may raise with `INT`; an `INT` to any other gate is a #GP, so a program
-cannot fake an exception or an IRQ. `idt::init()` fills the table and loads IDTR right
-after `gdt::init()`; a `VALK_ASSERT` checks that order, because the #DF gate
-needs the TSS. Interrupts stay off until the scheduler starts at the end of
+cannot fake an exception or an IRQ. The #DF gate names IST1 and, since ROADMAP
+8.5A, the NMI gate IST2 and the #MC gate IST3; every other gate stays on the
+current stack (RSP0 from ring 3). `idt::init()` fills the table and loads IDTR right
+after `gdt::init()`; a `VALK_ASSERT` checks that order, because the IST gates
+need the TSS. Interrupts stay off until the scheduler starts at the end of
 `kmain` (`sched::run_idle()`, ROADMAP 5.7).
 
 - **Entry stubs** (`kernel/interrupts/isr_stubs.asm`, generated by `%rep`). Stub N
@@ -717,7 +727,9 @@ needs the TSS. Interrupts stay off until the scheduler starts at the end of
   the program (all but NMI, #DF, #MC, #VE, #HV, #VC, #SX and the reserved
   vectors) to the user exception handler, with CR2 for a #PF read first; and
   `int 0x80` from ring 3 to the system-call handler
-  (`include/interrupts/user_entry.hpp`; both are set by `user::init()`). These
+  (`include/interrupts/user_entry.hpp`; set by `user::init()` and, since
+  8.5A, `syscall::init()`). The `SYSCALL` stub enters the same dispatcher with
+  a frame of the same shape (§9). These
   bypass `handle_exception()`, so its count of exceptions, which makes a second
   one skip its report, counts only kernel exceptions. Hardware interrupts take
   the IRQ path unchanged, and the timer's preemption switches a ring-3 thread
@@ -1029,7 +1041,9 @@ stateDiagram-v2
     What the thread itself had allocated and not yet handed to an owner (a heap
     buffer, a half-made address space) leaks, since nothing records it. This is
     a cost of ending ring-0 code from outside. A ring-3 thread (8.4) is switched
-    out only in the kernel's entry path, holding nothing, so ending it leaks nothing.
+    out only in the kernel's entry path or inside a system call (8.5A). The
+    calls allocate nothing and keep their buffers on the kernel stack, so
+    ending it leaks nothing.
   - *Parents, zombies, orphans:* a child created with `m_parent_collects`
     becomes a zombie that keeps its exit status (`ExitInfo`: reason, code, CPU
     ticks, creation and exit ticks) until its parent takes it.
@@ -1325,9 +1339,10 @@ flowchart TB
 ## 9. User-space architecture
 
 - **Target (P2).** Ring-3 processes run static ELF64 binaries. Syscalls go through
-  `int 0x80`: the number in `rax`, arguments in `rdi, rsi, rdx, r10, r8, r9`, the
-  result in `rax` (negative values are errors). The initial set is `exit`, `read`,
-  `write`, `open`, `close`, `readdir`, `getpid`, `yield`, `sleep_ms`, `uptime`, `meminfo`.
+  `SYSCALL` or `int 0x80`: the number in `rax`, arguments in `rdi, rsi, rdx, r10, r8, r9`, the
+  result in `rax` (negative values are errors). The set grows from 8.5A's `exit`,
+  `write`, `getpid`, `yield`, `uptime` and `get_process_info` towards `read`,
+  `open`, `close`, `readdir`, `sleep_ms` and `meminfo`.
 - **Ring 3 (ROADMAP 8.4).** The foundation: `include/process/user_context.hpp`
   (the context), `include/process/user_mode.hpp` and
   `kernel/process/user_mode.cpp` (handlers, loader, demonstration),
@@ -1356,9 +1371,11 @@ flowchart TB
   - *Back into the kernel.* Only through the entry stubs, on the thread's
     kernel stack at RSP0 (§5): hardware interrupts (the timer preempts ring 3
     as it preempts ring 0, and the switch happens inside the kernel), the
-    program's exceptions, and `int 0x80`. The frame holds all 15 general
+    program's exceptions, `int 0x80`, and since 8.5A `SYSCALL`, whose stub
+    builds the same frame. The frame holds all 15 general
     registers and the user RIP, CS, RFLAGS, RSP and SS, and the return restores
-    them all; a system call changes only RAX. The kernel has no x87 or SSE
+    them all; a system call changes only RAX (and, through `SYSCALL`, RCX and
+    R11, as the instruction does). The kernel has no x87 or SSE
     state of its own (`-mgeneral-regs-only`), and saves none for programs.
   - *Memory protection.* A program's pages come from its own address space
     (8.2): code user, read and execute, never writable (it is copied in
@@ -1377,10 +1394,8 @@ flowchart TB
     process as `exit()` does, with `ExitReason::kFaulted` and exit code 128 +
     vector (`proc::fault_exit_code()`). The kernel goes on. An exception in
     ring 0, or NMI, #DF or #MC anywhere, still panics with its report.
-  - *System calls.* The gate is in place with one call: `exit` (RAX 0, the code
-    in RDI), which logs and calls `proc::exit()`. Any other number returns −1
-    (`user::kErrorNoSuchCall`) in RAX. The call table and the user-memory
-    checks that real calls need come with the system-call interface.
+  - *System calls.* 8.4 put in the gate with one call, `exit`. Since 8.5A
+    the system-call layer below owns them.
   - *Flat programs.* No ELF loader yet. `user::spawn_flat(FlatProgram)` loads
     position-dependent 64-bit code at `user::kCodeBase` (`0x400000`, up to 64
     KiB) in a new address space, maps a 16 KiB stack below `user::kStackTop`
@@ -1399,6 +1414,135 @@ flowchart TB
     (128 + 14); each program on its own PML4; the kernel and shell went on.
     Implemented above but not exercised yet: preemption of a ring-3 thread by
     the timer, `terminate()` of a ring-3 process, and exceptions other than #PF.
+- **System calls (ROADMAP 8.5A).** The kernel side of the system-call
+  interface, and a demonstration of it. Implemented, built with zero
+  warnings, and **demonstrated** on 2026-12-13 in QEMU (BIOS, `qemu64`) with
+  the Phase 8.5A development ISO: eight ring-3 programs used every call through
+  `SYSCALL`, five of them also through `int 0x80`, plus unknown numbers and
+  invalid buffers, and all ended as expected (evidence: ROADMAP 8.5A). Not
+  exercised: the list under *Safety notes and limitations* below and the
+  ROADMAP's 8.5A backlog.
+  - *Layers.* Ring 3 enters through either of two stubs, which build the same
+    `InterruptFrame` (vector `0x80`) and call `interrupt_dispatch()`. Its
+    system-call handler, the frame adapter in `kernel/syscall/syscall.cpp`,
+    copies RAX and the six argument registers into a `syscall::Request`,
+    enables interrupts, calls `syscall::dispatch()`, disables them and writes
+    the result to the frame's RAX. `dispatch()` (`kernel/syscall/dispatch.cpp`)
+    knows no registers, stub or frame: a number below `kCallCount` indexes a
+    constant table of the calls in `kernel/syscall/calls.cpp`, anything else is
+    `kErrorNoSuchCall`. Ring 3 reaches those six functions and nothing else.
+    `syscall::init()`, after `user::init()` in `kmain`, installs the handler
+    (taking it over from 8.4's ring-3 module) and then turns `SYSCALL` on.
+  - *Register convention* (`include/syscall/abi.hpp`, self-contained so that
+    programs can share it). RAX the number in, the result out; arguments
+    RDI, RSI, RDX, R10, R8, R9 (R10, because `SYSCALL` overwrites RCX). A result
+    ≥ 0 is the value, < 0 an error: −1 no such call (8.4's value, kept), −2
+    invalid argument, −3 bad address, −4 not permitted, −5 not found. Every
+    other register is preserved; `SYSCALL` clobbers RCX and R11, `int 0x80`
+    nothing.
+  - *Calls.*
+
+    | RAX | Call | Arguments | Result |
+    |---|---|---|---|
+    | 0 | `exit` | code (low 32 bits) | does not return; ends the caller's process (`proc::exit()`) and logs `user: process <pid> exits with code <code>` as 8.4 did |
+    | 1 | `write` | channel, buffer, length | bytes written, at most `kMaxWriteLength` (4096) per call; channel 1 (`kChannelConsole`, the kernel log's sinks) only |
+    | 2 | `getpid` | none | the caller's PID |
+    | 3 | `yield` | none | 0, after `sched::yield()` |
+    | 4 | `uptime` | none | milliseconds since the timer started |
+    | 5 | `get_process_info` | pid (0: self), buffer, size | 64, after a `ProcessRecord` is written: PID, parent, state, thread counts, children, CPU and start time in ms, name |
+
+    Every call acts on the caller's own process; `exit` takes no PID, so it
+    cannot end another process. `get_process_info` answers for the caller and
+    its children only (−4 for any other existing process) and copies no kernel
+    or physical address, no fault details and no memory figures. `write` shows
+    bytes other than printable ASCII, `\n` and `\t` as `?`, so a program cannot
+    send escape or control sequences to the terminal.
+  - *Privilege transitions.* `int 0x80` is 8.4's gate (§5). `SYSCALL`, where
+    CPUID 0x80000001 EDX bit 11 reports it, is set up by
+    `intr::enable_syscall_instruction()` (`kernel/interrupts/syscall_entry.cpp`):
+    `STAR` = kernel CS `0x08` in bits 47–32 (SS `0x10` follows) and `0x10` in
+    bits 63–48, so `SYSRET` loads SS `0x1B` and CS `0x23`, checked by
+    `static_assert` against the GDT; `LSTAR` = `syscall_entry`; `CSTAR` = a stub
+    that panics (no segment allows compatibility mode, so it cannot be
+    reached); `FMASK` clears IF, TF, DF, IOPL, NT, RF and AC; then `EFER.SCE`,
+    last. Without the CPUID bit `int 0x80` stays the only entry.
+    `syscall_entry` (`kernel/interrupts/syscall_entry.asm`) stores the user RSP
+    in a scratch quadword, loads RSP from the TSS's RSP0 (the stack an
+    interrupt from ring 3 gets) and pushes SS `0x1B`, the user RSP, R11 as
+    RFLAGS, CS `0x23`, RCX as RIP, error code 0, vector `0x80` and the 15
+    general registers. One CPU and IF = 0 make the single scratch safe; there
+    is no `SWAPGS`, since the kernel does not use GS. On the way back
+    `syscall_entry_dispatch()` picks `SYSRET` only for a frame with exactly the
+    user selectors, puts RIP in the frame's RCX and the RFLAGS for ring 3 in
+    its R11 (the program's status flags, TF, DF, NT, AC and ID; IF and bit 1
+    set; never IOPL, RF, VM, VIF or VIP), and the stub loads the user RSP with
+    interrupts off right before `sysretq`. Any other frame returns through
+    `interrupt_return`'s `iretq`. A RIP outside the lower canonical half,
+    which a real `SYSCALL` cannot produce, would make Intel's `SYSRET` raise #GP in
+    ring 0 on the program's stack; such a return ends the process as that #GP
+    instead.
+  - *User memory* (`include/memory/user_access.hpp`, `kernel/memory/`, since
+    only the memory module may turn integers into pointers). The kernel never
+    dereferences a user pointer. `vmm::copy_from_user()`, `copy_to_user()` and
+    `check_user_range()` first require the whole range in
+    [`kUserBase`, `kUserEnd`) without overflow (`mm::is_user_range()`), so no
+    kernel address passes. Then, page by page, they walk the caller's own
+    address space (`proc::current_address_space()`): every level present and
+    user, and writable for a write (`vmm::allows_user_access()`, shared with
+    8.4's entry check). They copy through the direct map to the frame that the
+    walk found. Each page's walk, checks and copy run under one
+    `InterruptGuard`, so the mapping cannot change in between. A failing page
+    ends the copy with a status (−3 to the program) and no fault. `write`
+    checks its whole range before writing anything and copies 128 bytes at a
+    time into a stack buffer.
+  - *Safety notes and limitations.* RSP holds the program's value for two
+    instructions after `SYSCALL` and one before `SYSRET`, with IF = 0. An
+    exception there would push its frame wherever the program pointed RSP:
+    NMI and #MC therefore have IST stacks of their own (IST2 and IST3, §5;
+    the kernel does not set CR4.MCE, but does not clear what the firmware or
+    GRUB left either); FMASK clears TF; the kernel gives ring 3 no access to
+    the debug registers, so no #DB can fire there. Both still panic. The kernel
+    never executes `SYSCALL`; nothing in it handles a call from ring 0. On
+    AMD CPUs `SYSRET` can leave SS's hidden attributes unusable, which matters
+    only for 32-bit code, and there is none. A system call runs with
+    interrupts on, may be preempted or block (`yield`), and keeps nothing
+    shared across those points (§6). Not yet: a user-mode wrapper library,
+    more calls, and tests beyond the demonstration (ROADMAP 8.5B).
+  - *Counters.* `syscall::stats()` counts every call as it arrives (interrupts
+    are still off in the handler), those that came through `SYSCALL`
+    (`intr::syscall_instruction_entries()`, counted in
+    `syscall_entry_dispatch()`), and the results −1, −3 and any other negative
+    one. Global, not per process. The demonstration runner logs them.
+  - *Demonstration* (`userspace/ring3/syscall_demos.asm`,
+    `kernel/syscall/demos.cpp`, `include/syscall/demos.hpp`). With
+    `syscalldemo` on the kernel command line (GRUB entry "VALKRYIE OS (system
+    call demo)"), `kmain` starts the `syscall-demo` process after the shell. Its
+    kernel thread runs eight flat programs one after another, each a process of
+    its own and its child, created with `m_parent_collects`. It polls
+    `proc::collect()` every 10 ms, and after `kDemoTimeoutMs` (5 s) terminates
+    the program, so one that hangs or faults ends only itself. It compares the
+    exit reason and code with the expected ones and logs one line per
+    program, a summary and the counters. It spawns each program and logs its
+    start line under one `InterruptGuard`, because the log writes a message in
+    pieces and the new program would otherwise print into the middle of it.
+    The programs are one NASM blob in the kernel's `.rodata`, between
+    `syscall_demos_start` and `syscall_demos_end`. They are position-independent
+    (strings and tables reached RIP-relative only; the object has no
+    relocations in that section), so `user::spawn_flat()` copies the whole blob
+    to `kCodeBase` and starts each at its own entry. Each builds its lines in a
+    buffer on its user stack, prints them with one `write()` each, and exits
+    with 0, or with −n after printing which check n failed:
+
+    | Program | Shows | Exit |
+    |---|---|---|
+    | `sc-getpid` | `getpid()` through both entries, equal and positive; `exit` through `int 0x80` | its PID, which the runner checks |
+    | `sc-write` | a line through each entry, each result equal to its length; length 0 → 0; channel 2 → −2 | 0 |
+    | `sc-uptime` | `uptime()`, advancing by at least 100 ms while it yields, never going back; both entries | 0 |
+    | `sc-yield` | 100 `yield()` calls, 50 per entry; before each, 12 (`SYSCALL`) or 14 (`int 0x80`) registers hold set values, checked after it; after `SYSCALL`, RCX = the return address and R11 = the RFLAGS in force | 0 |
+    | `sc-procinfo` | its own `ProcessRecord` (PID equal to `getpid()`, state running, one ring-3 thread, its name); refusals: the parent −4, 63 bytes −2, its code as buffer −3, PID 60000 −5, a PID above 32 bits −2 | 0 |
+    | `sc-exit` | `exit(42)` through `SYSCALL`; the code after it prints a failure, which must never appear | 42 |
+    | `sc-badcall` | numbers 6, 1000, `0x100000002`, `0x8000000000000001` and −1 through `SYSCALL`, 1000 through `int 0x80`: all −1 (no truncation to 32 bits) | 0 |
+    | `sc-badptr` | `write()` from the direct map, the kernel image, null, an unmapped user page, the end of its code pages into the next page, past `kUserEnd`, non-canonical, wrapping; kernel memory through `int 0x80`; `get_process_info()` into kernel memory: all −3 | 0 |
 - **Prototype.** The shell lives in `userspace/shell/`, is linked into the kernel and
   runs in ring 0. However, it may only use the **system service API**
   (`include/sys/`), which has the same signatures as the future syscall wrappers.

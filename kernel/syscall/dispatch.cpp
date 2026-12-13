@@ -1,0 +1,46 @@
+// The system-call dispatcher (ROADMAP 8.5A): a table from call number to
+// implementation. It knows no registers or entry instruction (syscall.hpp).
+
+#include <stdint.h>
+
+#include "calls.hpp"
+#include "syscall/abi.hpp"
+#include "syscall/syscall.hpp"
+
+namespace valk::syscall {
+
+namespace {
+
+using Handler = int64_t (*)(const calls::Arguments& args);
+
+// Indexed by Number. A number past the table is refused before the lookup, so
+// ring 3 can reach these functions and nothing else.
+constexpr Handler kHandlers[] = {
+    &calls::exit,              // Number::kExit
+    &calls::write,             // Number::kWrite
+    &calls::get_pid,           // Number::kGetPid
+    &calls::yield,             // Number::kYield
+    &calls::uptime,            // Number::kUptime
+    &calls::get_process_info,  // Number::kGetProcessInfo
+};
+
+static_assert(sizeof(kHandlers) / sizeof(kHandlers[0]) == kCallCount,
+              "one handler per Number, in Number order");
+static_assert(static_cast<uint64_t>(Number::kExit) == 0 &&
+                  static_cast<uint64_t>(Number::kWrite) == 1 &&
+                  static_cast<uint64_t>(Number::kGetPid) == 2 &&
+                  static_cast<uint64_t>(Number::kYield) == 3 &&
+                  static_cast<uint64_t>(Number::kUptime) == 4 &&
+                  static_cast<uint64_t>(Number::kGetProcessInfo) == 5,
+              "kHandlers is in Number order");
+
+}  // namespace
+
+int64_t dispatch(const Request& request) {
+    if (!is_call(request.m_number)) {
+        return kErrorNoSuchCall;
+    }
+    return kHandlers[request.m_number](request.m_args);
+}
+
+}  // namespace valk::syscall

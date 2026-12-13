@@ -20,10 +20,12 @@ static_assert(kKernelCodeSelector == 0x08 && kKernelDataSelector == 0x10,
 static_assert(arch::code_segment_64(Privilege::kKernel) == 0x00AF'9B00'0000'FFFF &&
                   arch::data_segment(Privilege::kKernel) == 0x00CF'9300'0000'FFFF,
               "the kernel code and data descriptors equal the boot GDT's");
-// SYSRET loads user SS and CS from consecutive entries, data first. Nothing
-// uses SYSCALL yet (system calls are int 0x80, ARCHITECTURE.md §9); this order
-// keeps it possible.
+// SYSRET loads user SS and CS from consecutive entries, data first, and
+// SYSCALL kernel CS and SS from consecutive entries, code first (ROADMAP 8.5A,
+// kernel/interrupts/syscall_entry.cpp checks the STAR value against these).
 static_assert(kUserCodeSelector == kUserDataSelector + 8, "user data right below user code");
+static_assert(kKernelDataSelector == kKernelCodeSelector + 8,
+              "kernel data right above kernel code");
 static_assert(kTssSelector == 0x28 && kEntryCount == 7);
 
 // The table is in .data, not .rodata: ltr writes the busy bit into the TSS
@@ -50,8 +52,10 @@ constexpr arch::TaskStateSegment initial_tss() {
 
 alignas(16) constinit arch::TaskStateSegment tss = initial_tss();
 
-// The #DF stack (IST1). In .bss.
+// The #DF stack (IST1), the NMI stack (IST2) and the #MC stack (IST3). In .bss.
 alignas(16) constinit char double_fault_stack[kInterruptStackSize] = {};
+alignas(16) constinit char nmi_stack[kInterruptStackSize] = {};
+alignas(16) constinit char machine_check_stack[kInterruptStackSize] = {};
 
 constinit bool loaded = false;
 
@@ -66,6 +70,9 @@ void init() {
     VALK_ASSERT(!loaded, "gdt: init() called twice");
 
     tss.m_ist[kDoubleFaultIst - 1] = address_of(double_fault_stack + sizeof(double_fault_stack));
+    tss.m_ist[kNmiIst - 1] = address_of(nmi_stack + sizeof(nmi_stack));
+    tss.m_ist[kMachineCheckIst - 1] =
+        address_of(machine_check_stack + sizeof(machine_check_stack));
 
     const arch::SystemSegmentDescriptor tss_entry =
         arch::tss_descriptor(address_of(&tss), sizeof(tss) - 1);
@@ -94,6 +101,11 @@ mm::VirtAddr double_fault_stack_top() {
 void set_kernel_stack(mm::VirtAddr top) {
     VALK_ASSERT((top.value() & 0xF) == 0, "gdt: kernel stack top not 16-byte aligned");
     tss.m_rsp[0] = top.value();
+}
+
+mm::VirtAddr kernel_stack_slot() {
+    // offsetof, not &tss.m_rsp[0]: the TSS is packed and RSP0 is not 8-byte aligned.
+    return mm::VirtAddr{address_of(&tss) + offsetof(arch::TaskStateSegment, m_rsp)};
 }
 
 }  // namespace valk::gdt

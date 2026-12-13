@@ -29,6 +29,12 @@ inline constexpr uint16_t kTssSelector = arch::selector(5, arch::Privilege::kKer
 // field (ROADMAP 2.6), and the CPU then switches to that stack whatever it was
 // running on; 0 in a gate means no switch.
 inline constexpr uint8_t kDoubleFaultIst = 1;  // #DF: a known-good stack after a stack fault
+// NMI and #MC (ROADMAP 8.5A): they can arrive at any instruction, also in the
+// SYSCALL stub's first and last instructions, where RSP is still the
+// program's. #MC needs CR4.MCE, which the kernel does not set but does not
+// clear either.
+inline constexpr uint8_t kNmiIst = 2;
+inline constexpr uint8_t kMachineCheckIst = 3;
 
 // Each IST stack's size; kernel stacks are 16 KiB (CLAUDE.md).
 inline constexpr size_t kInterruptStackSize = 16 * 1024;
@@ -54,5 +60,11 @@ void init();
 // starts at the top. In ring 0 the CPU does not use it: it stays on the
 // current stack, or on an IST stack. `top` must be 16-byte aligned.
 void set_kernel_stack(mm::VirtAddr top);
+
+// The address of the TSS's RSP0 field. The SYSCALL entry stub, which the CPU
+// leaves on the user stack, loads its stack pointer from there (ROADMAP 8.5A,
+// kernel/interrupts/syscall_entry.asm): the same stack an interrupt from ring 3
+// gets, kept current by set_kernel_stack().
+[[nodiscard]] mm::VirtAddr kernel_stack_slot();
 
 }  // namespace valk::gdt

@@ -54,4 +54,12 @@ struct CpuidRegisters {
     return (cpu_extended_features_edx() & kNoExecuteBit) != 0;
 }
 
+// True if the CPU supports SYSCALL and SYSRET in 64-bit mode: CPUID leaf
+// 0x80000001, EDX bit 11. Intel CPUs report the bit only when asked from
+// 64-bit mode, so it means nothing in the 32-bit bootstrap.
+[[nodiscard]] inline bool cpu_has_syscall() {
+    constexpr uint32_t kSyscallBit = uint32_t{1} << 11;
+    return (cpu_extended_features_edx() & kSyscallBit) != 0;
+}
+
 }  // namespace valk::arch

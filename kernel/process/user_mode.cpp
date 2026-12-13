@@ -17,9 +17,11 @@
 #include "memory/address_space.hpp"
 #include "memory/layout.hpp"
 #include "memory/phys_map.hpp"
+#include "memory/user_access.hpp"
 #include "memory/vmm.hpp"
 #include "process/user_context.hpp"
 #include "process_control_block.hpp"
+#include "syscall/abi.hpp"
 
 namespace valk::user {
 
@@ -39,27 +41,6 @@ static_assert(!is_valid_context(UserContext{mm::VirtAddr{mm::kKernelHalfBase},
               "a kernel entry point is refused");
 
 constinit bool initialized = false;
-
-// Whether every level of `walk` is present and lets ring 3 at the page, with
-// write access at every level if `write`, and no NX at any level if `execute`.
-[[nodiscard]] bool user_page(const vmm::Translation& walk, bool write, bool execute) {
-    if (!walk.m_mapped || walk.m_levels == 0) {
-        return false;
-    }
-    for (uint8_t level = 0; level < walk.m_levels; ++level) {
-        const uint64_t entry = walk.m_entries[level];
-        if ((entry & arch::kPtePresent) == 0 || (entry & arch::kPteUser) == 0) {
-            return false;
-        }
-        if (write && (entry & arch::kPteWritable) == 0) {
-            return false;
-        }
-        if (execute && (entry & arch::kPteNoExecute) != 0) {
-            return false;
-        }
-    }
-    return true;
-}
 
 // The page-fault error code, in words, for the report.
 void report_page_fault(uint64_t error_code, uint64_t address) {
@@ -105,20 +86,6 @@ void on_user_exception(intr::InterruptFrame& frame, uint64_t fault_address) {
     proc::detail::exit_on_fault(fault);
 }
 
-// A system call (intr::SystemCallHandler), on the calling thread's kernel
-// stack. The frame holds the caller's registers: the number in RAX, the result
-// goes back in RAX, and nothing else changes.
-void on_system_call(intr::InterruptFrame& frame) {
-    arch::enable_interrupts();
-    if (frame.m_rax == static_cast<uint64_t>(SystemCall::kExit)) {
-        const auto code = static_cast<int32_t>(static_cast<uint32_t>(frame.m_rdi));
-        log::info("user: process %u exits with code %d", proc::current_pid(), code);
-        proc::exit(code);
-    }
-    frame.m_rax = static_cast<uint64_t>(kErrorNoSuchCall);
-    arch::disable_interrupts();  // as the stub entered: the return pops the frame
-}
-
 // Copies `code` to `virt` in `space`, which maps it, through the direct map:
 // the user mapping of code is never writable, not even while it is loaded.
 [[nodiscard]] bool copy_into(const vmm::AddressSpace& space, uint64_t virt,
@@ -142,7 +109,7 @@ void on_system_call(intr::InterruptFrame& frame) {
 // The demonstration programs, machine code for kCodeBase.
 //
 // "ring3-exit": an unknown system call first, which must return
-// kErrorNoSuchCall in RAX, so the way back to ring 3 is used; then
+// syscall::kErrorNoSuchCall in RAX, so the way back to ring 3 is used; then
 // 10 + 9 + ... + 1 into EAX, through the user stack into RDI, and exit(55).
 // If the unknown call returned anything else, ud2 ends it as faulted.
 constexpr uint8_t kExitProgram[] = {
@@ -156,13 +123,13 @@ constexpr uint8_t kExitProgram[] = {
     0xE2, 0xFC,                    // 16 loop 0x14 (sum)       RCX 10 down to 1: EAX = 55
     0x50,                          // 18 push rax              into the user stack
     0x5F,                          // 19 pop rdi               the exit code
-    0x31, 0xC0,                    // 1A xor eax, eax          SystemCall::kExit
+    0x31, 0xC0,                    // 1A xor eax, eax          syscall::Number::kExit
     0xCD, 0x80,                    // 1C int 0x80              does not return
     0x0F, 0x0B,                    // 1E ud2                   (fail): #UD
 };
 static_assert(sizeof(kExitProgram) == 0x20, "the jump offsets assume this size");
-static_assert(intr::kSystemCall == 0x80 && static_cast<uint64_t>(SystemCall::kExit) == 0 &&
-                  kErrorNoSuchCall == -1,
+static_assert(intr::kSystemCall == 0x80 && static_cast<uint64_t>(syscall::Number::kExit) == 0 &&
+                  syscall::kErrorNoSuchCall == -1 && !syscall::is_call(1000),
               "kExitProgram encodes these values");
 
 constexpr uint8_t byte_of(uint64_t value, unsigned index) {
@@ -193,15 +160,16 @@ bool entry_is_mapped(const vmm::AddressSpace& space, const UserContext& context)
     // The first instruction's page, and the page that the first push writes.
     const vmm::Translation code = space.translate(context.m_rip);
     const vmm::Translation stack = space.translate(mm::VirtAddr{context.m_rsp.value() - 8});
-    return user_page(code, false, true) && user_page(stack, true, false);
+    return vmm::allows_user_access(code, vmm::kUserAccessExecute) &&
+           vmm::allows_user_access(stack, vmm::kUserAccessWrite);
 }
 
 void init() {
     VALK_ASSERT(!initialized, "user: init() called twice");
     VALK_ASSERT(gdt::ready() && idt::ready(), "user: init() before gdt::init() and idt::init()");
     VALK_ASSERT(!arch::interrupts_enabled(), "user: init() with interrupts on");
+    // System calls are the syscall module's (ROADMAP 8.5A): syscall::init().
     intr::set_user_exception_handler(&on_user_exception);
-    intr::set_system_call_handler(&on_system_call);
     initialized = true;
 }
 

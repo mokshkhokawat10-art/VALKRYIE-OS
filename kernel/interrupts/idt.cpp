@@ -25,7 +25,17 @@ void init() {
     VALK_ASSERT(gdt::ready(), "idt: init() before gdt::init()");
 
     for (size_t vector = 0; vector < intr::kVectorCount; ++vector) {
-        const uint8_t ist = vector == intr::kDoubleFault ? gdt::kDoubleFaultIst : 0;
+        // #DF, NMI and #MC on stacks of their own; NMI and #MC because they
+        // can arrive while the SYSCALL stub still runs on the program's stack
+        // (ROADMAP 8.5A).
+        uint8_t ist = 0;
+        if (vector == intr::kDoubleFault) {
+            ist = gdt::kDoubleFaultIst;
+        } else if (vector == intr::kNmi) {
+            ist = gdt::kNmiIst;
+        } else if (vector == intr::kMachineCheck) {
+            ist = gdt::kMachineCheckIst;
+        }
         // Only the system-call gate lets ring 3 raise its vector with INT
         // (ROADMAP 8.4). An INT from ring 3 to any other gate is a #GP, so a
         // program cannot fake an exception or an IRQ. Hardware interrupts and
