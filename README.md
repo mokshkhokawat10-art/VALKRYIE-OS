@@ -30,6 +30,7 @@ Version **0.1.0**, the result of a seven-day prototype sprint
 | Phase 8.5A: kernel system-call infrastructure (dispatcher; `exit`, `write`, `getpid`, `yield`, `uptime`, `get_process_info`; checked user-memory copies; `SYSCALL`/`SYSRET` beside `int 0x80`) | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-13. **Demonstrated** 2026-12-13 in QEMU with the Phase 8.5A development ISO (below): eight ring-3 programs used every call through `SYSCALL` and `int 0x80`, and unknown numbers and invalid pointers were refused. Not exercised: the boot and compile-time test suites, `SYSCALL` on a CPU without it, multi-threaded `exit`. Design: [ARCHITECTURE.md §9](docs/ARCHITECTURE.md) |
 | Phase 8.5B: user-space system-call library (C++ wrappers, `Result`/`Error`, process information, `print`/`println`, start-up and exit runtime, separate user build) and eight C++ applications, demo behind `userlibdemo` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-13. **Demonstrated** 2026-12-13 in QEMU with the Phase 8.5B development ISO (below): all eight applications ended as expected, every call through the library. Not exercised: the boot and compile-time test suites, the library's rarer error paths, UEFI. Design: [ARCHITECTURE.md §9](docs/ARCHITECTURE.md) |
 | Phase 8.6: ELF64 executable loader (static ET_EXEC files from the file system into processes of their own: checks, per-segment permissions, W^X, zero-filled .bss, user stack with a guard) and four ELF programs in the initrd's `/bin`, demo behind `elfdemo` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-13. **Demonstrated** 2026-12-13 in QEMU with the Phase 8.6 development ISO (below): 31 of 31 checks in each of three boots; 23 bad files and paths refused with no memory left behind; the four programs loaded, ran and exited as expected. Not exercised: the boot and compile-time test suites, the loader's out-of-memory clean-up, UEFI. Design: [ARCHITECTURE.md §9](docs/ARCHITECTURE.md) |
+| Phase 9.1: block device subsystem (generic `BlockDevice` interface with checked requests, device registry with stable ids, RAM-backed device, `fs::Volume` boundary for future file systems), demo behind `blkdemo` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-13. **Demonstrated** 2026-12-13 in QEMU with the Phase 9.1 development ISO (below): 69 of 69 checks in each of two boots. No hardware storage driver yet; nothing persists. Not exercised: the boot and compile-time test suites, UEFI. Design: [ARCHITECTURE.md §7, §8](docs/ARCHITECTURE.md) |
 
 "Not run" and "not verified" are literal: the boot test suite (`make test`), a
 UEFI boot and the systematic checks of Days 3–8 are in the verification backlog
@@ -188,6 +189,54 @@ boots "VALKRYIE OS (ELF demo)" (`elfdemo`) by default. Three boots in QEMU
 
 Evidence: [docs/ROADMAP.md](docs/ROADMAP.md), task 8.6.
 
+### Block device demonstration (Phase 9.1 development image, after 0.1.0)
+
+Phase 9.1 adds the block device subsystem, the base for persistent file
+systems:
+
+- **Interface** (`include/drivers/block_device.hpp`): a device is an array of
+  512- to 4096-byte sectors with a 64-bit LBA. `init()`, `read()`, `write()` and
+  `flush()` are the same for every backend and check each request before the
+  backend sees it: the device is up, a write does not go to a read-only
+  device, the sectors lie inside the device (no overflow), at most 128 sectors,
+  and the buffer is exactly `count × sector size` bytes of kernel memory that
+  does not wrap. Kinds and capabilities are already defined for ATA/IDE,
+  AHCI/SATA and VirtIO block drivers to come.
+- **Registry** (`include/storage/registry.hpp`): a fixed table of 8 devices.
+  It initializes each device, refuses duplicates and devices whose init fails,
+  and names them `ram0`, `ram1`, … with ids that are never reused during a boot.
+  Lookup by id or name, enumeration in id order, and `open()`/`close()`, so an
+  open device cannot be unregistered.
+- **RAM disk** (`include/drivers/ram_disk.hpp`): a backend over memory the
+  kernel provides, read-write or read-only. `storage::create_ram_disk()` makes
+  zero-filled disks in the kernel heap.
+- **Volume** (`include/fs/volume.hpp`): what a future disk file system will see
+  of its device. It offers whole sectors, plus bytes at any offset through a
+  caller-provided scratch sector. The VFS itself is unchanged.
+
+The development ISO `build/dev/phase9.1/valkryie-phase9.1-dev.iso` (local
+only, not a release) boots "VALKRYIE OS (block device demo)" (`blkdemo`) by
+default. Two boots in QEMU (BIOS, `qemu64`) each ended with
+`blk-demo: all 69 checks passed`:
+
+- A 1 MiB RAM disk (`ram0`) and a read-only disk over a prepared 8 KiB image
+  with 4096-byte sectors (`ram1`) registered. Five disks with bad geometry or
+  no storage, and a second registration of `ram1`, were refused. Enumeration
+  and lookups by id and name worked.
+- Sectors written and read back byte for byte, including the last sector.
+- 17 invalid requests refused with the expected reason: past the end,
+  crossing the end, an LBA that overflows, zero or 129 sectors, wrong buffer
+  sizes, null, user-space and wrapping buffers, a buffer inside the disk's own
+  storage, and writes to the read-only disk. None changed the buffer, the guard
+  bytes around it or the disks.
+- Byte I/O through a volume across sector boundaries, range checks, and
+  unregistration refused while the volume was open.
+- After the disks were removed, their ids and names were not reused. Every
+  frame and heap block came back; afterwards QEMU still reported the machine
+  running, and a screendump showed the desktop.
+
+Evidence: [docs/ROADMAP.md](docs/ROADMAP.md), task 9.1.
+
 ## Features
 
 | Area | What there is |
@@ -198,6 +247,7 @@ Evidence: [docs/ROADMAP.md](docs/ROADMAP.md), task 8.6.
 | Threads | Kernel threads, preemptive round-robin scheduler (10 ms), sleeping, wait queues with timeouts |
 | Drivers | Serial COM1 (kernel log), VGA text, linear framebuffer, PS/2 keyboard and mouse, CMOS RTC, reboot and power off |
 | Files | VFS with an in-memory filesystem, filled at boot from an initrd (USTAR) |
+| Storage | Block device interface with checked sector requests, a device registry, RAM disks, volumes for future disk file systems (Phase 9.1; no disk driver yet) |
 | Shell | Line editing and history; `help`, `clear`, `echo`, `version`, `meminfo`, `uptime`, `date`, `cpuinfo`, `ps`, `programs`, `run`, `sleep`, `ls`, `cat`, `pwd`, `cd`, `mkdir`, `touch`, `reboot`, `shutdown` |
 | Desktop | Double-buffered compositor with dirty rectangles; window manager (move, resize, minimize, maximize, close, focus, Alt+Tab); wallpaper, icons, taskbar with clock and CPU/RAM use, start menu; resizable terminal window with a blinking cursor; System Monitor and About applications |
 
@@ -270,7 +320,7 @@ tour: [docs/DEMO.md](docs/DEMO.md).
   shell, System Monitor); UEFI boot, the boot test suite and the other features are
   not verified. Of Phase 8, only the ring 3 (8.4), system call (8.5A),
   user library (8.5B) and ELF loader (8.6) demonstration paths have been
-  exercised (see Status).
+  exercised, and of Phase 9 the block device demonstration (9.1) (see Status).
 - Seen in the Phase 8 demonstrations, not fixed: log lines from
   two threads can interleave in the middle of a line, and the shell redraws its
   input line and output at its first prompt's row, over messages printed after
@@ -292,6 +342,11 @@ tour: [docs/DEMO.md](docs/DEMO.md).
   fixed 64 KiB stack; files up to 4 MiB, read whole into memory first.
 - One CPU; no APIC, ACPI, USB, disks, networking or sound.
 - Files live in memory only and are lost at reboot.
+- Block devices (Phase 9.1) are RAM disks only, made by the demonstration. No
+  driver reaches a real disk (ATA, AHCI and VirtIO are prepared, not written),
+  no file system runs on a block device yet, and no shell command or system call
+  reaches them. Requests are synchronous and polled, with one user at a time
+  per device.
 - RAM and framebuffers above 4 GiB are not used; the kernel is fixed at 1 MiB
   physical. UEFI runtime services are not used (power off uses QEMU's ports).
 - The terminal window can be resized but not closed, and does not re-wrap lines
@@ -305,17 +360,20 @@ tour: [docs/DEMO.md](docs/DEMO.md).
 VALKRYIE/
 ├── boot/            Multiboot2 header, 32-bit entry, long-mode switch, grub.cfg
 ├── kernel/          core (kmain, log, panic, GDT), memory, interrupts, process,
-│                    syscall, exec (ELF loader), boot info, console, terminal, time,
-│                    services (system service API)
-├── drivers/         serial, VGA, framebuffer, PS/2 keyboard and mouse, PIT, RTC, power
-├── filesystem/      VFS, ramfs, initrd
+│                    syscall, exec (ELF loader), storage (block device registry,
+│                    RAM disks), boot info, console, terminal, time, services
+│                    (system service API)
+├── drivers/         serial, VGA, framebuffer, PS/2 keyboard and mouse, PIT, RTC, power,
+│                    block (block device interface, RAM disk)
+├── filesystem/      VFS, ramfs, initrd, volumes (block devices for file systems)
 ├── gui/             surfaces, display, window manager, desktop, terminal window
 ├── userspace/       shell, System Monitor, About (system service API only);
 │                    ring3/ (8.5A demo programs), lib/ (ring-3 user-space library),
 │                    apps/ (ring-3 C++ applications), programs/ (ELF executables
 │                    for the initrd's /bin)
 ├── include/         headers (arch, lib, sys = the service API, user = the
-│                    ring-3 library, exec = the ELF format and loader, subsystems)
+│                    ring-3 library, exec = the ELF format and loader, storage =
+│                    the block device registry, subsystems)
 ├── initrd/          files packed into the initrd (plus bin/, built)
 ├── release/         files copied into release builds
 ├── linker/          kernel.ld, user.ld (ring-3 applications), user_elf.ld (ELF
@@ -339,7 +397,8 @@ VALKRYIE/
 ## Future objectives
 
 Ring-3 processes with system calls and an ELF loader, per-process address spaces,
-persistent storage (ATA + FAT), APIC and SMP, and eventually networking.
+persistent storage (disk drivers under the Phase 9.1 block layer, then a FAT
+file system on a volume), APIC and SMP, and eventually networking.
 
 ## License
 

@@ -35,10 +35,11 @@ flowchart TB
             MM["Memory: PMM, VMM, heap"]
             INT["Interrupts: IDT, exceptions, IRQs"]
             PROC["Processes: tasks, scheduler"]
-            VFS["VFS + ramfs"]
+            VFS["VFS + ramfs; volumes (9.1)"]
+            STO["Storage: block device registry (9.1)"]
             GFX["Graphics: compositor, window manager"]
         end
-        DRV["Device drivers: serial, VGA, framebuffer,<br/>PS/2 keyboard and mouse, PIT, RTC"]
+        DRV["Device drivers: serial, VGA, framebuffer,<br/>PS/2 keyboard and mouse, PIT, RTC;<br/>block devices: RAM disk (9.1)"]
         HAL["Hardware abstraction, arch x86:<br/>CPU control, port I/O, MSRs, GDT/TSS, paging primitives"]
     end
     HW["Hardware: QEMU x86_64 machine"]
@@ -77,13 +78,14 @@ is `panic()` and `VALK_ASSERT` (§2): every layer may use them.
 | `kernel/process/` | The process manager and its process control blocks (8.1), kernel threads, the round-robin scheduler, the context switch (NASM) (5.7, §6); ring 3: user context, fault handler, flat-program loader (8.4, §9), the table of applications embedded in the kernel image (8.5B, §9) |
 | `kernel/syscall/` | The system-call layer (8.5A, §9): the frame adapter, the dispatcher table, the calls, the counters and the demonstration runners (8.5A, 8.5B). The ABI is `include/syscall/abi.hpp` |
 | `kernel/exec/` | The ELF loader (8.6, §9): executables from the VFS into processes of their own, its compile-time checks and its demonstration runner. The parser is the constexpr `include/exec/elf.hpp` |
+| `kernel/storage/` | The block device registry, the RAM disk factory and the block device demonstration runner (9.1, §7). Interfaces in `include/storage/` |
 | `kernel/services/` | The system service API's kernel side (5.1, §9): console, system, file and thread services |
-| `drivers/` | One subdirectory or file pair per device |
-| `filesystem/` | VFS, ramfs, initrd unpacking (5.5, §8). The path logic and the USTAR reader are constexpr headers in `include/fs/` |
+| `drivers/` | One subdirectory or file pair per device. `drivers/block/` (9.1, §7): the block device interface's common checks, the RAM disk and the request checks' `static_assert`s |
+| `filesystem/` | VFS, ramfs, initrd unpacking (5.5, §8); volumes, the file systems' view of a block device (9.1, §8). The path logic and the USTAR reader are constexpr headers in `include/fs/` |
 | `gui/` | Surfaces and drawing primitives, icons, font (8×16, 3.3), display (double buffering), window manager, terminal window, desktop (Day 6, §10) |
 | `userspace/` | Shell (`userspace/shell/`, 5.2–5.5) and the graphical applications `userspace/monitor/` and `userspace/about/` (6.7). May only include `include/sys/` (the service API) and the header-only `include/lib/`. `userspace/ring3/`: ring-3 programs in NASM that use only the system calls, the system-call demonstration (8.5A, §9); the kernel embeds them as data. `userspace/lib/` and `userspace/apps/` (8.5B, §9): the ring-3 user-space library and the C++ applications built on it, compiled and linked apart from the kernel (never in its sources), which embeds the applications' flat binaries. `userspace/programs/` (8.6, §9): standalone ELF64 programs on the same library, linked by `linker/user_elf.ld` and stored in the initrd's `/bin`, never in the kernel image |
 | `initrd/` | The initrd's files; `make iso` packs them, with the ELF programs as `bin/` (8.6), into a USTAR archive (§8) |
-| `include/` | Public cross-module headers: `arch/x86/`, `lib/` (freestanding utilities), `sys/` (service API), `memory/` (address types and `phys_to_virt()`, §4), `user/` (the ring-3 user-space library, 8.5B, §9), `exec/` (the ELF format and loader, 8.6, §9), other `<module>/` interfaces |
+| `include/` | Public cross-module headers: `arch/x86/`, `lib/` (freestanding utilities), `sys/` (service API), `memory/` (address types and `phys_to_virt()`, §4), `user/` (the ring-3 user-space library, 8.5B, §9), `exec/` (the ELF format and loader, 8.6, §9), `storage/` (the block device registry and RAM disk factory, 9.1, §7), other `<module>/` interfaces; the block device interface and the RAM disk are driver interfaces in `drivers/` (9.1, §7) |
 | `linker/` | `kernel.ld` (memory layout and section rules); `user.ld` (a ring-3 application's flat layout, 8.5B, §9); `user_elf.ld` (a ring-3 ELF executable's segments, 8.6, §9) |
 | `tests/` | Host unit tests (`tests/unit/`), compile-time tests (`tests/compile/`) and QEMU boot tests (`tests/boot/`) |
 
@@ -356,7 +358,7 @@ Day 7 (ROADMAP 7.1) completes the order without moving any step. Final order, as
 | 8 | PMM, VMM, heap | panic: no kernel without memory |
 | 9 | PIT on IRQ0 | — |
 | 10 | PS/2 keyboard on IRQ1 (the handler wakes the line readers and the desktop) | warning; no shell |
-| 11 | Root ramfs + initrd | warning without a module; panic without memory |
+| 11 | Block device registry (9.1, §7; empty: no storage driver yet), then the root ramfs + initrd | registry: — ; ramfs: warning without a module, panic without memory |
 | 12 | RTC | warning |
 | 13 | Process table with process 0 (8.1), scheduler, services, program registry (the shell's `run`) | — |
 | — | `kmain: initialization complete`, `qemu_debug_exit()` (the boot tests end here) | — |
@@ -1130,7 +1132,8 @@ flowchart LR
 | PS/2 mouse | 8042 second port (`0xD4` prefix), IRQ12 | Port test and enable, defaults, IntelliMouse wheel detection, 100 samples/s; IRQ12 handler queues bytes, `poll()` decodes 3- or 4-byte packets → `MouseEvent` (`drivers/ps2/ps2_mouse.cpp`) | P1 · Day 6 (6.6) |
 | CMOS RTC | `0x70/0x71` | Polled. Each register read with interrupts off and NMI masked (bit 7 of `0x70`); waits out update-in-progress (bounded); reads until two agree; BCD or binary, 12/24 h, century register `0x32` (`drivers/rtc/`) | P1 · Day 5 (5.6) |
 | Power control | 8042 `0x64`; emulator ports `0x604`, `0xB004`, `0x4004` | Reset: 8042 pulse `0xFE`, then a triple fault. Power-off: the QEMU, Bochs and VirtualBox ports only; real ACPI is P2 (`drivers/power/`) | P0 · Day 5 (5.3) |
-| ATA PIO | `0x1F0` | Polled block reads | P2 |
+| RAM disk | Kernel memory | A block device over memory core provides; memory copies within checked bounds (`drivers/block/ram_disk.cpp`, below) | P2 · 9.1 |
+| ATA PIO | `0x1F0` | Polled sector reads and writes behind the block device interface (below); not written yet | P2 |
 | QEMU debug exit | `isa-debug-exit` at `0xF4` | Test harness only | P0 · Day 1 |
 
 **Kernel log (ROADMAP 2.1).** The log (`include/core/log.hpp`, `kernel/core/log.cpp`)
@@ -1305,7 +1308,138 @@ draft and comes back after the newest entry.
 
 Interfaces: a **character sink** (`write(bytes)`) for serial and the consoles; an
 **input event stream** (`drivers::KeyEvent`, `drivers::MouseEvent`) shared by
-the terminal and the GUI; a **block device** (`read_blocks`, P2).
+the terminal and the GUI; a **block device** (`drivers::block::BlockDevice`,
+ROADMAP 9.1, below).
+
+### Block devices (ROADMAP 9.1)
+
+```mermaid
+flowchart TB
+    FS["File systems to come (FAT, ...)"] -.-> VOL
+    VOL["fs::Volume: sectors, and bytes through a scratch sector"] --> REG
+    DEMO["blk-demo (blkdemo)"] --> REG
+    FACT["storage::create_ram_disk(): heap memory"] --> REG
+    REG["storage registry: ids, names, open/close"] --> BD
+    BD["drivers::block::BlockDevice: checked init/read/write/flush"] --> RAM["RamDisk"]
+    BD -. "to come" .-> ATA["ATA/IDE PIO"] & AHCI["AHCI/SATA"] & VIO["VirtIO block"]
+```
+
+The block layer spans three layers, each depending only on the one below:
+file systems (`fs::Volume`, `include/fs/volume.hpp`, `filesystem/volume.cpp`,
+§8) → core (`valk::storage`: the registry and the RAM disk factory,
+`include/storage/`, `kernel/storage/`) → drivers (`valk::drivers::block`: the
+interface and the RAM disk, `include/drivers/block_device.hpp`,
+`include/drivers/ram_disk.hpp`, `drivers/block/`). Nothing in it allocates on an
+I/O path.
+
+- **Device model.** A device is an array of equal-sized sectors addressed by a
+  64-bit LBA. `Geometry`: a sector size that is a power of two from 512 to 4096
+  bytes (ATA and VirtIO use 512, 4Kn disks 4096), and 1 to 2^48 sectors (LBA48's
+  limit, so a byte offset stays below 2^60). `Info` adds the `Kind` (`kRam`,
+  `kAtaPio`, `kAhci`, `kVirtio`: the families the interface is designed for; only
+  the RAM disk has a driver), a static model string, and `Capabilities`, a bit
+  set: read, write (without it the device is read-only), flush (a write cache),
+  removable, DMA, interrupt-driven. Byte counts are shifts by the sector size's
+  log2 (`sector_shift()`), never divisions.
+- **One set of checks for every backend.** `BlockDevice`'s public `init()`,
+  `read()`, `write()` and `flush()` are not virtual. They call the backend's
+  private hooks (`do_init`, `do_read`, `do_write`, `do_flush`, `do_present`,
+  `do_accepts_buffer`) only after checking, in this order: the device is
+  initialized (`kNotInitialized`) and present (`kOffline`); a write is not aimed
+  at a read-only device (`kReadOnly`); the count is 1 to `kMaxRequestSectors` =
+  128 (`kZeroCount`, `kTooManySectors`: at most 512 KiB per call, which bounds a
+  call's time and a DMA backend's bounce buffer); the sectors lie in the device
+  (`kOutOfRange`, computed as `count > sector_count - lba`, so `lba + count`
+  never overflows); the buffer is exactly `count << shift` bytes
+  (`kBadBufferSize`: a byte count passed as a sector count is caught); and the
+  buffer is not null, lies in the kernel half and does not wrap past 2^64
+  (`mm::is_kernel_range()`), and the backend accepts it (`kBadBuffer`). The
+  range and size rules are the constexpr `check_request()`, checked at compile
+  time by `drivers/block/request_checks.cpp` (built by `make`). A backend can
+  therefore never be handed a request that reaches outside its device or
+  outside the caller's buffer, and the RAM disk asserts it (`VALK_ASSERT`).
+  Every device counts reads, writes, sectors, refusals and backend errors
+  (`Stats`).
+- **What the checks cannot see.** A `lib::Span` that lies about its size is
+  the caller's broken contract. A read into read-only kernel memory (.text,
+  .rodata) faults on the kernel's page tables (§4) and panics; it does not
+  corrupt anything. Ring-3 data never reaches a device directly: a system call
+  that offers block I/O will copy through `memory/user_access.hpp` into a
+  kernel buffer, which is why user-half addresses are refused outright.
+- **Errors.** `drivers::block::Status` for devices (above, plus `kNotPresent`,
+  `kBadGeometry`, `kIoError`, `kTimeout` for hardware); `storage::Status` for the
+  registry and the factory. A bad request is a status, never a panic; panics are
+  for broken invariants only (a backend handed an unchecked request, `close()`
+  without `open()`). `init()` refuses a geometry the checks cannot work with
+  even when a backend reports it (`kBadGeometry`).
+- **Registry** (`kernel/storage/registry.cpp`). A fixed table of
+  `kMaxDevices` = 8 slots, guarded with interrupts off (§2). `register_device()`
+  reserves a slot (refusing a device object that is registered, or being
+  registered, with `kAlreadyRegistered`, or `kFull`), runs the device's `init()`
+  with interrupts as the caller had them (a hardware probe may wait), then
+  either frees the slot (`kInitFailed`, the device's status returned and logged
+  as a warning; no id used) or assigns the next **id** (1, 2, 3, … never reused
+  during a boot, so an old id finds nothing instead of another device) and a
+  **name** from the kind's prefix and a per-kind counter, also never reused
+  (`ram0`, `ram1`, later `ata0`, `sata0`, `vblk0`), and logs the device. Users
+  find devices with `lookup()` by id or name and `device_at()` in id order
+  (copies of the entry), and get one for I/O with `open()`, paired with
+  `close()`. An open device cannot be unregistered (`kBusy`), so a user's
+  pointer stays valid; `unregister_device()` is for a driver whose device went
+  and for the owner of a RAM disk. The device object belongs to its driver.
+- **RAM disk** (`drivers/block/ram_disk.cpp`). A `RamDisk` serves sectors from
+  a `lib::Span<uint8_t>` of kernel memory given at construction, read-write or
+  read-only. Like any driver it does not allocate or translate addresses: core
+  hands it mapped memory. `do_init()` checks the sector size, a whole number of
+  sectors (at least one) and that the memory is in the kernel half; transfers
+  are `memcpy` within the checked range; a buffer overlapping the disk's own
+  storage is refused, so a disk is never copied onto itself. The factory
+  (`kernel/storage/ram_disks.cpp`) makes zero-filled, writable disks of up to
+  16 MiB in the kernel heap (page-aligned; at most 4), registers them and frees
+  them in `destroy_ram_disk()` (`kBusy` while open; `kNotFound` for disks it did
+  not make). A read-only `RamDisk` over an existing image needs no factory: a
+  disk image loaded by GRUB as a module could become one, through
+  `phys_to_virt()`, for a file system to mount.
+- **Concurrency.** Requests are synchronous: a call returns when the transfer
+  is over. The registry is safe from any thread; a device is used by one
+  thread at a time (no per-device lock yet, see below).
+- **Demonstration** (`kernel/storage/demos.cpp`, ROADMAP 9.1). With `blkdemo`
+  (GRUB entry "VALKRYIE OS (block device demo)") kmain starts the `blk-demo`
+  process, which exercises all of the above through the public interfaces
+  (`include/storage/demos.hpp` lists the steps) and checks that every frame and
+  heap block comes back. Without `blkdemo` no block device exists.
+
+**Drivers to come** plug in without changing the interface or the registry: a
+driver implements the hooks for each device it finds and calls
+`register_device()`.
+
+- **ATA/IDE PIO** (`drivers/ata/`, kind `kAtaPio`). `do_init()`: probe the
+  channel (a floating bus reads `0xFF`: `kNotPresent`), `IDENTIFY DEVICE`, take
+  the model string and the LBA28 or LBA48 sector count, 512-byte sectors.
+  `do_read()`/`do_write()`: per sector, program the task file and move 256 words
+  through the data port, polling BSY/DRQ with a bound (`kTimeout`) and ERR
+  (`kIoError`); a write ends with `CACHE FLUSH` in `do_flush()`
+  (`kCapabilityFlush`). One device per drive found (ata0–ata3).
+- **AHCI/SATA** (kind `kAhci`) and **VirtIO block** (kind `kVirtio`) need PCI
+  enumeration first (not yet). Core maps their registers through
+  `phys_to_virt()` and hands them over, as for the framebuffer; each port or
+  queue becomes one device.
+- **DMA** (`kCapabilityDma`). A caller's buffer is only virtually contiguous.
+  A DMA backend allocates, in `do_init()`, a physically contiguous bounce
+  buffer of `kMaxRequestSectors` sectors from the PMM (`pmm::alloc_frames()`,
+  below 4 GiB), and copies through it, so its I/O path still allocates
+  nothing; direct DMA into the caller's pages can come later as an
+  optimization.
+- **Interrupt-driven completion** (`kCapabilityInterrupts`). The calling thread
+  sleeps on a wait queue until the device's IRQ completes the request; the
+  handler only records the completion and wakes it (no heap, no blocking in
+  interrupt context). The interface stays synchronous. Such a driver adds a
+  sleeping per-device lock around its hooks, which is when devices become safe
+  for several threads.
+- **Several devices and partitions.** The registry holds 8 devices of any
+  kinds. Partitions (MBR/GPT) are planned as block devices that forward to a
+  range of a parent device with an LBA offset, registered under names such as
+  `ata0p1`, so file systems see them like any device.
 
 ## 8. Filesystem architecture
 
@@ -1314,7 +1448,8 @@ flowchart TB
     SH["Shell: ls, cat"] --> VFS["VFS: path lookup, node ops"]
     VFS --> RAM["ramfs: in-memory tree"]
     INITRD["initrd.tar: Multiboot2 module"] -- "unpacked at boot" --> RAM
-    VFS -. "P2" .-> FAT["FAT16"] -.-> ATA["ATA PIO driver"]
+    VFS -. "to come" .-> FAT["FAT file system: fs::Node objects"]
+    FAT -.-> VOL["fs::Volume (9.1)"] --> BLK["block devices: registry, RAM disk (9.1); ATA, AHCI, VirtIO to come (§7)"]
 ```
 
 - **VFS (ROADMAP 5.5).** `include/fs/vfs.hpp`, `filesystem/vfs.cpp` (`valk::fs`).
@@ -1340,7 +1475,37 @@ flowchart TB
   Since 8.6 the archive is made from `build/initrd_root/`: `initrd/` plus `bin/`
   with the ELF programs (`userspace/programs/`, stripped), which the ELF loader
   reads from `/bin` (§9). The source tree `initrd/` holds no build output.
-- **Persistent storage (P2).** FAT16 over ATA PIO.
+- **Volumes: the boundary to block devices (ROADMAP 9.1).** `fs::Volume`
+  (`include/fs/volume.hpp`, `filesystem/volume.cpp`) is the only file-system-side
+  object that touches block devices (§7). It holds one registered device open
+  (`storage::open()`, so the device cannot be unregistered under it; the
+  destructor closes it) and offers whole sectors (`read_sectors`,
+  `write_sectors`, `flush`: the device's checked calls) and bytes at any offset
+  (`read_bytes`, `write_bytes`). Byte access is what a file system needs for a
+  boot sector, a superblock or a FAT entry that crosses a sector. Whole sectors
+  go straight into the caller's buffer, up to 128 per request; a partial sector
+  goes through a caller-provided scratch sector (read, or read-modify-write), so
+  nothing is allocated. A volume checks the byte range against its size
+  (`kOutOfRange`) and the scratch's size (`kBadBufferSize`), refuses writes to a
+  read-only device before any I/O, and leaves every sector check to the device.
+  The VFS, ramfs and `fs::Node` are unchanged: nothing in them knows about
+  sectors.
+- **How disk file systems will use block devices.** A file system (FAT first)
+  is given a volume opened on a registered device: by id or by name, so
+  `ram0` during development and `ata0` once there is a driver. It reads its
+  boot sector or superblock with `read_bytes`, keeps its own state in the
+  kernel heap, and implements `fs::Node` for its files and directories, turning
+  `read`/`write` at an offset into `read_bytes`/`write_bytes` or whole-sector
+  calls on its clusters. It hands the VFS one root node. Mounting it beside the
+  ramfs root needs mount points in the VFS, which it lacks so far (one root
+  mount); until then a disk file system could only be the root. The VFS never
+  sees sectors and drivers never see paths. A block cache, should one come,
+  goes below `fs::Volume` (between it and the device) without changing file
+  system code. Errors stay typed: `drivers::block::Status` from the volume,
+  mapped by the file system to `fs::Status` (which will need an I/O error
+  value).
+- **Persistent storage (P2).** FAT over a volume, on an ATA PIO disk (§7).
+  Phase 9.1 provides the block layer and the RAM disk to develop against.
 
 ## 9. User-space architecture
 

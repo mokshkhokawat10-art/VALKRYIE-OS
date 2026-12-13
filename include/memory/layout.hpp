@@ -30,6 +30,12 @@ inline constexpr uint64_t kUserEnd = 0x0000'7FFF'FFFF'F000;  // exclusive
     return virt >= kUserBase && virt <= kUserEnd && size <= kUserEnd - virt;
 }
 
+// Whether [virt, virt + size) lies in the kernel half without wrapping past
+// the top of the address space (ROADMAP 9.1: the block layer's buffer check).
+[[nodiscard]] constexpr bool is_kernel_range(uint64_t virt, uint64_t size) {
+    return virt >= kKernelHalfBase && size <= uint64_t{0} - virt;
+}
+
 inline constexpr uint64_t kDirectMapBase = 0xFFFF'8000'0000'0000;   // boot/boot.inc DIRECT_MAP_BASE
 inline constexpr uint64_t kDirectMapSize = uint64_t{4} << 30;       // DIRECT_MAP_GIB
 inline constexpr uint64_t kHeapBase = 0xFFFF'C000'0000'0000;

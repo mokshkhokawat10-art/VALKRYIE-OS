@@ -47,6 +47,8 @@
 #include "process/user_mode.hpp"
 #include "services/services.hpp"
 #include "shell/shell.hpp"
+#include "storage/demos.hpp"
+#include "storage/registry.hpp"
 #include "syscall/abi.hpp"
 #include "syscall/app_demos.hpp"
 #include "syscall/demos.hpp"
@@ -361,6 +363,15 @@ void start_user_demos() {
     }
 }
 
+// The block device demonstration (ROADMAP 9.1), only with "blkdemo" on the
+// kernel command line: the "blk-demo" process exercises the registry, RAM
+// disks, the request checks and volumes. Without it no block device exists.
+void start_storage_demo() {
+    if (command_line_has("blkdemo")) {
+        valk::storage::start_demos();
+    }
+}
+
 // The PS/2 mouse on IRQ12 (ROADMAP 6.6). False, with the reason logged, if
 // there is none: the desktop then works from the keyboard alone.
 bool start_mouse() {
@@ -623,7 +634,12 @@ extern "C" void kmain(uint32_t magic, uint32_t boot_info_phys) {
     //     until the scheduler starts (ROADMAP 3.1).
     const bool keyboard_ok = start_keyboard();
 
-    // 11. The root file system, filled from the initrd (ROADMAP 5.5).
+    // 11. The block device registry (ROADMAP 9.1), empty: no storage driver
+    //     probes hardware yet, and RAM disks are made on demand. Then the root
+    //     file system, filled from the initrd (ROADMAP 5.5).
+    storage::init();
+    log::info("storage: block device registry ready, %u slots; no storage driver yet",
+              storage::kMaxDevices);
     start_filesystem();
 
     // 12. The real-time clock (ROADMAP 5.6).
@@ -667,5 +683,6 @@ extern "C" void kmain(uint32_t magic, uint32_t boot_info_phys) {
     start_desktop(on_framebuffer, keyboard_ok);
     start_shell(keyboard_ok);
     start_user_demos();
+    start_storage_demo();
     sched::run_idle();
 }
