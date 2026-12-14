@@ -1,8 +1,9 @@
 #pragma once
 
 // The block device interface (ROADMAP 9.1, ARCHITECTURE.md §7): what every
-// storage backend implements. Today the RAM disk (drivers/ram_disk.hpp);
-// later ATA/IDE PIO, AHCI/SATA and VirtIO block. A device is an array of
+// storage backend implements: the RAM disk (drivers/ram_disk.hpp), ATA/IDE
+// PIO disks (drivers/ata.hpp, 9.2) and partitions of them
+// (drivers/partition.hpp, 9.3); later AHCI/SATA and VirtIO block. A device is an array of
 // equal-sized sectors addressed by a 64-bit LBA; a request moves whole sectors
 // between the device and a buffer its caller owns.
 //
@@ -77,17 +78,20 @@ enum class Status : uint8_t {
     return "unknown status";
 }
 
-// The backend families the interface is designed for. Only kRam has a driver
-// (ROADMAP 9.1); the others fix names and capabilities for the drivers to come
-// (ARCHITECTURE.md §7). The registry names a device after its kind: ram0, ata0.
+// The backend families. kRam (9.1), kAtaPio (9.2) and kPartition (9.3) have
+// drivers; kAhci and kVirtio fix names and capabilities for the drivers to
+// come (ARCHITECTURE.md §7). The registry names a device after its kind (ram0,
+// ata0) unless it is registered under a name of its own, as partitions are
+// (ata0p1).
 enum class Kind : uint8_t {
     kRam,
     kAtaPio,
     kAhci,
     kVirtio,
+    kPartition,  // a window of another device (drivers/partition.hpp)
 };
 
-inline constexpr size_t kKindCount = 4;
+inline constexpr size_t kKindCount = 5;
 
 [[nodiscard]] constexpr lib::StringView kind_name(Kind kind) {
     switch (kind) {
@@ -99,6 +103,8 @@ inline constexpr size_t kKindCount = 4;
         return "AHCI/SATA";
     case Kind::kVirtio:
         return "VirtIO block";
+    case Kind::kPartition:
+        return "partition";
     }
     return "unknown";
 }
@@ -114,6 +120,8 @@ inline constexpr size_t kKindCount = 4;
         return "sata";
     case Kind::kVirtio:
         return "vblk";
+    case Kind::kPartition:
+        return "part";
     }
     return "blk";
 }

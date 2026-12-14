@@ -49,6 +49,7 @@
 #include "shell/shell.hpp"
 #include "storage/ata_disks.hpp"
 #include "storage/demos.hpp"
+#include "storage/partitions.hpp"
 #include "storage/registry.hpp"
 #include "syscall/abi.hpp"
 #include "syscall/app_demos.hpp"
@@ -367,13 +368,18 @@ void start_user_demos() {
 // The storage demonstrations, each only with its word on the kernel command
 // line: "blkdemo" (ROADMAP 9.1), the "blk-demo" process exercises the
 // registry, RAM disks, the request checks and volumes; "atademo" (9.2), the
-// "ata-demo" process reads and writes the first ATA disk the probe found.
+// "ata-demo" process reads and writes the first ATA disk the probe found;
+// "iodemo" (9.3), the "io-demo" process exercises the storage I/O manager and
+// the partition registry.
 void start_storage_demo() {
     if (command_line_has("blkdemo")) {
         valk::storage::start_demos();
     }
     if (command_line_has("atademo")) {
         valk::storage::start_ata_demo();
+    }
+    if (command_line_has("iodemo")) {
+        valk::storage::start_io_demo();
     }
 }
 
@@ -642,11 +648,15 @@ extern "C" void kmain(uint32_t magic, uint32_t boot_info_phys) {
     // 11. The block device registry (ROADMAP 9.1); the ATA PIO driver probes the
     //     two legacy IDE channels and registers each ATA disk (9.2; its waits
     //     use the PIT's counter, since interrupts are still off; "ataro" makes
-    //     the disks read-only). RAM disks are made on demand. Then the root
-    //     file system, filled from the initrd (ROADMAP 5.5).
+    //     the disks read-only). The partition registry reads each disk's MBR
+    //     and registers its primary partitions as devices (9.3; through the
+    //     storage I/O manager, which never waits here: nothing else runs yet).
+    //     RAM disks are made on demand. Then the root file system, filled from
+    //     the initrd (ROADMAP 5.5).
     storage::init();
     log::info("storage: block device registry ready, %u slots", storage::kMaxDevices);
     storage::start_ata(command_line_has("ataro"));
+    log::info("partitions: %u disks scanned", storage::scan_all());
     start_filesystem();
 
     // 12. The real-time clock (ROADMAP 5.6).

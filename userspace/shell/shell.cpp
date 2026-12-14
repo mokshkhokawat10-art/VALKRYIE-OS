@@ -26,6 +26,8 @@ constexpr Command kCommands[] = {
     {"clear", "", "clear the screen", &run_clear},
     {"cpuinfo", "", "show the processor and its features", &run_cpuinfo},
     {"date", "", "show the date and time from the real-time clock", &run_date},
+    {"diskinfo", "<device>", "show a disk or partition in detail", &run_diskinfo},
+    {"disks", "", "list the disks and their partitions", &run_disks},
     {"echo", "[text]...", "print the arguments", &run_echo},
     {"halt", "", "same as shutdown", &run_shutdown},
     {"help", "[command]", "list the commands, or explain one", &run_help},
@@ -33,11 +35,14 @@ constexpr Command kCommands[] = {
     {"lsblk", "", "list the block devices (disks)", &run_lsblk},
     {"meminfo", "", "show physical memory and kernel heap usage", &run_meminfo},
     {"mkdir", "<directory>...", "create directories", &run_mkdir},
+    {"partitions", "", "list the partition tables found on the disks", &run_partitions},
     {"programs", "", "list the programs that run can start", &run_programs},
     {"ps", "", "list the kernel threads", &run_ps},
     {"pwd", "", "print the current directory", &run_pwd},
     {"readsec", "<device> <sector> [bytes]", "show the start of a disk sector (read-only)",
      &run_readsec},
+    {"readsector", "<device> <sector> [bytes] [offset]",
+     "show part of a sector, through the storage I/O layer (read-only)", &run_readsector},
     {"reboot", "", "restart the machine", &run_reboot},
     {"run", "<program>", "start a program, such as monitor or about", &run_run},
     {"shutdown", "", "power the machine off", &run_shutdown},
@@ -72,7 +77,7 @@ void run_help(const Arguments& args) {
     }
     sys::print("Commands:\n");
     for (const Command& command : kCommands) {
-        sys::print("  %-9s %s\n", command.m_name, command.m_summary);
+        sys::print("  %-10s %s\n", command.m_name, command.m_summary);
     }
     sys::print("Keys: Up/Down history, Left/Right/Home/End move, Backspace/Delete erase,\n"
                "      Ctrl+U clear line, Ctrl+C cancel, Ctrl+L clear screen.\n"

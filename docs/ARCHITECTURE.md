@@ -78,9 +78,9 @@ is `panic()` and `VALK_ASSERT` (§2): every layer may use them.
 | `kernel/process/` | The process manager and its process control blocks (8.1), kernel threads, the round-robin scheduler, the context switch (NASM) (5.7, §6); ring 3: user context, fault handler, flat-program loader (8.4, §9), the table of applications embedded in the kernel image (8.5B, §9) |
 | `kernel/syscall/` | The system-call layer (8.5A, §9): the frame adapter, the dispatcher table, the calls, the counters and the demonstration runners (8.5A, 8.5B). The ABI is `include/syscall/abi.hpp` |
 | `kernel/exec/` | The ELF loader (8.6, §9): executables from the VFS into processes of their own, its compile-time checks and its demonstration runner. The parser is the constexpr `include/exec/elf.hpp` |
-| `kernel/storage/` | The block device registry, the RAM disk factory and the block device demonstration runner (9.1, §7); the ATA disk setup (the two channels, their sleeping locks, the boot-time probe and registration) and the ATA demonstration runner (9.2, §7). Interfaces in `include/storage/` |
+| `kernel/storage/` | The block device registry, the RAM disk factory and the block device demonstration runner (9.1, §7); the ATA disk setup (the two channels, their sleeping locks, the boot-time probe and registration) and the ATA demonstration runner (9.2, §7); the storage I/O manager, the partition registry, the MBR parser's `static_assert`s and the I/O demonstration runner (9.3, §7). Interfaces in `include/storage/` |
 | `kernel/services/` | The system service API's kernel side (5.1, §9): console, system, file and thread services |
-| `drivers/` | One subdirectory or file pair per device. `drivers/block/` (9.1, §7): the block device interface's common checks, the RAM disk and the request checks' `static_assert`s. `drivers/ata/` (9.2, §7): the ATA/IDE PIO driver and the `static_assert`s on its constexpr protocol helpers (`include/drivers/ata_identify.hpp`) |
+| `drivers/` | One subdirectory or file pair per device. `drivers/block/` (9.1, §7): the block device interface's common checks, the RAM disk and the request checks' `static_assert`s; the partition device, a window of a parent device (9.3). `drivers/ata/` (9.2, §7): the ATA/IDE PIO driver and the `static_assert`s on its constexpr protocol helpers (`include/drivers/ata_identify.hpp`) |
 | `filesystem/` | VFS, ramfs, initrd unpacking (5.5, §8); volumes, the file systems' view of a block device (9.1, §8). The path logic and the USTAR reader are constexpr headers in `include/fs/` |
 | `gui/` | Surfaces and drawing primitives, icons, font (8×16, 3.3), display (double buffering), window manager, terminal window, desktop (Day 6, §10) |
 | `userspace/` | Shell (`userspace/shell/`, 5.2–5.5) and the graphical applications `userspace/monitor/` and `userspace/about/` (6.7). May only include `include/sys/` (the service API) and the header-only `include/lib/`. `userspace/ring3/`: ring-3 programs in NASM that use only the system calls, the system-call demonstration (8.5A, §9); the kernel embeds them as data. `userspace/lib/` and `userspace/apps/` (8.5B, §9): the ring-3 user-space library and the C++ applications built on it, compiled and linked apart from the kernel (never in its sources), which embeds the applications' flat binaries. `userspace/programs/` (8.6, §9): standalone ELF64 programs on the same library, linked by `linker/user_elf.ld` and stored in the initrd's `/bin`, never in the kernel image |
@@ -358,7 +358,7 @@ Day 7 (ROADMAP 7.1) completes the order without moving any step. Final order, as
 | 8 | PMM, VMM, heap | panic: no kernel without memory |
 | 9 | PIT on IRQ0 | — |
 | 10 | PS/2 keyboard on IRQ1 (the handler wakes the line readers and the desktop) | warning; no shell |
-| 11 | Block device registry (9.1, §7), the ATA probe of both legacy IDE channels, which registers the ATA disks it finds as `ata0`… (9.2, §7; `ataro` registers them read-only), then the root ramfs + initrd | registry: — ; ATA: a floating or failing channel and a drive that fails IDENTIFY are logged and skipped, each wait bounded; ramfs: warning without a module, panic without memory |
+| 11 | Block device registry (9.1, §7), the ATA probe of both legacy IDE channels, which registers the ATA disks it finds as `ata0`… (9.2, §7; `ataro` registers them read-only), the partition scan of every registered disk, which registers MBR primary partitions as `ata0p1`… (9.3, §7), then the root ramfs + initrd | registry: — ; ATA: a floating or failing channel and a drive that fails IDENTIFY are logged and skipped, each wait bounded; partitions: a disk whose sector 0 cannot be read, or holds no MBR, is logged and gets none; ramfs: warning without a module, panic without memory |
 | 12 | RTC | warning |
 | 13 | Process table with process 0 (8.1), scheduler, services, program registry (the shell's `run`) | — |
 | — | `kmain: initialization complete`, `qemu_debug_exit()` (the boot tests end here) | — |
@@ -1315,13 +1315,19 @@ ROADMAP 9.1, below).
 
 ```mermaid
 flowchart TB
-    FS["File systems to come (FAT, ...)"] -.-> VOL
+    FS["File systems to come (FAT, ...)"] -.-> IO
+    FS -.-> VOL
     VOL["fs::Volume: sectors, and bytes through a scratch sector"] --> REG
-    DEMO["blk-demo (blkdemo), ata-demo (atademo), lsblk, readsec"] --> REG
+    SVC["sys:: storage services, shell (9.2, 9.3), io-demo (iodemo)"] --> IO
+    IO["storage::io (9.3): checked transfers, byte ranges, a lock per disk"] --> REG
+    PART["partition registry (9.3): MBR scan, ata0p1..."] --> IO
+    PART --> REG
+    DEMO["blk-demo (blkdemo), ata-demo (atademo)"] --> REG
     FACT["storage::create_ram_disk(): heap memory"] --> REG
     PROBE["storage::start_ata(): boot-time probe"] --> REG
     REG["storage registry: ids, names, open/close"] --> BD
-    BD["drivers::block::BlockDevice: checked init/read/write/flush"] --> RAM["RamDisk"] & ATA["AtaDevice: ATA/IDE PIO (9.2)"]
+    BD["drivers::block::BlockDevice: checked init/read/write/flush"] --> RAM["RamDisk"] & ATA["AtaDevice: ATA/IDE PIO (9.2)"] & PDEV["Partition (9.3): a window of its parent"]
+    PDEV -- "the parent's checked read/write" --> BD
     BD -. "to come" .-> AHCI["AHCI/SATA"] & VIO["VirtIO block"]
 ```
 
@@ -1374,7 +1380,8 @@ I/O path.
   without `open()`). `init()` refuses a geometry the checks cannot work with
   even when a backend reports it (`kBadGeometry`).
 - **Registry** (`kernel/storage/registry.cpp`). A fixed table of
-  `kMaxDevices` = 8 slots, guarded with interrupts off (§2). `register_device()`
+  `kMaxDevices` = 16 slots (8 before 9.3, which made partitions devices),
+  guarded with interrupts off (§2). `register_device()`
   reserves a slot (refusing a device object that is registered, or being
   registered, with `kAlreadyRegistered`, or `kFull`), runs the device's `init()`
   with interrupts as the caller had them (a hardware probe may wait), then
@@ -1382,7 +1389,11 @@ I/O path.
   as a warning; no id used) or assigns the next **id** (1, 2, 3, … never reused
   during a boot, so an old id finds nothing instead of another device) and a
   **name** from the kind's prefix and a per-kind counter, also never reused
-  (`ram0`, `ram1`, `ata0`, later `sata0`, `vblk0`), and logs the device. Users
+  (`ram0`, `ram1`, `ata0`, later `sata0`, `vblk0`), and logs the device. Since
+  9.3 a caller may give the name instead (`register_device(device, name, …)`:
+  1 to 15 lowercase letters and digits, unique among registered devices,
+  `kNameTaken` otherwise); the partition registry names partitions `ata0p1`… this
+  way, and such a name comes back if its device is registered again. Users
   find devices with `lookup()` by id or name and `device_at()` in id order
   (copies of the entry), and get one for I/O with `open()`, paired with
   `close()`. An open device cannot be unregistered (`kBusy`), so a user's
@@ -1435,10 +1446,11 @@ driver implements the hooks for each device it finds and calls
   per-channel sleeping lock (below) already serializes its commands; an
   interrupt-driven ATA driver would keep it and sleep on IRQ 14/15 instead of
   polling.
-- **Several devices and partitions.** The registry holds 8 devices of any
-  kinds. Partitions (MBR/GPT) are planned as block devices that forward to a
-  range of a parent device with an LBA offset, registered under names such as
-  `ata0p1`, so file systems see them like any device.
+- **Several devices and partitions.** The registry holds 16 devices of any
+  kinds. Since 9.3 MBR primary partitions are block devices that forward to a
+  range of a parent device with an LBA offset, registered as `ata0p1`…, so
+  file systems see them like any device (below, "Storage I/O manager and
+  partitions"). GPT is recognized, not parsed.
 
 ### ATA/IDE PIO (ROADMAP 9.2)
 
@@ -1548,7 +1560,8 @@ it allocates.
 - **Supported hardware.** Observed: QEMU's PIIX IDE controller (`pc` machine)
   with a raw image as primary master (`QEMU HARDDISK`, 512-byte sectors, ATA-7,
   LBA48 and write cache reported) beside the CD-ROM drive as secondary master.
-  Written for, not observed: slaves, disks on the secondary channel, the
+  Observed in the 9.3 demonstration: a second disk as primary slave (`ata1`,
+  serial `QM00002`). Written for, not observed: disks on the secondary channel, the
   floating-bus path, 4096-byte logical sectors (parsed and accepted by the
   block layer), real hardware. Not supported: LBA48 commands, CHS-only drives,
   DMA, interrupt-driven completion, native-mode or PCI-relocated controllers,
@@ -1570,6 +1583,156 @@ it allocates.
   the previous boot's writes survived. Its part 8 calls the channel directly,
   past the block layer, to send a read past the end of the disk to the drive
   and see the drive's own error.
+
+### Storage I/O manager and partitions (ROADMAP 9.3)
+
+Two core modules sit on the 9.1 block layer, and one small driver sits beside
+it. The 9.1 interface and the 9.2 ATA driver are unchanged, apart from the new
+kind `kPartition` and the registry's named registration (above):
+
+- the storage I/O manager (`valk::storage::io`: `include/storage/io.hpp`,
+  `kernel/storage/io.cpp`);
+- the MBR parser and partition registry (`valk::storage::mbr`,
+  `include/storage/mbr.hpp`; `include/storage/partitions.hpp`,
+  `kernel/storage/partitions.cpp`);
+- the partition device (`valk::drivers::block::Partition`,
+  `include/drivers/partition.hpp`, `drivers/block/partition.cpp`).
+
+Nothing in them allocates, and none of their calls may be made in interrupt
+context.
+
+- **The I/O manager is the one way in.** It serves the system services, the
+  partition registry and the file systems to come. It works on registered
+  devices by id (`find()` resolves a name) with five calls:
+  - `read_sectors()` and `write_sectors()` move whole sectors; the buffer is
+    exactly count × sector size.
+  - `read_bytes()` and `write_bytes()` take any offset and length.
+  - `flush()`.
+
+  Every argument is checked before the first request. A refused call reaches
+  neither the device nor the buffer:
+  - `kNotFound` for an unknown device and `kNotReady` before the registry
+    exists;
+  - `kZeroLength`;
+  - `kTooLarge`, above `kMaxTransferBytes` = 4 MiB, which bounds how long a
+    call holds its disk;
+  - `kOutOfRange`, computed without overflow, so LBA 2^64 − 1 and offset
+    2^64 − 1 are refused, not wrapped;
+  - `kBadBufferSize`;
+  - `kBadBuffer` for a null buffer, one outside kernel memory, or one that
+    wraps;
+  - `kReadOnly`.
+
+  A transfer is split into block requests of at most `kMaxRequestSectors` =
+  128 sectors, and the block layer's own checks still apply to each one.
+  `device_count()`, `device_at()` and `device_info()` list the devices with
+  their geometry, their disk and their counters.
+- **Byte ranges.** Whole sectors inside a range move straight between the
+  device and the caller's buffer. A partly covered head or tail sector goes
+  through the disk's scratch sector, which is static, one per disk lock and
+  `kMaxSectorSize` bytes. It is read, patched and written back
+  (read-modify-write, counted as a partial write).
+- **Failures.** Transfers are not atomic across sectors: a call that fails
+  part way leaves the sectors before the failure written. Its `Result` says
+  what happened:
+  - `m_done`: the sectors or bytes moved;
+  - `m_lba`: the first sector of the failed request (device errors only);
+  - `m_device`: the device's own status (`kIoError`, `kTimeout`, …).
+- **One lock per disk.** A partition's calls lock its parent disk, so the
+  partitions of a disk share one lock. The lock is held for a whole call: two
+  calls on one disk never interleave, and a read-modify-write cannot lose
+  another thread's bytes in the same sector.
+  - It is a sleeping lock. A waiter sleeps on a wait queue in slices of 100
+    ms and gives up after its timeout (`kLockTimeoutMs` = 10 s by default;
+    `kLockTimeout`). If the holder's thread has ended, the waiter takes the
+    lock over, so no wait is indefinite.
+  - It is recursive. A `DeviceGuard` holds it across several calls of one
+    thread, as a file system's multi-step update will, and keeps the device
+    open meanwhile.
+  - Lock slots are bound to a disk on first use and freed when it goes; there
+    are at most `kMaxDevices`.
+  - Below this lock, the ATA driver still serializes commands per channel
+    (9.2).
+  - At boot step 11 nothing else runs yet, so the boot-time scan never waits.
+- **Counters.** Per device: successful reads, writes and flushes, bytes,
+  block requests, partial writes, refusals, device errors and lock timeouts.
+  Per disk lock: acquisitions, waits, timeouts and takeovers. Each device also
+  keeps the last failed call (`Result`) and its time since boot.
+- **MBR parser** (`storage::mbr`). It is constexpr and does no I/O. Its 44
+  `static_assert`s (`kernel/storage/mbr_checks.cpp`, built by `make`) include
+  the layout `make part-disk` writes.
+  - Layout of sector 0: the disk signature at byte 440, four 16-byte entries
+    at 446, and 0x55 0xAA at 510. Each entry gives a status byte, a type, and
+    its start LBA and sector count; the CHS fields are ignored. The table
+    counts in the device's own sectors, so on a 4096-byte-sector disk it
+    counts 4 KiB sectors.
+  - What sector 0 holds:
+    - no boot signature: no table (`kNone`);
+    - a status byte other than 0x00 or 0x80: a boot record, not a table
+      (`kNotPartitioned`, for example a FAT volume boot record);
+    - an entry of type 0xEE: a protective MBR (`kGptProtective`; GPT is not
+      parsed);
+    - otherwise an MBR.
+  - A non-empty entry is accepted when it has at least one sector, starts
+    after sector 0, ends inside the device and overlaps no earlier accepted
+    entry. Otherwise it is rejected with a reason (`EntryCheck`).
+  - Extended types (0x05, 0x0F, 0x85) are recorded as containers. Their EBR
+    chain, with the logical partitions, is not read.
+- **Partition registry.**
+  - `scan(disk)` reads sector 0 through the I/O manager and parses it. It
+    registers each accepted primary partition as a `Partition` device named
+    after the disk and the slot (`ata0p1`…`ata0p4`, `ram0p2`) and remembers
+    the scan (`find_scan()`, `partition_entry()`, `partition_of()`).
+  - A registered partition keeps its disk open. The disk then cannot be
+    unregistered, and a RAM disk cannot be destroyed (`kBusy`), until
+    `remove_partitions(disk)` has unregistered the partitions; that call is
+    itself `kBusy` while a partition is open.
+  - Scanning a disk again first removes its partitions.
+  - Partitions are never scanned (`kInvalidArgument`), so there is no nesting.
+  - Limits: 8 remembered scans (`kMaxScannedDisks`) and 8 partition devices
+    (`kMaxPartitionDevices`).
+  - kmain calls `scan_all()` at boot step 11, after the ATA probe, and logs
+    each disk's table. A disk registered later (a RAM disk) is scanned only
+    when its owner calls `scan()`. Nothing rescans an ATA disk after boot,
+    and there is no hot plug.
+- **Partition device** (`drivers::block::Partition`).
+  - Its geometry is the window: `count` sectors from `start` of the parent,
+    with the parent's sector size. The block layer therefore refuses a request
+    that leaves the partition before `do_read()` or `do_write()` runs.
+  - Those hooks check the window again, add `start`, and call the parent's
+    public `read()` or `write()`, which checks the request against the parent.
+    A partition-relative request cannot reach a sector outside its partition.
+  - It has the parent's capabilities. Its model is the partition type's name
+    (`"Linux"`, `"FAT32 (LBA)"`). `flush()` flushes the parent.
+  - It has no hardware and no core services: core owns the objects.
+- **The partitioned development disk.** `make part-disk` creates
+  `disks/valkryie-part-disk.img` (`PART_DISK_IMAGE`) only if it does not
+  exist. It is 64 MiB raw (131072 sectors of 512 bytes), written byte for byte
+  with `printf` and `dd`:
+  - a text header in the boot-code area;
+  - the disk signature `VALK` (0x4B4C4156);
+  - entry 1: bootable, type 0x0C, sectors 2048–34815, unformatted;
+  - entry 2: type 0x83, sectors 34816–51199;
+  - entry 3: type 0x05, sectors 51200–83967, with an empty EBR (0x55 0xAA
+    only);
+  - entry 4: empty;
+  - text markers in the first and last sectors of entries 1 and 2 and in
+    the disk's last sector.
+
+  It follows the same rules as the 9.2 disk: ignored by Git, kept by `make
+  clean`, never overwritten. The 9.2 disk is separate and is not touched.
+  `make run-part-disk` boots the ISO with this disk as primary IDE master.
+- **Demonstration** (`kernel/storage/io_demo.cpp`). With `iodemo` (GRUB entry
+  "VALKRYIE OS (storage I/O demo)"), kmain starts the `io-demo` process. Its 12
+  parts are listed in `include/storage/demos.hpp`.
+  - It writes only to a disk whose sector 0 begins with the partitioned
+    disk's header, and there only in the gap before partition 1 (sectors
+    1000–1009) and inside partition 2. A record in partition 2's sector 1 and
+    a 300-sector pattern let the next boot check the previous boot's writes.
+  - A disk carrying the 9.2 header is only read.
+  - The failure paths use a test device of the demonstration's own
+    (`FaultDisk`, a memory-backed `BlockDevice` that fails from a chosen
+    sector), registered under a name of its own, `fault0`.
 
 ## 8. Filesystem architecture
 
@@ -1636,7 +1799,14 @@ flowchart TB
   value).
 - **Persistent storage (P2).** FAT over a volume, on an ATA PIO disk (§7).
   Phase 9.1 provides the block layer and the RAM disk to develop against, 9.2
-  the ATA PIO disk (`ata0`; the development disk from `make disk`).
+  the ATA PIO disk (`ata0`; the development disk from `make disk`), 9.3 the
+  storage I/O manager (byte ranges for metadata, `DeviceGuard` for multi-step
+  updates) and MBR partitions (`ata0p1`; the partitioned development disk from
+  `make part-disk`, whose entry 1 is an unformatted FAT32 partition).
+  `fs::Volume` (9.1) still calls its block device directly, outside the I/O
+  manager and its disk lock. A file system should reach the disk through
+  `storage::io`, or the volume should be moved onto it, before two threads
+  share a disk.
 
 ## 9. User-space architecture
 
@@ -2084,9 +2254,22 @@ flowchart TB
   kind, model, geometry, read-only, flush, counters) and `read_block(name, lba,
   out, sector_size)`, which reads one sector into a kernel buffer of its own
   and copies the first `out.size()` bytes, so a caller needs no 4 KiB buffer
-  (`kernel/services/storage_service.cpp`, through the registry's
-  `open()`/`close()`). There is no write call: a shell command cannot write a
-  disk. `kIoError` joins `sys::Status` for device errors.
+  (`kernel/services/storage_service.cpp`). Since 9.3 it reads through the
+  storage I/O manager (a byte range, so it takes the disk lock). There is no
+  write call: a shell command cannot write a disk. `kIoError` joins
+  `sys::Status` for device errors.
+  Since ROADMAP 9.3 there are also these calls, all reads and all copies, so a
+  shell keeps the results on its stack:
+  - `disk_info_at(index, out)` and `disk_info(name, out)`: a device with its
+    disk, its position on the disk and its MBR entry (or the disk's table
+    kind), the I/O manager's counters, the disk lock's counters and the last
+    error;
+  - `partition_table_count()`, `partition_table(index, out)` and
+    `partition_entry(index, slot, out)`: the scanned disks' tables, entry by
+    entry, with each entry's state;
+  - `read_sector(name, lba, offset, out, info)`: part of one sector through
+    the I/O manager. A partition's sectors count from its start, and `info`
+    names the disk sector read or the refusal.
 - **Programs (ROADMAP 7.1).** `kmain` registers a constant table of programs
   (`services::register_programs()`: name, description, entry, whether it needs
   the desktop) after `services::init()`. `sys::program_info()` lists it and
@@ -2105,8 +2288,16 @@ flowchart TB
   `reboot`, `shutdown`/`halt`, `ls`, `cat`, `pwd`, `cd`, `mkdir`, `touch`, and
   since ROADMAP 7.1 `programs` and `run`, since 9.2 `lsblk` (the block
   devices) and `readsec <device> <sector> [bytes]` (a sector in hex and ASCII,
-  read-only). Errors
-  print in red as `<command>: <subject>: <status>`.
+  read-only). Since 9.3 there are four more read-only storage commands:
+  - `disks`: the disks with their partitions indented below them;
+  - `partitions`: each scanned disk's table;
+  - `diskinfo <device>`: geometry, mode, position on the disk, counters, lock
+    and last error;
+  - `readsector <device> <sector> [bytes] [offset]`: part of a sector,
+    through the I/O manager.
+
+  Errors print in red as `<command>: <subject>: <status>`. An unknown device is
+  reported as `no such device`.
 
 ## 10. Graphical environment architecture
 

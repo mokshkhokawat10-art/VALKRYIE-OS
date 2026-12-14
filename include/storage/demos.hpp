@@ -51,4 +51,35 @@ void start_demos();
 // The last line counts the checks. After start_ata() and sched::init().
 void start_ata_demo();
 
+// The storage I/O and partition demonstration (ROADMAP 9.3, ARCHITECTURE.md §7).
+// With "iodemo" kmain starts the "io-demo" process, which works on the
+// partitioned development disk (`make part-disk`; sector 0 must carry its
+// signature, or only parts 1 and 10-12 run) through the storage I/O manager:
+//   1. device enumeration: every device, its disk and its name;
+//   2. MBR detection: the boot-time scan, its signature and four entries;
+//   3. partition enumeration: ata0p1 and ata0p2, their parent, start and size;
+//   4. partition-relative reads: the partitions' marked first and last
+//      sectors equal the disk's sectors at their offsets;
+//   5. multi-sector reads: 300 sectors in one call (three requests), equal
+//      to the disk's, and an unaligned byte range over 290 sectors;
+//   6. multi-sector writes: the previous run's 300-sector pattern in p2 must
+//      still be there; this run's, read back through p2 and the disk; flush;
+//   7. byte ranges: across sector boundaries with read-modify-write of the
+//      partial sectors, every byte around them unchanged; on the whole disk;
+//   8. refusals: past and across a partition's end, overflowing offsets,
+//      zero, too large, wrong-size and null buffers; writes past p2 leave
+//      the EBR and p2's last sector unchanged;
+//   9. locking: a DeviceGuard on p2 blocks a read of p1 (same disk); a wait
+//      that times out; a thread that ends holding the lock; two threads
+//      doing read-modify-writes on one sector lose nothing;
+//  10. a device that fails mid-transfer: the error, its sector, the work
+//      done before it, and the lock released;
+//  11. RAM disks: an MBR with extended and overlapping entries, partition
+//      bounds, kBusy while partitions exist, tables that are not MBR, and
+//      4096-byte sectors;
+//  12. the ATA layer beneath, and the Phase 9.2 disk if attached (read only).
+// The last line counts the checks. After start_ata(), the boot-time partition
+// scan and sched::init().
+void start_io_demo();
+
 }  // namespace valk::storage

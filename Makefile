@@ -206,6 +206,22 @@ DISK_IMAGE ?= disks/valkryie-dev-disk.img
 DISK_MIB   ?= 32
 DISK_FLAGS ?= -drive file=$(DISK_IMAGE),format=raw,if=ide,index=0,media=disk -boot order=d
 
+# The partitioned development disk (ROADMAP 9.3): a second image, for the
+# partition registry, beside the first, which it never touches. 64 MiB
+# (131072 sectors of 512 bytes) with an MBR (`make part-disk` writes the table
+# byte by byte; storage/mbr_checks.cpp checks the same layout):
+#   entry 1  bootable, type 0x0C (FAT32 LBA, unformatted), sectors 2048-34815
+#   entry 2  type 0x83 (Linux), sectors 34816-51199: the I/O demonstration's writes
+#   entry 3  type 0x05 (extended), sectors 51200-83967: an EBR with no entries
+#   entry 4  empty
+# Sector 0's boot-code area holds a text header, which the I/O demonstration
+# checks before it writes, and bytes 440-443 the disk signature "VALK"; the
+# first and last sector of entries 1 and 2, and the disk's last sector, hold
+# text markers. Same rules as the first image: created only when missing, never
+# overwritten, kept by `make clean`, ignored by Git.
+PART_DISK_IMAGE ?= disks/valkryie-part-disk.img
+PART_DISK_FLAGS ?= -drive file=$(PART_DISK_IMAGE),format=raw,if=ide,index=0,media=disk -boot order=d
+
 # ---- Firmware (ROADMAP 7.6) ----------------------------------------------------
 # grub-mkrescue puts a boot loader on the ISO for every GRUB platform installed:
 # i386-pc (package grub-pc-bin) for BIOS, x86_64-efi (grub-efi-amd64-bin) for
@@ -221,7 +237,7 @@ REQUIRE_UEFI ?= 0
 RELEASE_DIR  ?= $(BUILD_DIR)/release
 
 # ---- Targets -----------------------------------------------------------------
-.PHONY: all user iso disk run run-disk run-uefi debug test release check-i686 check-x86_64 check-toolchain clean help
+.PHONY: all user iso disk part-disk run run-disk run-part-disk run-uefi debug test release check-i686 check-x86_64 check-toolchain clean help
 
 all: $(KERNEL_ELF) $(PROG_ELFS)
 
@@ -373,6 +389,35 @@ disk:
 run-disk: $(ISO) disk
 	$(QEMU) -cdrom $< $(DISK_FLAGS) -cpu $(QEMU_CPU) $(QEMU_FLAGS) $(QEMU_EXTRA)
 
+# The partitioned development disk (above), made like the first: printf and dd
+# into a temporary file, moved into place with mv -n.
+part-disk:
+	@if [ -e "$(PART_DISK_IMAGE)" ]; then \
+	  echo "part-disk: $(PART_DISK_IMAGE) exists; left as it is"; \
+	else \
+	  set -e; mkdir -p "$(dir $(PART_DISK_IMAGE))"; \
+	  tmp="$(PART_DISK_IMAGE).tmp.$$$$"; \
+	  put() { dd of="$$tmp" bs=1 seek="$$1" conv=notrunc status=none; }; \
+	  truncate -s 64M "$$tmp"; \
+	  printf 'VALKRYIE-PART-DISK v1: partitioned development disk (ROADMAP 9.3), 131072 sectors of 512 bytes, made by make part-disk. MBR: 1 bootable 0x0C 2048-34815 (unformatted), 2 0x83 34816-51199 (written by the I/O demonstration), 3 0x05 extended 51200-83967 (empty EBR), 4 empty. No boot code: boot from the CD.\n' | put 0; \
+	  printf 'VALK\x00\x00' | put 440; \
+	  printf '\x80\xfe\xff\xff\x0c\xfe\xff\xff\x00\x08\x00\x00\x00\x80\x00\x00' | put 446; \
+	  printf '\x00\xfe\xff\xff\x83\xfe\xff\xff\x00\x88\x00\x00\x00\x40\x00\x00' | put 462; \
+	  printf '\x00\xfe\xff\xff\x05\xfe\xff\xff\x00\xc8\x00\x00\x00\x80\x00\x00' | put 478; \
+	  printf '\x55\xaa' | put 510; \
+	  printf 'VALKRYIE-PART p1 FIRST: entry 1, type 0x0C, sectors 2048-34815, unformatted\n' | put $$(( 2048 * 512 )); \
+	  printf 'VALKRYIE-PART p1 LAST: sector 34815\n' | put $$(( 34815 * 512 )); \
+	  printf 'VALKRYIE-PART p2 FIRST: entry 2, type 0x83, sectors 34816-51199\n' | put $$(( 34816 * 512 )); \
+	  printf 'VALKRYIE-PART p2 LAST: sector 51199\n' | put $$(( 51199 * 512 )); \
+	  printf '\x55\xaa' | put $$(( 51200 * 512 + 510 )); \
+	  printf 'VALKRYIE-PART-DISK-END: the last sector, 131071 of 131072\n' | put $$(( 131071 * 512 )); \
+	  mv -n "$$tmp" "$(PART_DISK_IMAGE)"; rm -f "$$tmp"; \
+	  echo "part-disk: $(PART_DISK_IMAGE) created, 64 MiB (131072 sectors of 512 bytes, MBR with 3 entries)"; \
+	fi
+
+run-part-disk: $(ISO) part-disk
+	$(QEMU) -cdrom $< $(PART_DISK_FLAGS) -cpu $(QEMU_CPU) $(QEMU_FLAGS) $(QEMU_EXTRA)
+
 # A release from scratch: build/release/valkryie-<version>-x86_64/ with the
 # ISO, the kernel's symbols, README, BUILDINFO and SHA256SUMS (docs/RELEASE.md).
 release:
@@ -422,6 +467,8 @@ help:
 	@echo "make run-uefi         boot the ISO in QEMU with OVMF (UEFI firmware)"
 	@echo "make disk             create the development disk $(DISK_IMAGE) if it does not exist (never overwrites)"
 	@echo "make run-disk         like make run, with the development disk as the primary IDE master"
+	@echo "make part-disk        create the partitioned development disk $(PART_DISK_IMAGE) if it does not exist (never overwrites)"
+	@echo "make run-part-disk    like make run, with the partitioned disk as the primary IDE master"
 	@echo "make release          release build into $(RELEASE_DIR)/ (REQUIRE_UEFI=1: fail without UEFI)"
 	@echo "make debug            boot paused with GDB stub on :1234"
 	@echo "make test             portability checks + headless boot tests under each model in TEST_CPUS"
