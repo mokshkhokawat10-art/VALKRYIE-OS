@@ -26,7 +26,7 @@ Canonical repository: **`/home/moksh/VALKRYIE-OS`** in the `Ubuntu-24.04` distro
 | QEMU (`qemu-system-x86_64`) | Emulator for all boot testing | ≥ 8.0 | 8.2.2 | apt `qemu-system-x86` (+ `qemu-system-gui`) | ✅ |
 | GRUB tools (`grub-mkrescue`, `grub-file`, i386-pc modules) | Bootable ISO, Multiboot2 header check | ≥ 2.06 | 2.12 | apt `grub-pc-bin`, `grub-common` | ✅ |
 | xorriso | Used by `grub-mkrescue` to write the ISO | ≥ 1.5 | 1.5.6 | apt | ✅ |
-| mtools | Used by `grub-mkrescue` for EFI images | ≥ 4.0 | 4.0.43 | apt | ✅ |
+| mtools | Used by `grub-mkrescue` for EFI images; since ROADMAP 9.4 also by `make fat-disk` (`mformat`, `mmd`, `mcopy`, `mshowfat`), which formats and fills the FAT32 development disk, and to read back what the kernel wrote (`mdir`, `mtype`, `minfo`) | ≥ 4.0 | 4.0.43 | apt | ✅ |
 | GDB | Kernel debugging through the QEMU gdbstub | ≥ 12 | 15.1 | apt | ✅ |
 | bison, flex, texinfo, GMP, MPFR, MPC, ISL | Cross-compiler build | — | 3.8.2, 2.6.4, 7.1, 6.3.0, 4.2.1, 1.3.1, 0.26 | apt | ✅ |
 | Git (WSL / Windows) | Version control | ≥ 2.30 | 2.43.0 / 2.55.0.windows.4 | apt / Git for Windows | ✅ |

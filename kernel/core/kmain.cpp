@@ -23,6 +23,7 @@
 #include "drivers/vga_text.hpp"
 #include "exec/demos.hpp"
 #include "fs/initrd.hpp"
+#include "fs/mounts.hpp"
 #include "fs/node.hpp"
 #include "fs/ramfs.hpp"
 #include "fs/ustar.hpp"
@@ -370,7 +371,8 @@ void start_user_demos() {
 // registry, RAM disks, the request checks and volumes; "atademo" (9.2), the
 // "ata-demo" process reads and writes the first ATA disk the probe found;
 // "iodemo" (9.3), the "io-demo" process exercises the storage I/O manager and
-// the partition registry.
+// the partition registry; "fatdemo" (9.4), the "fat-demo" process exercises
+// the FAT32 file system, its mounts and the file services.
 void start_storage_demo() {
     if (command_line_has("blkdemo")) {
         valk::storage::start_demos();
@@ -380,6 +382,9 @@ void start_storage_demo() {
     }
     if (command_line_has("iodemo")) {
         valk::storage::start_io_demo();
+    }
+    if (command_line_has("fatdemo")) {
+        valk::storage::start_fat32_demo();
     }
 }
 
@@ -652,12 +657,14 @@ extern "C" void kmain(uint32_t magic, uint32_t boot_info_phys) {
     //     and registers its primary partitions as devices (9.3; through the
     //     storage I/O manager, which never waits here: nothing else runs yet).
     //     RAM disks are made on demand. Then the root file system, filled from
-    //     the initrd (ROADMAP 5.5).
+    //     the initrd (ROADMAP 5.5), and every FAT32 volume found on a device,
+    //     mounted on /mnt/<device> (9.4).
     storage::init();
     log::info("storage: block device registry ready, %u slots", storage::kMaxDevices);
     storage::start_ata(command_line_has("ataro"));
     log::info("partitions: %u disks scanned", storage::scan_all());
     start_filesystem();
+    fs::mount_all();
 
     // 12. The real-time clock (ROADMAP 5.6).
     log_clock();

@@ -86,7 +86,7 @@ bool report_memory(lib::StringView what, const MemorySnapshot& before,
 void list_directory(lib::StringView path) {
     fs::Node* directory = nullptr;
     {
-        const arch::InterruptGuard guard;  // the VFS is not synchronized
+        const fs::VfsGuard guard;  // the VFS lock (ROADMAP 9.4)
         if (fs::lookup(path, directory) != fs::Status::kOk ||
             directory->type() != fs::NodeType::kDirectory) {
             directory = nullptr;
@@ -102,7 +102,7 @@ void list_directory(lib::StringView path) {
         uint64_t size = 0;
         bool file = false;
         {
-            const arch::InterruptGuard guard;
+            const fs::VfsGuard guard;
             fs::Node* child = nullptr;
             if (directory->child_at(index, child) != fs::Status::kOk) {
                 break;

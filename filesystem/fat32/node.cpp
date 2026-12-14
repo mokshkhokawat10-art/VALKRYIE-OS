@@ -1,0 +1,724 @@
+// FAT32 files and directories as fs::Node (ROADMAP 9.4, fs/fat32.hpp): file
+// data over cluster chains, and directory entries with long names. The
+// volume's own work (FAT, clusters, slots) is in volume.cpp.
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "core/assert.hpp"
+#include "fat32_internal.hpp"
+#include "fs/fat32_format.hpp"
+#include "fs/node.hpp"
+#include "fs/path.hpp"
+#include "lib/bytes.hpp"
+#include "lib/span.hpp"
+#include "lib/string_view.hpp"
+#include "storage/io.hpp"
+
+namespace valk::fs::fat32::detail {
+
+namespace io = storage::io;
+
+namespace {
+
+[[nodiscard]] size_t min_size(size_t a, size_t b) {
+    return a < b ? a : b;
+}
+
+// The clusters `bytes` of file data take.
+[[nodiscard]] uint32_t clusters_for(const BootSector& boot, uint64_t bytes) {
+    return static_cast<uint32_t>((bytes + boot.cluster_bytes() - 1) >> boot.m_cluster_shift);
+}
+
+// A short entry: name, attributes, first cluster, size 0, stamped now.
+void make_short_entry(uint8_t (&entry)[kEntryBytes], const uint8_t (&name)[kShortNameBytes],
+                      uint8_t attributes, uint32_t cluster, uint16_t date, uint16_t time) {
+    lib::fill_bytes(entry, 0, kEntryBytes);
+    memcpy(entry, name, kShortNameBytes);
+    entry[kOffAttributes] = attributes;
+    store16(entry, kOffCreateTime, time);
+    store16(entry, kOffCreateDate, date);
+    store16(entry, kOffAccessDate, date);
+    store16(entry, kOffWriteTime, time);
+    store16(entry, kOffWriteDate, date);
+    set_entry_first_cluster(entry, cluster);
+}
+
+}  // namespace
+
+FatNode::FatNode(Volume& volume, uint32_t root_cluster, uint64_t id)
+    : m_volume(volume), m_id(id), m_directory(true), m_first_cluster(root_cluster),
+      m_attributes(kAttrDirectory) {}
+
+FatNode::FatNode(Volume& volume, FatNode& parent, const Entry& entry, uint64_t id)
+    : m_volume(volume), m_parent(&parent), m_id(id), m_directory(entry.is_directory()),
+      m_first_cluster(entry_first_cluster(entry.raw())),
+      m_file_size(entry.is_directory() ? 0 : load32(entry.raw(), kOffFileSize)),
+      m_attributes(entry.m_raw[kOffAttributes]), m_slot(entry.m_slot),
+      m_first_slot(entry.m_first_slot), m_entry_lba(entry.m_lba), m_entry_offset(entry.m_offset) {
+    m_name_length = entry.m_name_length;
+    for (size_t i = 0; i < m_name_length; ++i) {
+        m_name[i] = entry.m_name[i];
+    }
+}
+
+FileSystem* FatNode::file_system() const {
+    return &m_volume;
+}
+
+uint64_t FatNode::size() const {
+    if (!m_directory) {
+        return m_file_size;
+    }
+    if (!m_entry_count_valid && !m_deleted) {
+        ScanPosition position;
+        Entry entry;
+        uint64_t count = 0;
+        while (m_volume.scan(m_first_cluster, position, entry) == Status::kOk) {
+            ++count;
+        }
+        m_entry_count = count;
+        m_entry_count_valid = true;
+    }
+    return m_entry_count;
+}
+
+void FatNode::directory_changed() {
+    m_list_valid = false;
+    m_entry_count_valid = false;
+    m_chain_checked = false;  // the directory may have grown
+}
+
+void FatNode::mark_deleted() {
+    m_deleted = true;
+    if (m_parent != nullptr) {
+        FatNode** link = &m_parent->m_first_child;
+        while (*link != nullptr && *link != this) {
+            link = &(*link)->m_next_sibling;
+        }
+        if (*link == this) {
+            *link = m_next_sibling;
+        }
+    }
+    m_parent = nullptr;
+    m_next_sibling = nullptr;
+}
+
+// ---- Chains -------------------------------------------------------------------------------
+
+Status FatNode::check_chain() {
+    if (m_chain_checked) {
+        return Status::kOk;
+    }
+    ChainInfo chain;
+    const Status status =
+        m_directory ? m_volume.walk_chain(m_first_cluster, 0, m_volume.max_directory_clusters(),
+                                          chain)
+                    : m_volume.walk_chain(m_first_cluster,
+                                          clusters_for(m_volume.m_boot, m_file_size), 0, chain);
+    if (status != Status::kOk) {
+        return status;
+    }
+    m_chain_checked = true;
+    m_chain_length = chain.m_clusters;
+    m_last_cluster = chain.m_last_cluster;
+    m_cursor_index = 0;
+    m_cursor_cluster = m_first_cluster;
+    return Status::kOk;
+}
+
+Status FatNode::cluster_at(uint32_t index, uint32_t& cluster) {
+    VALK_ASSERT(m_chain_checked && index < m_chain_length, "fat32: cluster index past the chain");
+    if (index == m_chain_length - 1) {
+        cluster = m_last_cluster;
+        return Status::kOk;
+    }
+    uint32_t at = 0;
+    uint32_t current = m_first_cluster;
+    if (m_cursor_cluster != kNoCluster && m_cursor_index <= index) {
+        at = m_cursor_index;
+        current = m_cursor_cluster;
+    }
+    while (at < index) {
+        uint32_t next = 0;
+        Link link = Link::kEnd;
+        if (const Status status = m_volume.next_link(current, next, link); status != Status::kOk) {
+            return status;
+        }
+        if (link != Link::kNext) {
+            m_chain_checked = false;
+            return m_volume.corrupt("chain changed under a file", current, link);
+        }
+        current = next;
+        ++at;
+    }
+    m_cursor_index = index;
+    m_cursor_cluster = current;
+    cluster = current;
+    return Status::kOk;
+}
+
+// ---- Files --------------------------------------------------------------------------------
+
+Status FatNode::read(uint64_t offset, lib::Span<char> out, size_t& count) {
+    count = 0;
+    if (m_directory) {
+        return Status::kIsDirectory;
+    }
+    if (m_deleted) {
+        return Status::kNotFound;
+    }
+    if (offset >= m_file_size || out.empty()) {
+        return Status::kOk;
+    }
+    if (const Status status = check_chain(); status != Status::kOk) {
+        return status;
+    }
+    const BootSector& boot = m_volume.m_boot;
+    const uint32_t shift = boot.m_sector_shift;
+    const uint32_t sector_bytes = boot.m_bytes_per_sector;
+    const size_t want = min_size(out.size(), static_cast<size_t>(m_file_size - offset));
+    size_t done = 0;
+    while (done < want) {
+        const uint64_t position = offset + done;
+        uint32_t cluster = kNoCluster;
+        if (const Status status =
+                cluster_at(static_cast<uint32_t>(position >> boot.m_cluster_shift), cluster);
+            status != Status::kOk) {
+            return status;
+        }
+        const uint32_t in_cluster = static_cast<uint32_t>(position & (boot.cluster_bytes() - 1));
+        const uint32_t first_sector = in_cluster >> shift;
+        const uint32_t within = in_cluster & (sector_bytes - 1);
+        const size_t left = want - done;
+        size_t sectors = (within + left + sector_bytes - 1) >> shift;
+        sectors = min_size(sectors, boot.m_sectors_per_cluster - first_sector);
+        sectors = min_size(sectors, kTransferBytes >> shift);
+        const size_t bytes = sectors << shift;
+        if (const Status status = m_volume.read_sectors(
+                cluster_sector(boot, cluster) + first_sector, static_cast<uint32_t>(sectors),
+                lib::Span<uint8_t>{m_volume.m_transfer, bytes});
+            status != Status::kOk) {
+            count = done;
+            return status;
+        }
+        const size_t piece = min_size(left, bytes - within);
+        memcpy(out.data() + done, m_volume.m_transfer + within, piece);
+        done += piece;
+    }
+    count = done;
+    return Status::kOk;
+}
+
+namespace {
+
+// Writes `data` at `offset` of `node`, whose chain covers the range.
+Status write_range(FatNode& node, uint64_t offset, lib::StringView data) {
+    Volume& volume = node.m_volume;
+    const BootSector& boot = volume.m_boot;
+    const uint32_t shift = boot.m_sector_shift;
+    const uint32_t sector_bytes = boot.m_bytes_per_sector;
+    size_t done = 0;
+    while (done < data.size()) {
+        const uint64_t position = offset + done;
+        uint32_t cluster = kNoCluster;
+        if (const Status status =
+                node.cluster_at(static_cast<uint32_t>(position >> boot.m_cluster_shift), cluster);
+            status != Status::kOk) {
+            return status;
+        }
+        const uint32_t in_cluster = static_cast<uint32_t>(position & (boot.cluster_bytes() - 1));
+        const uint32_t first_sector = in_cluster >> shift;
+        const uint32_t within = in_cluster & (sector_bytes - 1);
+        const size_t left = data.size() - done;
+        size_t sectors = (within + left + sector_bytes - 1) >> shift;
+        sectors = min_size(sectors, boot.m_sectors_per_cluster - first_sector);
+        sectors = min_size(sectors, kTransferBytes >> shift);
+        const size_t bytes = sectors << shift;
+        const size_t piece = min_size(left, bytes - within);
+        const uint64_t lba = cluster_sector(boot, cluster) + first_sector;
+        // A partly covered first or last sector keeps the bytes around the piece.
+        if (within != 0 || ((within + piece) & (sector_bytes - 1)) != 0) {
+            if (const Status status = volume.read_sectors(
+                    lba, static_cast<uint32_t>(sectors),
+                    lib::Span<uint8_t>{volume.m_transfer, bytes});
+                status != Status::kOk) {
+                return status;
+            }
+        }
+        memcpy(volume.m_transfer + within, data.data() + done, piece);
+        if (const Status status =
+                volume.write_data(lba, static_cast<uint32_t>(sectors),
+                                  lib::Span<const uint8_t>{volume.m_transfer, bytes});
+            status != Status::kOk) {
+            return status;
+        }
+        done += piece;
+    }
+    return Status::kOk;
+}
+
+// The node's short entry with its size, first cluster and write time now.
+Status store_entry(FatNode& node) {
+    Volume& volume = node.m_volume;
+    uint8_t entry[kEntryBytes] = {};
+    if (const Status status = volume.read_entry(node.m_entry_lba, node.m_entry_offset, entry);
+        status != Status::kOk) {
+        return status;
+    }
+    if (entry[0] == kEntryEnd || entry[0] == kEntryDeleted ||
+        is_long_name_entry(entry[kOffAttributes])) {
+        return volume.corrupt("directory entry changed under a file", node.m_first_cluster,
+                              Link::kEnd);
+    }
+    uint16_t date = 0;
+    uint16_t time = 0;
+    volume.timestamp(date, time);
+    store32(entry, kOffFileSize, node.m_directory ? 0 : node.m_file_size);
+    set_entry_first_cluster(entry, node.m_first_cluster);
+    store16(entry, kOffWriteTime, time);
+    store16(entry, kOffWriteDate, date);
+    store16(entry, kOffAccessDate, date);
+    if (!node.m_directory) {
+        entry[kOffAttributes] = static_cast<uint8_t>(entry[kOffAttributes] | kAttrArchive);
+    }
+    node.m_attributes = entry[kOffAttributes];
+    return volume.write_entry(node.m_entry_lba, node.m_entry_offset, entry);
+}
+
+}  // namespace
+
+Status FatNode::write(uint64_t offset, lib::StringView data, size_t& count) {
+    count = 0;
+    if (m_directory) {
+        return Status::kIsDirectory;
+    }
+    if (m_deleted) {
+        return Status::kNotFound;
+    }
+    if (!m_volume.writable()) {
+        return Status::kReadOnly;
+    }
+    if (offset > m_file_size) {
+        return Status::kInvalidOffset;
+    }
+    if (data.empty()) {
+        return Status::kOk;
+    }
+    const uint64_t end = offset + data.size();
+    if (end > kMaxFileSize) {
+        return Status::kFileTooLarge;
+    }
+    io::DeviceGuard guard;
+    if (guard.acquire(m_volume.m_device) != io::Status::kOk) {
+        return Status::kBusy;
+    }
+    if (const Status status = check_chain(); status != Status::kOk) {
+        return status;
+    }
+    const uint32_t need = clusters_for(m_volume.m_boot, end);
+    const uint32_t had = m_chain_length;
+    const uint32_t old_last = m_last_cluster;
+    const uint32_t old_size = m_file_size;
+    // The clusters first, all of them: a full volume refuses the write
+    // before any byte of it is stored.
+    uint32_t added_first = kNoCluster;
+    if (need > had) {
+        uint32_t added_last = kNoCluster;
+        if (const Status status = m_volume.allocate_chain(had == 0 ? kNoCluster : old_last,
+                                                          need - had, false, added_first,
+                                                          added_last);
+            status != Status::kOk) {
+            return status;
+        }
+        if (had == 0) {
+            m_first_cluster = added_first;
+            m_cursor_index = 0;
+            m_cursor_cluster = added_first;
+        }
+        m_chain_length = need;
+        m_last_cluster = added_last;
+    }
+    // Data, then the FAT, then the entry: the entry never names clusters
+    // the FAT does not hold.
+    Status status = write_range(*this, offset, data);
+    if (status == Status::kOk) {
+        status = m_volume.flush_fat();
+    }
+    if (status == Status::kOk) {
+        if (end > m_file_size) {
+            m_file_size = static_cast<uint32_t>(end);
+        }
+        status = store_entry(*this);
+        if (status == Status::kOk) {
+            // The entry is on the disk: from here on nothing is undone.
+            status = m_volume.commit();
+            if (status == Status::kOk) {
+                count = data.size();
+            }
+            return status;
+        }
+    }
+    // Undo the growth, so that the chain matches the size again.
+    m_file_size = old_size;
+    if (need > had) {
+        if (had == 0) {
+            static_cast<void>(m_volume.free_chain(added_first, need - had));
+            m_first_cluster = kNoCluster;
+        } else {
+            static_cast<void>(m_volume.set_fat_entry(old_last, kEndOfChain));
+            static_cast<void>(m_volume.free_chain(added_first, need - had));
+        }
+        m_chain_length = had;
+        m_last_cluster = old_last;
+        m_cursor_index = 0;
+        m_cursor_cluster = m_first_cluster;
+        static_cast<void>(m_volume.commit());
+    }
+    return status;
+}
+
+Status FatNode::truncate(uint64_t length) {
+    if (m_directory) {
+        return Status::kIsDirectory;
+    }
+    if (m_deleted) {
+        return Status::kNotFound;
+    }
+    if (length > m_file_size) {
+        return Status::kInvalidOffset;
+    }
+    if (!m_volume.writable()) {
+        return Status::kReadOnly;
+    }
+    io::DeviceGuard guard;
+    if (guard.acquire(m_volume.m_device) != io::Status::kOk) {
+        return Status::kBusy;
+    }
+    if (const Status status = check_chain(); status != Status::kOk) {
+        return status;
+    }
+    const uint32_t keep = clusters_for(m_volume.m_boot, length);
+    // The entry first (the smaller size), then the clusters it no longer
+    // covers: a failure in between leaves the chain longer than the file
+    // (lost clusters, reported as corrupt), never a size beyond the chain.
+    const uint32_t old_first = m_first_cluster;
+    m_file_size = static_cast<uint32_t>(length);
+    if (keep == 0) {
+        m_first_cluster = kNoCluster;
+    }
+    if (const Status status = store_entry(*this); status != Status::kOk) {
+        return status;
+    }
+    if (keep < m_chain_length) {
+        if (keep == 0) {
+            if (const Status status = m_volume.free_chain(old_first, m_chain_length);
+                status != Status::kOk) {
+                return status;
+            }
+            m_last_cluster = kNoCluster;
+        } else {
+            uint32_t last = kNoCluster;
+            if (const Status status = cluster_at(keep - 1, last); status != Status::kOk) {
+                return status;
+            }
+            uint32_t next = 0;
+            Link link = Link::kEnd;
+            if (const Status status = m_volume.next_link(last, next, link); status != Status::kOk) {
+                return status;
+            }
+            if (link != Link::kNext) {
+                return m_volume.corrupt("chain ended early while truncating", last, link);
+            }
+            if (const Status status = m_volume.set_fat_entry(last, kEndOfChain);
+                status != Status::kOk) {
+                return status;
+            }
+            if (const Status status = m_volume.free_chain(next, m_chain_length - keep);
+                status != Status::kOk) {
+                return status;
+            }
+            m_last_cluster = last;
+        }
+        m_chain_length = keep;
+    }
+    m_cursor_index = 0;
+    m_cursor_cluster = m_first_cluster;
+    return m_volume.commit();
+}
+
+// ---- Directories ----------------------------------------------------------------------------
+
+Status FatNode::lookup(lib::StringView name, Node*& out) {
+    if (!m_directory) {
+        return Status::kNotDirectory;
+    }
+    if (m_deleted) {
+        return Status::kNotFound;
+    }
+    Entry entry;
+    if (const Status status = m_volume.find(m_first_cluster, name, entry); status != Status::kOk) {
+        return status;
+    }
+    FatNode* node = nullptr;
+    if (const Status status = m_volume.child_node(*this, entry, node); status != Status::kOk) {
+        return status;
+    }
+    out = node;
+    return Status::kOk;
+}
+
+Status FatNode::child_at(size_t index, Node*& out) {
+    if (!m_directory) {
+        return Status::kNotDirectory;
+    }
+    if (m_deleted) {
+        return Status::kNotFound;
+    }
+    // Listing in order continues where the previous call stopped.
+    if (!m_list_valid || index < m_list_index) {
+        m_list_index = 0;
+        m_list_position = ScanPosition{};
+        m_list_valid = true;
+    }
+    Entry entry;
+    for (;;) {
+        const Status status = m_volume.scan(m_first_cluster, m_list_position, entry);
+        if (status != Status::kOk) {
+            if (status != Status::kNotFound) {
+                m_list_valid = false;
+            }
+            return status;
+        }
+        if (m_list_index++ == index) {
+            break;
+        }
+    }
+    FatNode* node = nullptr;
+    if (const Status status = m_volume.child_node(*this, entry, node); status != Status::kOk) {
+        return status;
+    }
+    out = node;
+    return Status::kOk;
+}
+
+Status FatNode::create(lib::StringView name, NodeType type, Node*& out) {
+    if (!m_directory) {
+        return Status::kNotDirectory;
+    }
+    if (m_deleted) {
+        return Status::kNotFound;
+    }
+    if (name.size() > kMaxName) {
+        return Status::kNameTooLong;
+    }
+    if (!is_valid_name(name) || !is_valid_long_name(name, kMaxName)) {
+        return Status::kInvalidName;
+    }
+    if (!m_volume.writable()) {
+        return Status::kReadOnly;
+    }
+    io::DeviceGuard guard;
+    if (guard.acquire(m_volume.m_device) != io::Status::kOk) {
+        return Status::kBusy;
+    }
+    if (const Status status = check_chain(); status != Status::kOk) {
+        return status;
+    }
+    {
+        Entry existing;
+        const Status status = m_volume.find(m_first_cluster, name, existing);
+        if (status == Status::kOk) {
+            return Status::kExists;  // in any case, as a long or a short name
+        }
+        if (status != Status::kNotFound) {
+            return status;
+        }
+    }
+
+    // The short name: the name itself if it is an upper-case 8.3 name (no
+    // long name entries then); the name in upper case if only its case keeps
+    // it from being one ("inner.txt": INNER.TXT, as Windows does) and that
+    // is free; otherwise its basis with the first free numeric tail
+    // ("LONGFI~1.TXT").
+    uint8_t short_name[kShortNameBytes] = {};
+    const bool needs_long = !exact_short_name(name, short_name);
+    if (needs_long) {
+        bool found = false;
+        char upper[kMaxName] = {};
+        for (size_t i = 0; i < name.size(); ++i) {
+            upper[i] = to_upper(name[i]);
+        }
+        if (exact_short_name(lib::StringView{upper, name.size()}, short_name)) {
+            bool used = true;
+            if (const Status status = m_volume.short_name_used(m_first_cluster, short_name, used);
+                status != Status::kOk) {
+                return status;
+            }
+            found = !used;
+        }
+        uint8_t basis[kShortNameBytes] = {};
+        short_name_basis(name, basis);
+        for (uint32_t n = 1; n <= 999'999 && !found; ++n) {
+            memcpy(short_name, basis, kShortNameBytes);
+            apply_numeric_tail(short_name, n);
+            bool used = true;
+            if (const Status status = m_volume.short_name_used(m_first_cluster, short_name, used);
+                status != Status::kOk) {
+                return status;
+            }
+            found = !used;
+        }
+        if (!found) {
+            return Status::kNoSpace;
+        }
+    }
+    const uint32_t long_entries =
+        needs_long ? static_cast<uint32_t>(long_name_entries(name.size())) : 0;
+    uint16_t date = 0;
+    uint16_t time = 0;
+    m_volume.timestamp(date, time);
+
+    // A directory's first cluster, zeroed, with "." and "..".
+    const bool directory = type == NodeType::kDirectory;
+    uint32_t cluster = kNoCluster;
+    if (directory) {
+        uint32_t last = kNoCluster;
+        if (const Status status = m_volume.allocate_chain(kNoCluster, 1, true, cluster, last);
+            status != Status::kOk) {
+            return status;
+        }
+        uint8_t dot[kShortNameBytes] = {'.', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '};
+        uint8_t dotdot[kShortNameBytes] = {'.', '.', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '};
+        uint8_t entry[kEntryBytes] = {};
+        lib::fill_bytes(m_volume.m_transfer, 0, m_volume.m_boot.m_bytes_per_sector);
+        make_short_entry(entry, dot, kAttrDirectory, cluster, date, time);
+        memcpy(m_volume.m_transfer, entry, kEntryBytes);
+        // ".." of a directory in the root names cluster 0, as the format asks.
+        make_short_entry(entry, dotdot, kAttrDirectory, m_parent == nullptr ? 0 : m_first_cluster,
+                         date, time);
+        memcpy(m_volume.m_transfer + kEntryBytes, entry, kEntryBytes);
+        if (const Status status = m_volume.write_data(
+                cluster_sector(m_volume.m_boot, cluster), 1,
+                lib::Span<const uint8_t>{m_volume.m_transfer, m_volume.m_boot.m_bytes_per_sector});
+            status != Status::kOk) {
+            static_cast<void>(m_volume.free_chain(cluster, 1));
+            static_cast<void>(m_volume.commit());
+            return status;
+        }
+    }
+
+    // The slots: long name entries (last part first), then the short entry.
+    uint32_t first_slot = 0;
+    Status status = m_volume.free_slots(m_first_cluster, long_entries + 1, first_slot);
+    uint32_t written = 0;
+    const uint8_t checksum =
+        short_name_checksum(lib::Span<const uint8_t>{short_name, kShortNameBytes});
+    uint8_t entry[kEntryBytes] = {};
+    for (uint32_t i = 0; status == Status::kOk && i < long_entries; ++i) {
+        store_long_name_entry(entry, name, long_entries - i, i == 0, checksum);
+        status = m_volume.write_slot(m_first_cluster, first_slot + i, entry);
+        if (status == Status::kOk) {
+            ++written;
+        }
+    }
+    make_short_entry(entry, short_name, directory ? kAttrDirectory : kAttrArchive, cluster, date,
+                     time);
+    if (status == Status::kOk) {
+        status = m_volume.write_slot(m_first_cluster, first_slot + long_entries, entry);
+    }
+    if (status == Status::kOk) {
+        status = m_volume.commit();
+    }
+    directory_changed();
+    if (status != Status::kOk) {
+        if (written != 0) {
+            static_cast<void>(m_volume.delete_slots(m_first_cluster, first_slot,
+                                                    first_slot + written - 1));
+        }
+        if (cluster != kNoCluster) {
+            static_cast<void>(m_volume.free_chain(cluster, 1));
+        }
+        static_cast<void>(m_volume.commit());
+        return status;
+    }
+
+    // The node, made from what was written.
+    Entry made;
+    made.m_slot = first_slot + long_entries;
+    made.m_first_slot = first_slot;
+    if (const Status found = m_volume.slot_position(m_first_cluster, made.m_slot, made.m_lba,
+                                                    made.m_offset);
+        found != Status::kOk) {
+        return found;
+    }
+    memcpy(made.m_raw, entry, kEntryBytes);
+    made.m_short_length = format_short_name(made.raw(), made.m_short);
+    for (size_t i = 0; i < name.size(); ++i) {
+        made.m_name[i] = name[i];
+    }
+    made.m_name_length = name.size();
+    FatNode* node = nullptr;
+    if (const Status made_status = m_volume.child_node(*this, made, node);
+        made_status != Status::kOk) {
+        return made_status;
+    }
+    out = node;
+    return Status::kOk;
+}
+
+Status FatNode::remove(lib::StringView name) {
+    if (!m_directory) {
+        return Status::kNotDirectory;
+    }
+    if (m_deleted) {
+        return Status::kNotFound;
+    }
+    if (!m_volume.writable()) {
+        return Status::kReadOnly;
+    }
+    io::DeviceGuard guard;
+    if (guard.acquire(m_volume.m_device) != io::Status::kOk) {
+        return Status::kBusy;
+    }
+    Entry entry;
+    if (const Status status = m_volume.find(m_first_cluster, name, entry); status != Status::kOk) {
+        return status;
+    }
+    FatNode* node = nullptr;
+    if (const Status status = m_volume.child_node(*this, entry, node); status != Status::kOk) {
+        return status;
+    }
+    // A broken chain is not freed: it might run into other files' clusters.
+    if (const Status status = node->check_chain(); status != Status::kOk) {
+        return status;
+    }
+    if (node->m_directory) {
+        bool empty = false;
+        if (const Status status = m_volume.is_empty(node->m_first_cluster, empty);
+            status != Status::kOk) {
+            return status;
+        }
+        if (!empty) {
+            return Status::kNotEmpty;
+        }
+    }
+    // The entries first, then the clusters: a failure in between leaves lost
+    // clusters, never an entry naming free ones.
+    if (const Status status =
+            m_volume.delete_slots(m_first_cluster, entry.m_first_slot, entry.m_slot);
+        status != Status::kOk) {
+        return status;
+    }
+    directory_changed();
+    node->mark_deleted();
+    if (node->m_chain_length != 0) {
+        if (const Status status = m_volume.free_chain(node->m_first_cluster, node->m_chain_length);
+            status != Status::kOk) {
+            return status;
+        }
+    }
+    return m_volume.commit();
+}
+
+}  // namespace valk::fs::fat32::detail

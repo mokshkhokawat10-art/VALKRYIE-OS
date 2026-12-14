@@ -5,7 +5,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "arch/x86/cpu.hpp"
 #include "core/assert.hpp"
 #include "fs/vfs.hpp"
 #include "memory/address.hpp"
@@ -182,21 +181,19 @@ Status read_file(lib::StringView path, FileImage& out, LoadInfo* info) {
     VALK_ASSERT(out.m_data == nullptr && out.m_size == 0, "exec: read_file() into a used buffer");
     LoadInfo unused;
     LoadInfo& result = info != nullptr ? *info : unused;
+    // The VFS lock for the whole read (ROADMAP 9.4): a node of a disk file
+    // system lives only while its volume is mounted, and the lock keeps an
+    // unmount out until the file is in memory.
+    const fs::VfsGuard guard;
     fs::Node* node = nullptr;
-    uint64_t size = 0;
-    {
-        // The VFS is not synchronized: the system services call it with
-        // interrupts off too. Nodes are never freed (fs/node.hpp).
-        const arch::InterruptGuard guard;
-        result.m_fs_status = fs::lookup(path, node);
-        if (result.m_fs_status != fs::Status::kOk) {
-            return Status::kFileNotFound;
-        }
-        if (node->type() != fs::NodeType::kFile) {
-            return Status::kNotAFile;
-        }
-        size = node->size();
+    result.m_fs_status = fs::lookup(path, node);
+    if (result.m_fs_status != fs::Status::kOk) {
+        return Status::kFileNotFound;
     }
+    if (node->type() != fs::NodeType::kFile) {
+        return Status::kNotAFile;
+    }
+    const uint64_t size = node->size();
     result.m_file_size = size;
     if (size > kMaxFileSize) {
         return Status::kFileTooLarge;
@@ -213,7 +210,6 @@ Status read_file(lib::StringView path, FileImage& out, LoadInfo* info) {
         const size_t want = out.m_size - offset < kReadChunk ? out.m_size - offset : kReadChunk;
         const lib::Span<char> chunk{reinterpret_cast<char*>(out.m_data + offset), want};
         size_t count = 0;
-        const arch::InterruptGuard guard;
         result.m_fs_status = node->read(offset, chunk, count);
         if (result.m_fs_status != fs::Status::kOk || count != want || node->size() != size) {
             return Status::kReadFailed;  // the destructor frees the buffer

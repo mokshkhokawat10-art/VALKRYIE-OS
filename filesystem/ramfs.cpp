@@ -79,9 +79,12 @@ public:
         return Status::kOk;
     }
 
-    [[nodiscard]] Status truncate() override {
-        totals.m_bytes -= m_size;
-        m_size = 0;
+    [[nodiscard]] Status truncate(uint64_t length) override {
+        if (length > m_size) {
+            return Status::kInvalidOffset;
+        }
+        totals.m_bytes -= m_size - length;
+        m_size = length;
         return Status::kOk;
     }
 
@@ -91,6 +94,13 @@ public:
     [[nodiscard]] Status child_at(size_t, Node*&) override { return Status::kNotDirectory; }
     [[nodiscard]] Status create(lib::StringView, NodeType, Node*&) override {
         return Status::kNotDirectory;
+    }
+    [[nodiscard]] Status remove(lib::StringView) override { return Status::kNotDirectory; }
+
+    // The bytes a removed file no longer counts (ROADMAP 9.4).
+    void forget() {
+        totals.m_bytes -= m_size;
+        --totals.m_files;
     }
 
 private:
@@ -135,7 +145,7 @@ public:
         count = 0;
         return Status::kIsDirectory;
     }
-    [[nodiscard]] Status truncate() override { return Status::kIsDirectory; }
+    [[nodiscard]] Status truncate(uint64_t) override { return Status::kIsDirectory; }
 
     [[nodiscard]] Status lookup(lib::StringView name, Node*& out) override {
         for (RamNode* node = m_first; node != nullptr; node = node->m_next_sibling) {
@@ -202,6 +212,37 @@ public:
             ++totals.m_directories;
         }
         out = node;
+        return Status::kOk;
+    }
+
+    // Unlinks the entry (ROADMAP 9.4). The node itself is not freed: ramfs
+    // nodes live as long as the kernel, so a pointer someone still holds
+    // stays valid (it no longer has a parent).
+    [[nodiscard]] Status remove(lib::StringView name) override {
+        RamNode* previous = nullptr;
+        RamNode* node = m_first;
+        while (node != nullptr && compare_names(node->name(), name) < 0) {
+            previous = node;
+            node = node->m_next_sibling;
+        }
+        if (node == nullptr || compare_names(node->name(), name) != 0) {
+            return Status::kNotFound;
+        }
+        if (node->type() == NodeType::kDirectory) {
+            if (static_cast<RamDirectory*>(node)->m_count != 0) {
+                return Status::kNotEmpty;
+            }
+            --totals.m_directories;
+        } else {
+            static_cast<RamFile*>(node)->forget();
+        }
+        if (previous != nullptr) {
+            previous->m_next_sibling = node->m_next_sibling;
+        } else {
+            m_first = node->m_next_sibling;
+        }
+        node->m_next_sibling = nullptr;
+        --m_count;
         return Status::kOk;
     }
 

@@ -31,6 +31,13 @@ enum class Status : int32_t {
     kUnsupported = -10,     // the hardware or the service is not there
     kNotReady = -11,        // the service has not been started
     kIoError = -12,         // a device failed the operation (ROADMAP 9.2)
+    // ROADMAP 9.4: disk file systems.
+    kNoSpace = -13,         // the volume is full
+    kNotEmpty = -14,        // removing a directory that has entries
+    kReadOnly = -15,        // a change on a read-only file system or device
+    kBusy = -16,            // a mount point, an open file, a mounted device
+    kCorrupt = -17,         // the file system's structures are damaged
+    kTooLarge = -18,        // beyond the file system's largest file
 };
 
 [[nodiscard]] constexpr lib::StringView status_name(Status status) {
@@ -61,6 +68,18 @@ enum class Status : int32_t {
         return "service not ready";
     case Status::kIoError:
         return "I/O error";
+    case Status::kNoSpace:
+        return "no space left on the volume";
+    case Status::kNotEmpty:
+        return "directory not empty";
+    case Status::kReadOnly:
+        return "read-only file system";
+    case Status::kBusy:
+        return "in use";
+    case Status::kCorrupt:
+        return "file system corrupted";
+    case Status::kTooLarge:
+        return "file too large";
     }
     return "unknown error";
 }

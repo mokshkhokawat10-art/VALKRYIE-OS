@@ -82,4 +82,36 @@ void start_ata_demo();
 // scan and sched::init().
 void start_io_demo();
 
+// The FAT32 demonstration (ROADMAP 9.4, ARCHITECTURE.md §8). With "fatdemo"
+// kmain starts the "fat-demo" process, which works on the FAT32 development
+// disk (`make fat-disk`; sector 0 must carry its signature, or only part 1
+// runs), through the file services as the shell does, the VFS and the
+// FAT32 driver's diagnostics:
+//   1. detection: the file system on every block device; the disk's MBR and
+//      its partition 3 are not taken for FAT32;
+//   2. the boot sector and BPB, FSInfo against the FAT scan, FAT[0] and [1];
+//   3. mounting: unmount the boot mount, mount elsewhere; refusals: the same
+//      device twice, no file system, no device, an open file, the current
+//      directory inside, rm of a mount point;
+//   4. what mtools wrote: short names with lower-case flags, long names, the
+//      short alias of a long name, any case, nested directories, a file of
+//      31 clusters read in odd pieces, an empty file, a directory of 40
+//      entries over several clusters, directory order;
+//   5. persistence: the previous run's record and 1500-line pattern;
+//   6. create, write (pieces that cross sectors and clusters), append,
+//      overwrite in place, truncate, remove; numeric tails; invalid, taken
+//      and too long names; open files and non-empty directories refused;
+//      40 long-named files growing a directory; no cluster lost;
+//   7. two threads writing two files at once;
+//   8. errors on partition 2: a looping chain, a reserved value and a bad
+//      cluster inside chains (kCorrupt, never freed); a full volume (all or
+//      nothing, then exactly full); FSInfo on the disk; a read-only mount;
+//   9. the MBR, the gap before partition 1, partition 3, the sectors after
+//      it and the disk's last sector unchanged; both FAT copies identical;
+//  10. this run's record and files for the next boot and for mtools, and
+//      partition 1 mounted again where the boot put it.
+// The last line counts the checks. After the boot-time mounts (fs/mounts.hpp)
+// and sched::init().
+void start_fat32_demo();
+
 }  // namespace valk::storage

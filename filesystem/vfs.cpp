@@ -1,13 +1,77 @@
 #include "fs/vfs.hpp"
 
+#include <stddef.h>
+#include <stdint.h>
+
+#include "arch/x86/cpu.hpp"
 #include "core/assert.hpp"
+#include "core/log.hpp"
 #include "fs/path.hpp"
+#include "interrupts/irq.hpp"
+#include "process/scheduler.hpp"
 
 namespace valk::fs {
 
 namespace {
 
+// How often a waiter checks that the holder still exists.
+constexpr uint64_t kOwnerCheckMs = 100;
+
+// The VFS lock (ROADMAP 9.4): recursive, sleeping. Its fields change with
+// interrupts off, the kernel's mutual exclusion on one CPU.
+struct Lock {
+    sched::ThreadId m_owner = 0;
+    uint32_t m_depth = 0;  // 0: free
+    sched::WaitQueue m_waiters;
+};
+
+constinit Lock vfs_lock;
 constinit Node* root_node = nullptr;
+constinit MountPoint mounts[kMaxMounts] = {};
+constinit size_t mount_total = 0;
+
+[[nodiscard]] bool thread_alive(sched::ThreadId id) {
+    sched::ThreadInfo info;
+    for (size_t i = 0; sched::thread_info(i, info); ++i) {
+        if (info.m_id == id) {
+            return info.m_state != sched::ThreadState::kTerminated;
+        }
+    }
+    return false;
+}
+
+void acquire() {
+    VALK_ASSERT(!irq::in_interrupt(), "vfs: used in an interrupt handler");
+    const arch::InterruptGuard guard;
+    const sched::ThreadId self = sched::current_id();
+    if (vfs_lock.m_depth != 0 && vfs_lock.m_owner == self) {
+        ++vfs_lock.m_depth;
+        return;
+    }
+    while (vfs_lock.m_depth != 0) {
+        if (!thread_alive(vfs_lock.m_owner)) {
+            log::warn("vfs: lock taken over from thread %u, which ended holding it",
+                      vfs_lock.m_owner);
+            vfs_lock.m_depth = 0;
+            break;
+        }
+        // Before scheduling, and in thread 0, nothing can wait: only one
+        // flow runs then, so the lock is never held by another.
+        VALK_ASSERT(sched::running() && self != 0, "vfs: lock contended where no thread can wait");
+        static_cast<void>(sched::wait_for(vfs_lock.m_waiters, kOwnerCheckMs));
+    }
+    vfs_lock.m_owner = self;
+    vfs_lock.m_depth = 1;
+}
+
+void release() {
+    const arch::InterruptGuard guard;
+    VALK_ASSERT(vfs_lock.m_depth != 0 && vfs_lock.m_owner == sched::current_id(),
+                "vfs: lock released by a thread that does not hold it");
+    if (--vfs_lock.m_depth == 0) {
+        sched::wake_all(vfs_lock.m_waiters);
+    }
+}
 
 // A normalized path: absolute, without "." and "..".
 [[nodiscard]] bool is_normalized(lib::StringView path) {
@@ -24,27 +88,44 @@ constinit Node* root_node = nullptr;
     return true;
 }
 
-}  // namespace
-
-void mount_root(Node& root) {
-    VALK_ASSERT(root_node == nullptr, "vfs: the root is mounted already");
-    VALK_ASSERT(root.type() == NodeType::kDirectory, "vfs: the root must be a directory");
-    root_node = &root;
+// Whether the normalized `prefix` is `path` or a directory above it.
+[[nodiscard]] bool covers(lib::StringView prefix, lib::StringView path) {
+    if (prefix.size() == 1) {
+        return true;  // "/"
+    }
+    if (path.size() < prefix.size() || !(path.substr(0, prefix.size()) == prefix)) {
+        return false;
+    }
+    return path.size() == prefix.size() || path[prefix.size()] == '/';
 }
 
-bool mounted() {
-    return root_node != nullptr;
+// The mount holding `path`: the longest mount point that covers it, or
+// kMaxMounts for the root ramfs.
+[[nodiscard]] size_t holder(lib::StringView path) {
+    size_t best = kMaxMounts;
+    size_t best_length = 0;
+    for (size_t i = 0; i < mount_total; ++i) {
+        const lib::StringView point = mounts[i].path();
+        if (point.size() > best_length && covers(point, path)) {
+            best = i;
+            best_length = point.size();
+        }
+    }
+    return best;
 }
 
-Status lookup(lib::StringView path, Node*& out) {
-    if (root_node == nullptr) {
-        return Status::kNotMounted;
+[[nodiscard]] size_t exact_mount(lib::StringView path) {
+    for (size_t i = 0; i < mount_total; ++i) {
+        if (mounts[i].path() == path) {
+            return i;
+        }
     }
-    if (!is_normalized(path)) {
-        return Status::kInvalidPath;
-    }
-    Node* node = root_node;
-    PathComponents parts{path};
+    return kMaxMounts;
+}
+
+// Walks the components of `rest` from `node`.
+[[nodiscard]] Status walk(Node* node, lib::StringView rest, Node*& out) {
+    PathComponents parts{rest};
     lib::StringView name;
     while (parts.next(name)) {
         if (node->type() != NodeType::kDirectory) {
@@ -60,17 +141,58 @@ Status lookup(lib::StringView path, Node*& out) {
     return Status::kOk;
 }
 
-Status create(lib::StringView path, NodeType type, Node*& out) {
+[[nodiscard]] Status check_path(lib::StringView path) {
     if (root_node == nullptr) {
         return Status::kNotMounted;
     }
-    if (!is_normalized(path)) {
-        return Status::kInvalidPath;
+    return is_normalized(path) ? Status::kOk : Status::kInvalidPath;
+}
+
+}  // namespace
+
+VfsGuard::VfsGuard() {
+    acquire();
+}
+
+VfsGuard::~VfsGuard() {
+    release();
+}
+
+bool vfs_lock_held() {
+    const arch::InterruptGuard guard;
+    return vfs_lock.m_depth != 0 && vfs_lock.m_owner == sched::current_id();
+}
+
+void mount_root(Node& root) {
+    VALK_ASSERT(root_node == nullptr, "vfs: the root is mounted already");
+    VALK_ASSERT(root.type() == NodeType::kDirectory, "vfs: the root must be a directory");
+    root_node = &root;
+}
+
+bool mounted() {
+    return root_node != nullptr;
+}
+
+Status lookup(lib::StringView path, Node*& out) {
+    if (const Status status = check_path(path); status != Status::kOk) {
+        return status;
+    }
+    const size_t index = holder(path);
+    if (index == kMaxMounts) {
+        return walk(root_node, path, out);
+    }
+    const lib::StringView point = mounts[index].path();
+    return walk(&mounts[index].m_fs->root(), path.substr(point.size(), path.size()), out);
+}
+
+Status create(lib::StringView path, NodeType type, Node*& out) {
+    if (const Status status = check_path(path); status != Status::kOk) {
+        return status;
     }
     lib::StringView parent_path;
     lib::StringView name;
-    if (!split_parent(path, parent_path, name)) {
-        return Status::kExists;  // "/": the root always exists
+    if (!split_parent(path, parent_path, name) || exact_mount(path) != kMaxMounts) {
+        return Status::kExists;  // "/" and the mount points always exist
     }
     Node* parent = nullptr;
     if (const Status status = lookup(parent_path, parent); status != Status::kOk) {
@@ -83,20 +205,25 @@ Status create(lib::StringView path, NodeType type, Node*& out) {
 }
 
 Status make_directories(lib::StringView path, Node*& out) {
-    if (root_node == nullptr) {
-        return Status::kNotMounted;
+    if (const Status status = check_path(path); status != Status::kOk) {
+        return status;
     }
-    if (!is_normalized(path)) {
-        return Status::kInvalidPath;
-    }
+    // Each prefix in turn, so that the walk crosses mount points.
+    char prefix[kMaxPath + 1] = {};
+    size_t length = 0;
     Node* node = root_node;
     PathComponents parts{path};
     lib::StringView name;
     while (parts.next(name)) {
+        prefix[length++] = '/';
+        for (const char c : name) {
+            prefix[length++] = c;
+        }
+        const lib::StringView current{prefix, length};
         Node* next = nullptr;
-        Status status = node->lookup(name, next);
+        Status status = lookup(current, next);
         if (status == Status::kNotFound) {
-            status = node->create(name, NodeType::kDirectory, next);
+            status = create(current, NodeType::kDirectory, next);
         }
         if (status != Status::kOk) {
             return status;
@@ -108,6 +235,110 @@ Status make_directories(lib::StringView path, Node*& out) {
     }
     out = node;
     return Status::kOk;
+}
+
+Status remove(lib::StringView path) {
+    if (const Status status = check_path(path); status != Status::kOk) {
+        return status;
+    }
+    lib::StringView parent_path;
+    lib::StringView name;
+    if (!split_parent(path, parent_path, name) || exact_mount(path) != kMaxMounts) {
+        return Status::kBusy;  // "/" and the mount points stay
+    }
+    Node* parent = nullptr;
+    if (const Status status = lookup(parent_path, parent); status != Status::kOk) {
+        return status;
+    }
+    if (parent->type() != NodeType::kDirectory) {
+        return Status::kNotDirectory;
+    }
+    return parent->remove(name);
+}
+
+Status mount(lib::StringView path, FileSystem& fs) {
+    if (const Status status = check_path(path); status != Status::kOk) {
+        return status;
+    }
+    if (path.size() == 1 || exact_mount(path) != kMaxMounts) {
+        return Status::kBusy;
+    }
+    for (size_t i = 0; i < mount_total; ++i) {
+        if (mounts[i].m_fs == &fs) {
+            return Status::kBusy;
+        }
+    }
+    Node* directory = nullptr;
+    if (const Status status = lookup(path, directory); status != Status::kOk) {
+        return status;
+    }
+    if (directory->type() != NodeType::kDirectory) {
+        return Status::kNotDirectory;
+    }
+    if (mount_total == kMaxMounts) {
+        return Status::kNoSpace;
+    }
+    MountPoint& entry = mounts[mount_total++];
+    entry = MountPoint{};
+    for (size_t i = 0; i < path.size(); ++i) {
+        entry.m_path[i] = path[i];
+    }
+    entry.m_path_length = path.size();
+    entry.m_fs = &fs;
+    return Status::kOk;
+}
+
+Status unmount(lib::StringView path, FileSystem*& out) {
+    if (const Status status = check_path(path); status != Status::kOk) {
+        return status;
+    }
+    const size_t index = exact_mount(path);
+    if (index == kMaxMounts) {
+        return Status::kNotFound;
+    }
+    for (size_t i = 0; i < mount_total; ++i) {
+        if (i != index && covers(path, mounts[i].path())) {
+            return Status::kBusy;  // another file system is mounted inside this one
+        }
+    }
+    out = mounts[index].m_fs;
+    for (size_t i = index; i + 1 < mount_total; ++i) {
+        mounts[i] = mounts[i + 1];
+    }
+    mounts[--mount_total] = MountPoint{};
+    return Status::kOk;
+}
+
+size_t mount_count() {
+    return mount_total;
+}
+
+bool mount_at(size_t index, MountPoint& out) {
+    if (index >= mount_total) {
+        return false;
+    }
+    out = mounts[index];
+    return true;
+}
+
+FileSystem* mounted_at(lib::StringView path) {
+    const size_t index = exact_mount(path);
+    return index == kMaxMounts ? nullptr : mounts[index].m_fs;
+}
+
+bool mount_point_of(const FileSystem& fs, MountPoint& out) {
+    for (size_t i = 0; i < mount_total; ++i) {
+        if (mounts[i].m_fs == &fs) {
+            out = mounts[i];
+            return true;
+        }
+    }
+    return false;
+}
+
+FileSystem* file_system_of(lib::StringView path) {
+    const size_t index = holder(path);
+    return index == kMaxMounts ? nullptr : mounts[index].m_fs;
 }
 
 }  // namespace valk::fs

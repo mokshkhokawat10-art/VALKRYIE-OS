@@ -26,6 +26,7 @@ constexpr Command kCommands[] = {
     {"clear", "", "clear the screen", &run_clear},
     {"cpuinfo", "", "show the processor and its features", &run_cpuinfo},
     {"date", "", "show the date and time from the real-time clock", &run_date},
+    {"df", "", "show the size and free space of the mounted file systems", &run_df},
     {"diskinfo", "<device>", "show a disk or partition in detail", &run_diskinfo},
     {"disks", "", "list the disks and their partitions", &run_disks},
     {"echo", "[text]...", "print the arguments", &run_echo},
@@ -35,6 +36,8 @@ constexpr Command kCommands[] = {
     {"lsblk", "", "list the block devices (disks)", &run_lsblk},
     {"meminfo", "", "show physical memory and kernel heap usage", &run_meminfo},
     {"mkdir", "<directory>...", "create directories", &run_mkdir},
+    {"mount", "[-r] [device] [directory]",
+     "list mounts, or mount a FAT32 volume (default /mnt/<device>)", &run_mount},
     {"partitions", "", "list the partition tables found on the disks", &run_partitions},
     {"programs", "", "list the programs that run can start", &run_programs},
     {"ps", "", "list the kernel threads", &run_ps},
@@ -44,12 +47,16 @@ constexpr Command kCommands[] = {
     {"readsector", "<device> <sector> [bytes] [offset]",
      "show part of a sector, through the storage I/O layer (read-only)", &run_readsector},
     {"reboot", "", "restart the machine", &run_reboot},
+    {"rm", "<path>...", "remove files and empty directories", &run_rm},
     {"run", "<program>", "start a program, such as monitor or about", &run_run},
     {"shutdown", "", "power the machine off", &run_shutdown},
     {"sleep", "<milliseconds>", "wait, letting other threads run", &run_sleep},
     {"touch", "<file>...", "create empty files", &run_touch},
+    {"truncate", "<file> <bytes>", "cut a file to a size", &run_truncate},
+    {"umount", "<directory>", "unmount the file system mounted on a directory", &run_umount},
     {"uptime", "", "show the time since boot", &run_uptime},
     {"version", "", "show the kernel version", &run_version},
+    {"write", "[-a] <file> [text]...", "write a line of text to a file (-a: append)", &run_write},
 };
 
 constexpr lib::StringView kPromptStart = "valkryie:";

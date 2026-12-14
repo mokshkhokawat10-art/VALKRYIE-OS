@@ -1,8 +1,10 @@
 #pragma once
 
 // The VFS node interface (ROADMAP 5.5, ARCHITECTURE.md §8): what every file
-// system implements for its files and directories. ramfs is the only one so
-// far. Nodes live as long as their file system; there is no unlink yet.
+// system implements for its files and directories: ramfs (5.5) and FAT32
+// (9.4). A ramfs node lives as long as the kernel; a disk file system's
+// nodes live until it is unmounted (fs/filesystem.hpp). Callers hold the VFS
+// lock (fs/vfs.hpp) while they use a node.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -11,6 +13,8 @@
 #include "lib/string_view.hpp"
 
 namespace valk::fs {
+
+class FileSystem;
 
 enum class NodeType : uint8_t {
     kFile,
@@ -27,9 +31,18 @@ enum class Status : uint8_t {
     kInvalidPath,    // not absolute and normalized (path.hpp)
     kNameTooLong,
     kPathTooLong,
-    kInvalidOffset,  // a write that would leave a hole
+    kInvalidOffset,  // a write that would leave a hole, a truncation that would grow
     kNoMemory,
     kNotMounted,
+    // ROADMAP 9.4: disk file systems and mount points.
+    kIoError,        // the device failed a request
+    kNoSpace,        // no free cluster (or directory slot) is left
+    kNotEmpty,       // removing a directory that has entries
+    kReadOnly,       // a change on a read-only mount or device
+    kBusy,           // a mount point, an open file, a file system in use
+    kCorrupt,        // on-disk structures that break the format's rules
+    kNotSupported,   // an operation or format this file system does not have
+    kFileTooLarge,   // beyond the format's largest file
 };
 
 [[nodiscard]] constexpr lib::StringView status_name(Status status) {
@@ -58,6 +71,22 @@ enum class Status : uint8_t {
         return "out of memory";
     case Status::kNotMounted:
         return "no file system mounted";
+    case Status::kIoError:
+        return "I/O error";
+    case Status::kNoSpace:
+        return "no space left on the volume";
+    case Status::kNotEmpty:
+        return "directory not empty";
+    case Status::kReadOnly:
+        return "read-only file system";
+    case Status::kBusy:
+        return "in use";
+    case Status::kCorrupt:
+        return "file system corrupted";
+    case Status::kNotSupported:
+        return "not supported";
+    case Status::kFileTooLarge:
+        return "file too large";
     }
     return "unknown status";
 }
@@ -81,15 +110,25 @@ public:
     [[nodiscard]] virtual Status read(uint64_t offset, lib::Span<char> out, size_t& count) = 0;
     // Writes `data` at `offset` (at most the current size), growing the file.
     [[nodiscard]] virtual Status write(uint64_t offset, lib::StringView data, size_t& count) = 0;
-    // Empties the file.
-    [[nodiscard]] virtual Status truncate() = 0;
+    // Cuts the file to `length` bytes, at most its size (kInvalidOffset
+    // otherwise); 0 empties it. ROADMAP 9.4 (before: emptying only).
+    [[nodiscard]] virtual Status truncate(uint64_t length) = 0;
 
     // The entry called `name`.
     [[nodiscard]] virtual Status lookup(lib::StringView name, Node*& out) = 0;
-    // Entry `index` in name order; kNotFound past the last.
+    // Entry `index`: in name order (ramfs) or in directory order (FAT32);
+    // kNotFound past the last.
     [[nodiscard]] virtual Status child_at(size_t index, Node*& out) = 0;
     // A new, empty file or directory called `name`.
     [[nodiscard]] virtual Status create(lib::StringView name, NodeType type, Node*& out) = 0;
+    // Removes the entry called `name`: a file, or an empty directory
+    // (kNotEmpty otherwise). The VFS refuses mount points first (kBusy).
+    // ROADMAP 9.4.
+    [[nodiscard]] virtual Status remove(lib::StringView name) = 0;
+
+    // The mounted file system the node belongs to (fs/filesystem.hpp), or
+    // nullptr for the root ramfs. ROADMAP 9.4.
+    [[nodiscard]] virtual FileSystem* file_system() const { return nullptr; }
 
 protected:
     constexpr Node() = default;

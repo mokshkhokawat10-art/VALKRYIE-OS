@@ -159,4 +159,72 @@ void run_touch(const Arguments& args) {
     }
 }
 
+// ROADMAP 9.4: writing, removing and truncating, on any file system.
+
+void run_write(const Arguments& args) {
+    size_t first = 1;
+    bool append = false;
+    if (args.size() > 1 && args[1] == "-a") {
+        append = true;
+        first = 2;
+    }
+    if (args.size() <= first) {
+        report("write", "usage: write [-a] <file> [text]...");
+        return;
+    }
+    const lib::StringView path = args[first];
+    // The text: the other arguments joined by single spaces, as one line.
+    char text[sys::kMaxLine + 2] = {};
+    size_t length = 0;
+    for (size_t i = first + 1; i < args.size(); ++i) {
+        if (i > first + 1 && length < sys::kMaxLine) {
+            text[length++] = ' ';
+        }
+        for (const char c : args[i]) {
+            if (length < sys::kMaxLine) {
+                text[length++] = c;
+            }
+        }
+    }
+    if (args.size() > first + 1) {
+        text[length++] = '\n';
+    }
+    const uint32_t flags =
+        sys::kOpenWrite | sys::kOpenCreate | (append ? sys::kOpenAppend : sys::kOpenTruncate);
+    sys::Handle handle = 0;
+    if (const sys::Status status = sys::open(path, flags, handle); status != sys::Status::kOk) {
+        report("write", path, status);
+        return;
+    }
+    size_t written = 0;
+    const sys::Status status = sys::write(handle, lib::StringView{text, length}, written);
+    static_cast<void>(sys::close(handle));
+    if (status != sys::Status::kOk) {
+        report("write", path, status);
+    }
+}
+
+void run_rm(const Arguments& args) {
+    if (args.size() < 2) {
+        report("rm", "usage: rm <path>...");
+        return;
+    }
+    for (size_t i = 1; i < args.size(); ++i) {
+        if (const sys::Status status = sys::remove(args[i]); status != sys::Status::kOk) {
+            report("rm", args[i], status);
+        }
+    }
+}
+
+void run_truncate(const Arguments& args) {
+    uint64_t length = 0;
+    if (args.size() != 3 || !parse_unsigned(args[2], length)) {
+        report("truncate", "usage: truncate <file> <bytes>");
+        return;
+    }
+    if (const sys::Status status = sys::truncate(args[1], length); status != sys::Status::kOk) {
+        report("truncate", args[1], status);
+    }
+}
+
 }  // namespace valk::shell

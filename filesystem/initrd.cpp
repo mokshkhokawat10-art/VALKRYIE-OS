@@ -51,7 +51,7 @@ void record_failure(Result& result, lib::StringView path) {
     if (status == Status::kExists) {
         status = parent->lookup(name, file);
         if (status == Status::kOk) {
-            status = file->truncate();
+            status = file->truncate(0);
         }
     }
     if (status != Status::kOk) {

@@ -33,6 +33,7 @@ Version **0.1.0**, the result of a seven-day prototype sprint
 | Phase 9.1: block device subsystem (generic `BlockDevice` interface with checked requests, device registry with stable ids, RAM-backed device, `fs::Volume` boundary for future file systems), demo behind `blkdemo` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-13. **Demonstrated** 2026-12-13 in QEMU with the Phase 9.1 development ISO (below): 69 of 69 checks in each of two boots. Nothing persists on a RAM disk. Not exercised: the boot and compile-time test suites, UEFI. Design: [ARCHITECTURE.md §7, §8](docs/ARCHITECTURE.md) |
 | Phase 9.2: ATA/IDE PIO driver (legacy primary and secondary channels, IDENTIFY DEVICE, LBA28 PIO reads and writes with bounded waits, FLUSH CACHE, read-only disks, a lock per channel; disks registered as `ata0`…), a persistent development disk for QEMU (`make disk`, `make run-disk`), shell commands `lsblk` and `readsec`, demo behind `atademo` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-13. **Demonstrated** 2026-12-13 in QEMU with the Phase 9.2 development ISO and the development disk (below): 48 of 48 checks in each boot with the disk, writes found intact by the next boot, read-only mode and a boot without a disk as expected; `lsblk` and `readsec` used in the shell. Seen only with QEMU's emulated IDE disk as primary master. Not exercised: slave and secondary-channel disks, timeouts, real hardware, the boot and compile-time test suites, UEFI. Design: [ARCHITECTURE.md §7](docs/ARCHITECTURE.md) |
 | Phase 9.3: storage I/O manager (multi-sector and byte-range reads and writes, all arguments checked before any I/O, one sleeping lock per disk shared by its partitions, counters and error records), MBR partition tables (constexpr parser; primary partitions registered as block devices `ata0p1`…, with partition-relative I/O), a partitioned development disk (`make part-disk`, `make run-part-disk`), shell commands `disks`, `partitions`, `diskinfo` and `readsector`, demo behind `iodemo` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-14. **Demonstrated** 2026-12-14 in QEMU with the Phase 9.3 development ISO (below): 93 of 93 and 94 of 94 checks with the partitioned disk; 96 of 96 in both runs with a second disk as primary slave; each of five runs found the previous run's writes; 27 of 29 without a disk, where the two failed checks need a disk. The new shell commands were used. Seen only with QEMU's emulated IDE disks on the primary channel. Not exercised: logical partitions, GPT disks beyond detection, the secondary channel, real hardware, the boot and compile-time test suites, UEFI. Design: [ARCHITECTURE.md §7](docs/ARCHITECTURE.md) |
+| Phase 9.4: FAT32 file system (boot sector and BPB checks, FAT and cluster management with free-cluster tracking and checks against loops and bad or reserved links, 8.3 and long names, subdirectories, files over many clusters: create, read, write, append, truncate, delete), VFS mount points and a VFS lock, mount and unmount with detection (every FAT32 volume mounted on `/mnt/<device>` at boot), shell commands `write`, `rm`, `truncate`, `mount`, `umount` and `df`, a FAT32 development disk made by mtools (`make fat-disk`, `make run-fat-disk`), demo behind `fatdemo` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-14. **Demonstrated** 2026-12-14 in QEMU with the Phase 9.4 development ISO (below): 130 of 130 checks on the fresh disk, then 133 of 133 in each of four more runs, each finding the previous run's files; nothing mounted without a disk; the new shell commands used; mtools on the host read back what the kernel wrote; the 8.6 and 9.3 demonstrations still pass. Seen only with QEMU's emulated IDE disk as primary master. Not exercised: other sector and cluster sizes, a volume reaching 4 GiB files or full directories, failing devices, the boot and compile-time test suites, UEFI. Design: [ARCHITECTURE.md §8](docs/ARCHITECTURE.md) |
 
 "Not run" and "not verified" are literal: the boot test suite (`make test`), a
 UEFI boot and the systematic checks of Days 3–8 are in the verification backlog
@@ -190,6 +191,109 @@ boots "VALKRYIE OS (ELF demo)" (`elfdemo`) by default. Three boots in QEMU
   shell kept running (`uptime`, `ps`, `ls /bin`).
 
 Evidence: [docs/ROADMAP.md](docs/ROADMAP.md), task 8.6.
+
+### FAT32 file system demonstration (Phase 9.4 development image, after 0.1.0)
+
+Phase 9.4 adds the first disk file system, FAT32, on the Phase 9.1–9.3
+storage stack. That stack itself is unchanged: the driver reads and writes
+only through the storage I/O manager, and only inside its partition.
+
+- **FAT32 driver** (`include/fs/fat32.hpp`, `filesystem/fat32/`; the on-disk
+  format is the constexpr `include/fs/fat32_format.hpp`, with 89
+  compile-time checks).
+  - **Boot sector and BPB** are parsed field by field and checked. Volumes
+    with fewer than 65525 clusters are FAT12/16 and are refused.
+  - **FSInfo and free clusters.** At mount the whole FAT is scanned for free
+    and bad clusters; FSInfo is only a hint, and is kept current after every
+    change.
+  - **Cluster chains.** Allocation and freeing, with every link checked
+    before use: a loop, a free, bad or reserved value inside a chain, or a
+    cluster number past the volume makes the file "corrupt", and it is then
+    neither read nor freed.
+  - **Names.** 8.3 short names (with Windows NT's lower-case flags) and long
+    names (checksums, numeric tails such as `LONGFI~1.TXT`), compared without
+    regard to case.
+  - **Directories and files.** The root and subdirectories. Files over any
+    number of clusters can be created, read, written, appended to, truncated
+    and deleted.
+  - **All or nothing.** A write takes every cluster it needs first, so a full
+    volume stores nothing of it.
+  - **Durability.** Every change ends with the FAT (both copies), FSInfo and
+    a cache flush on the disk.
+- **VFS** (`include/fs/vfs.hpp`). Mount points let a FAT32 volume cover a
+  directory of the in-memory root. A sleeping VFS lock replaces "interrupts
+  off", because disk I/O waits. `fs::Node` gains `remove`, a sized `truncate`
+  and the statuses a disk can return.
+- **Mounting** (`include/fs/mounts.hpp`). Detection and mounting by device
+  name. At boot every FAT32 volume found is mounted on `/mnt/<device>`.
+- **Shell.** `ls`, `cat`, `cd`, `pwd`, `mkdir` and `touch` work across mount
+  points unchanged. New commands:
+  - `write [-a] <file> [text]...`
+  - `rm <path>...`
+  - `truncate <file> <bytes>`
+  - `mount [-r] [device] [directory]`
+  - `umount <directory>`
+  - `df`
+
+`make fat-disk` creates the FAT32 development disk
+`disks/valkryie-fat-disk.img` with `scripts/make-fat-disk.sh`. It is 128 MiB
+raw, ignored by Git, and never overwritten once it exists. mtools formats and
+fills it, and the same tools later read back what the kernel wrote. Its MBR
+has:
+
+- **Entry 1:** FAT32 `VALKFAT32`, 1 KiB clusters, with mtools' test files:
+  short, lower-case and long names, nested directories, a 31-cluster file, an
+  empty file and a directory of 40 entries.
+- **Entry 2:** FAT32 `VALKFULL`, with exactly 64 clusters free and three files
+  whose cluster chains are broken on purpose: a loop, a reserved value and a
+  bad cluster.
+- **Entry 3:** a Linux partition with text markers. No FAT32 operation may
+  touch it, nor the gap before entry 1 or the sectors after entry 3.
+
+`make run-fat-disk` boots the ISO with this disk as primary IDE master.
+
+The development ISO `build/dev/phase9.4/valkryie-phase9.4-dev.iso` (local only,
+not a release) boots "VALKRYIE OS (FAT32 demo)" (`fatdemo`) by default. Its
+serial logs, screendumps and host checks are in `build/dev/phase9.4/`. Results
+in QEMU (BIOS, `qemu64`):
+
+- **The FAT32 disk as primary master:** 130 of 130 checks on the fresh disk,
+  then 133 of 133 in each of four more runs. The extra checks are the
+  previous run's files, which every run found intact.
+- **No disk** (the CD-ROM only, as with `make run`): nothing is mounted, and
+  the demonstration reports that the development disk is missing.
+- **What the checks covered:**
+  - Detection: the MBR and the Linux partition are not taken for FAT32.
+  - The BPB and FSInfo against mtools' figures.
+  - Mount, unmount and the refusals: the same device twice, no file system,
+    an open file, the current directory inside the mount.
+  - Reading every file mtools wrote, by long name, short name and in any
+    case.
+  - Creating, writing in pieces across sectors and clusters, appending,
+    overwriting, truncating and removing files and directories. Every
+    cluster came back afterwards.
+  - Invalid, taken and too long names refused.
+  - Two threads writing at once.
+  - The three broken chains reported as corrupt and never freed.
+  - A full volume refusing a write without storing any of it, then filled
+    exactly.
+  - A read-only mount refusing changes.
+  - Every marker outside the volumes unchanged, and both FAT copies
+    identical.
+- **Shell:** `mount`, `df`, `ls`, `cd`, `pwd`, `mkdir`, `touch`, `write`,
+  `write -a`, `cat`, `truncate`, `rm`, `umount`, `mount -r` and their
+  refusals, plus the older commands (`ls /`, `cat /etc/motd`, `version`,
+  `lsblk`, `help`), in 11 screendumps.
+- **Independent check:** mtools on the host listed and printed the files and
+  long names the kernel wrote, followed their cluster chains, agreed on the
+  free space, and found both FAT copies identical. A 25500-byte file equals a
+  copy the host regenerated. Every sector outside the two volumes is
+  byte-identical to the fresh image.
+- **Regression:** the Phase 8.6 ELF demonstration (31 of 31) and the Phase 9.3
+  storage I/O demonstration (94 of 94) still pass on this kernel.
+- **Build:** a full rebuild completed with zero warnings.
+
+Evidence: [docs/ROADMAP.md](docs/ROADMAP.md), task 9.4.
 
 ### Storage I/O and partition demonstration (Phase 9.3 development image, after 0.1.0)
 
@@ -395,9 +499,9 @@ Evidence: [docs/ROADMAP.md](docs/ROADMAP.md), task 9.1.
 | Memory | Bitmap frame allocator (RAM below 4 GiB), kernel page tables with a 4 GiB direct map and per-section permissions (NX, W^X), kernel heap |
 | Threads | Kernel threads, preemptive round-robin scheduler (10 ms), sleeping, wait queues with timeouts |
 | Drivers | Serial COM1 (kernel log), VGA text, linear framebuffer, PS/2 keyboard and mouse, CMOS RTC, reboot and power off, ATA/IDE disks (polled PIO, LBA28; Phase 9.2) |
-| Files | VFS with an in-memory filesystem, filled at boot from an initrd (USTAR) |
-| Storage | Block device interface with checked sector requests, a device registry, RAM disks, volumes for future disk file systems (Phase 9.1); ATA/IDE disks as block devices `ata0`…, found at boot (Phase 9.2); a storage I/O manager (multi-sector and byte-range transfers, a lock per disk) and MBR primary partitions as block devices `ata0p1`… (Phase 9.3); no file system on a disk yet |
-| Shell | Line editing and history; `help`, `clear`, `echo`, `version`, `meminfo`, `uptime`, `date`, `cpuinfo`, `ps`, `programs`, `run`, `sleep`, `ls`, `cat`, `pwd`, `cd`, `mkdir`, `touch`, `lsblk`, `readsec`, `disks`, `partitions`, `diskinfo`, `readsector`, `reboot`, `shutdown` |
+| Files | VFS with an in-memory filesystem, filled at boot from an initrd (USTAR); mount points, and FAT32 volumes on disk partitions mounted on `/mnt/<device>` at boot (Phase 9.4) |
+| Storage | Block device interface with checked sector requests, a device registry, RAM disks, volumes for future disk file systems (Phase 9.1); ATA/IDE disks as block devices `ata0`…, found at boot (Phase 9.2); a storage I/O manager (multi-sector and byte-range transfers, a lock per disk) and MBR primary partitions as block devices `ata0p1`… (Phase 9.3); FAT32 on a partition or a whole disk: 8.3 and long names, subdirectories, files over many clusters, create, read, write, append, truncate, remove, mount and unmount, read-only mounts (Phase 9.4) |
+| Shell | Line editing and history; `help`, `clear`, `echo`, `version`, `meminfo`, `uptime`, `date`, `cpuinfo`, `ps`, `programs`, `run`, `sleep`, `ls`, `cat`, `pwd`, `cd`, `mkdir`, `touch`, `write`, `rm`, `truncate`, `mount`, `umount`, `df`, `lsblk`, `readsec`, `disks`, `partitions`, `diskinfo`, `readsector`, `reboot`, `shutdown` |
 | Desktop | Double-buffered compositor with dirty rectangles; window manager (move, resize, minimize, maximize, close, focus, Alt+Tab); wallpaper, icons, taskbar with clock and CPU/RAM use, start menu; resizable terminal window with a blinking cursor; System Monitor and About applications |
 
 The shell and the applications use only a system service API
@@ -443,6 +547,7 @@ make check-toolchain
 | `make release` | `build/release/valkryie-0.1.0-x86_64/`: the ISO, kernel symbols, README, BUILDINFO, SHA256SUMS ([docs/RELEASE.md](docs/RELEASE.md)) |
 | `make disk` | `disks/valkryie-dev-disk.img`: a 32 MiB raw development disk for the ATA driver (Phase 9.2), created only if it does not exist; ignored by Git and kept by `make clean` |
 | `make part-disk` | `disks/valkryie-part-disk.img`: a 64 MiB raw development disk with an MBR partition table (Phase 9.3), created only if it does not exist; ignored by Git and kept by `make clean` |
+| `make fat-disk` | `disks/valkryie-fat-disk.img`: a 128 MiB raw development disk with two FAT32 partitions formatted and filled by mtools (Phase 9.4, `scripts/make-fat-disk.sh`), created only if it does not exist; ignored by Git and kept by `make clean` |
 | `make test` | Portability checks, then the headless boot tests |
 | `make clean` | Removes `build/` |
 
@@ -455,6 +560,7 @@ make run        # BIOS (SeaBIOS) in QEMU; serial log in the terminal
 make run-uefi   # UEFI (OVMF) in QEMU; needs the UEFI-capable ISO and the ovmf package
 make run-disk   # like make run, with the development disk as primary IDE master (makes it first)
 make run-part-disk  # like make run, with the partitioned development disk instead (makes it first)
+make run-fat-disk   # like make run, with the FAT32 development disk instead (makes it first)
 make debug      # paused, with a GDB stub on :1234
 ```
 
@@ -480,14 +586,22 @@ I/O demo)"** runs the Phase 9.3 demonstration. It writes only to a disk
 carrying the partitioned disk's header, and there only in the gap before
 partition 1 and inside partition 2.
 
+At every boot the kernel mounts each FAT32 volume it finds on `/mnt/<device>`.
+With `make run-fat-disk` these are `/mnt/ata0p1` (`VALKFAT32`, with test files
+from mtools) and `/mnt/ata0p2` (`VALKFULL`, nearly full on purpose). `ls`,
+`cat`, `cd`, `mkdir`, `touch`, `write`, `rm`, `truncate`, `mount`, `umount`
+and `df` work on them. The menu entry **"VALKRYIE OS (FAT32 demo)"** runs the
+Phase 9.4 demonstration. It writes only to a disk carrying the FAT disk's
+header, and there only through the file system.
+
 ## Limitations
 
 - **Lightly exercised:** Days 3–7 have booted on BIOS as release 0.1.0 (desktop,
   shell, System Monitor); UEFI boot, the boot test suite and the other features are
   not verified. Of Phase 8, only the ring 3 (8.4), system call (8.5A),
   user library (8.5B) and ELF loader (8.6) demonstration paths have been
-  exercised, and of Phase 9 the block device (9.1), ATA disk (9.2) and
-  storage I/O and partition (9.3) demonstrations (see Status).
+  exercised, and of Phase 9 the block device (9.1), ATA disk (9.2),
+  storage I/O and partition (9.3) and FAT32 (9.4) demonstrations (see Status).
 - Seen in the Phase 8 demonstrations, not fixed: log lines from
   two threads can interleave in the middle of a line, and the shell redraws its
   input line and output at its first prompt's row, over messages printed after
@@ -509,14 +623,15 @@ partition 1 and inside partition 2.
   fixed 64 KiB stack; files up to 4 MiB, read whole into memory first.
 - One CPU; no APIC, ACPI, USB, networking or sound. Disks only through the
   legacy IDE ports (Phase 9.2): no AHCI, VirtIO or other PCI storage.
-- Files live in memory only and are lost at reboot.
+- Files in the root file system (ramfs) live in memory only and are lost at
+  reboot. Only files on a mounted FAT32 volume persist.
 - Block devices: RAM disks (Phase 9.1, made only by the demonstrations) and
   ATA/IDE disks (Phase 9.2). The ATA driver is polled PIO with LBA28 only (at
   most 128 GiB of a disk, no DMA or interrupts), probes once at boot (no hot
   plug), and has been seen working only with QEMU's emulated IDE disks on the
-  primary channel (master, and since 9.3 slave). No file system runs on a
-  block device yet. The shell can list devices and read sectors but not write
-  them, and no system call reaches them. Requests are synchronous.
+  primary channel (master, and since 9.3 slave). The shell writes to a disk
+  only through a mounted file system (Phase 9.4), never raw sectors, and no
+  system call reaches block devices. Requests are synchronous.
 - Partitions (Phase 9.3):
   - MBR primary partitions only. Logical partitions inside an extended
     partition are not read. GPT disks are recognized and left alone.
@@ -526,7 +641,24 @@ partition 1 and inside partition 2.
   - One lock per disk serializes every call on the disk and its partitions.
   - A transfer that fails part way leaves the sectors before the failure
     written.
-  - `fs::Volume` (9.1) still bypasses the I/O manager and its lock.
+  - `fs::Volume` (9.1) still bypasses the I/O manager and its lock; the
+    FAT32 driver does not use it.
+- FAT32 (Phase 9.4):
+  - FAT32 only: FAT12, FAT16 and exFAT volumes are recognized as "not FAT32"
+    and not mounted. The sector size must be the device's.
+  - Names are ASCII. A long name with other characters, or over 63 characters
+    (the VFS limit), shows as its 8.3 short name. No renaming and no moving.
+  - A file's cluster chain must be exactly as long as its size. Anything else,
+    including the lost clusters a crash can leave, is reported as corrupt, and
+    such a file is neither read nor freed. There is no fsck and no journal.
+  - Write-through, with no block cache: every change ends with the FAT, FSInfo
+    and a FLUSH CACHE, so a long series of small writes is slow over PIO.
+  - Directories list in on-disk order, not sorted. Timestamps are written, but
+    no command shows them. Attributes other than directory and archive are
+    kept but not used. The "dirty volume" flag in FAT[1] is not maintained.
+  - The node cache grows with every file visited until unmount.
+  - The file services are one global table of 16 handles and one current
+    directory, shared by all callers. No system call reaches files.
 - RAM and framebuffers above 4 GiB are not used; the kernel is fixed at 1 MiB
   physical. UEFI runtime services are not used (power off uses QEMU's ports).
 - The terminal window can be resized but not closed, and does not re-wrap lines
@@ -546,7 +678,8 @@ VALKRYIE/
 ├── drivers/         serial, VGA, framebuffer, PS/2 keyboard and mouse, PIT, RTC, power,
 │                    block (block device interface, RAM disk, partition device),
 │                    ata (ATA/IDE PIO)
-├── filesystem/      VFS, ramfs, initrd, volumes (block devices for file systems)
+├── filesystem/      VFS (mount points), ramfs, initrd, volumes, the mount layer,
+│                    fat32/ (the FAT32 driver)
 ├── gui/             surfaces, display, window manager, desktop, terminal window
 ├── userspace/       shell, System Monitor, About (system service API only);
 │                    ring3/ (8.5A demo programs), lib/ (ring-3 user-space library),
@@ -557,11 +690,13 @@ VALKRYIE/
 │                    the block device registry, I/O manager, MBR, partitions,
 │                    subsystems)
 ├── initrd/          files packed into the initrd (plus bin/, built)
-├── disks/           development disk images (`make disk`, `make part-disk`; not in Git)
+├── disks/           development disk images (`make disk`, `make part-disk`,
+│                    `make fat-disk`; not in Git)
 ├── release/         files copied into release builds
 ├── linker/          kernel.ld, user.ld (ring-3 applications), user_elf.ld (ELF
 │                    executables)
-├── scripts/         build-toolchain.sh, release.sh, check-user-headers.sh
+├── scripts/         build-toolchain.sh, release.sh, check-user-headers.sh,
+│                    make-fat-disk.sh
 ├── tests/           compile-time tests, QEMU boot tests
 ├── docs/            ARCHITECTURE, ROADMAP, ENVIRONMENT, RELEASE, DEMO
 ├── Makefile
@@ -580,9 +715,9 @@ VALKRYIE/
 ## Future objectives
 
 Ring-3 processes with system calls and an ELF loader, per-process address spaces,
-persistent storage (a FAT file system on a partition of an ATA disk,
-through the Phase 9.3 storage I/O manager; AHCI and VirtIO drivers after PCI
-enumeration), APIC and SMP, and eventually networking.
+persistent storage beyond FAT32 (Phase 9.4: a file system check, a block cache,
+file system system calls; AHCI and VirtIO drivers after PCI enumeration), APIC
+and SMP, and eventually networking.
 
 ## License
 

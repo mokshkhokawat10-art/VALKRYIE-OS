@@ -222,6 +222,15 @@ DISK_FLAGS ?= -drive file=$(DISK_IMAGE),format=raw,if=ide,index=0,media=disk -bo
 PART_DISK_IMAGE ?= disks/valkryie-part-disk.img
 PART_DISK_FLAGS ?= -drive file=$(PART_DISK_IMAGE),format=raw,if=ide,index=0,media=disk -boot order=d
 
+# The FAT32 development disk (ROADMAP 9.4): a third image, 128 MiB, made by
+# scripts/make-fat-disk.sh with mtools: an MBR with two FAT32 partitions
+# (VALKFAT32 with test files; VALKFULL, nearly full and with three broken
+# cluster chains on purpose) and a Linux partition with markers that no FAT32
+# operation may touch. Same rules as the other two: created only when
+# missing, never overwritten, kept by `make clean`, ignored by Git.
+FAT_DISK_IMAGE ?= disks/valkryie-fat-disk.img
+FAT_DISK_FLAGS ?= -drive file=$(FAT_DISK_IMAGE),format=raw,if=ide,index=0,media=disk -boot order=d
+
 # ---- Firmware (ROADMAP 7.6) ----------------------------------------------------
 # grub-mkrescue puts a boot loader on the ISO for every GRUB platform installed:
 # i386-pc (package grub-pc-bin) for BIOS, x86_64-efi (grub-efi-amd64-bin) for
@@ -237,7 +246,7 @@ REQUIRE_UEFI ?= 0
 RELEASE_DIR  ?= $(BUILD_DIR)/release
 
 # ---- Targets -----------------------------------------------------------------
-.PHONY: all user iso disk part-disk run run-disk run-part-disk run-uefi debug test release check-i686 check-x86_64 check-toolchain clean help
+.PHONY: all user iso disk part-disk fat-disk run run-disk run-part-disk run-fat-disk run-uefi debug test release check-i686 check-x86_64 check-toolchain clean help
 
 all: $(KERNEL_ELF) $(PROG_ELFS)
 
@@ -418,6 +427,13 @@ part-disk:
 run-part-disk: $(ISO) part-disk
 	$(QEMU) -cdrom $< $(PART_DISK_FLAGS) -cpu $(QEMU_CPU) $(QEMU_FLAGS) $(QEMU_EXTRA)
 
+# The FAT32 development disk (above).
+fat-disk:
+	bash scripts/make-fat-disk.sh $(FAT_DISK_IMAGE)
+
+run-fat-disk: $(ISO) fat-disk
+	$(QEMU) -cdrom $< $(FAT_DISK_FLAGS) -cpu $(QEMU_CPU) $(QEMU_FLAGS) $(QEMU_EXTRA)
+
 # A release from scratch: build/release/valkryie-<version>-x86_64/ with the
 # ISO, the kernel's symbols, README, BUILDINFO and SHA256SUMS (docs/RELEASE.md).
 release:
@@ -469,6 +485,8 @@ help:
 	@echo "make run-disk         like make run, with the development disk as the primary IDE master"
 	@echo "make part-disk        create the partitioned development disk $(PART_DISK_IMAGE) if it does not exist (never overwrites)"
 	@echo "make run-part-disk    like make run, with the partitioned disk as the primary IDE master"
+	@echo "make fat-disk         create the FAT32 development disk $(FAT_DISK_IMAGE) if it does not exist (never overwrites)"
+	@echo "make run-fat-disk     like make run, with the FAT32 disk as the primary IDE master"
 	@echo "make release          release build into $(RELEASE_DIR)/ (REQUIRE_UEFI=1: fail without UEFI)"
 	@echo "make debug            boot paused with GDB stub on :1234"
 	@echo "make test             portability checks + headless boot tests under each model in TEST_CPUS"

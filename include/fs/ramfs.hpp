@@ -2,7 +2,9 @@
 
 // ramfs (ROADMAP 5.5, ARCHITECTURE.md §8): files and directories kept in the
 // kernel heap. Directories hold their entries in a list sorted by name; files
-// keep their bytes in one heap block that grows by doubling.
+// keep their bytes in one heap block that grows by doubling. Since ROADMAP 9.4
+// remove() unlinks an entry; the node is never freed, so a pointer to it
+// stays valid.
 
 #include <stdint.h>
 

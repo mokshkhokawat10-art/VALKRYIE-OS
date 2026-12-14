@@ -1,16 +1,20 @@
-// The file services of include/sys/fs.hpp (ROADMAP 5.1, 5.5): handles and
-// the current directory over the VFS.
+// The file services of include/sys/fs.hpp (ROADMAP 5.1, 5.5, 9.4): handles,
+// the current directory and mounts over the VFS.
 //
-// Every call runs with interrupts off: the VFS is not synchronized, and on one
-// CPU that keeps other threads out until it is done. Reads and writes go in
-// the caller's chunks, so the time with interrupts off stays short.
+// Every call holds the VFS lock (fs::VfsGuard): the VFS and its file systems
+// are not synchronized otherwise. Before ROADMAP 9.4 the calls ran with
+// interrupts off instead; a disk file system waits for its device, so the
+// lock is a sleeping one and interrupts stay on. Reads and writes go in the
+// caller's chunks, so no call holds the lock for long.
 
 #include <stddef.h>
 #include <stdint.h>
 
-#include "arch/x86/cpu.hpp"
+#include "fs/filesystem.hpp"
+#include "fs/mounts.hpp"
 #include "fs/node.hpp"
 #include "fs/path.hpp"
+#include "fs/ramfs.hpp"
 #include "fs/vfs.hpp"
 #include "sys/fs.hpp"
 
@@ -38,7 +42,7 @@ constinit OpenFile open_files[kMaxHandles] = {};
 constinit char current[kMaxPath + 1] = "/";
 constinit size_t current_length = 1;
 
-// The last path resolved, normalized. Used under the interrupt guard only.
+// The last path resolved, normalized. Used under the VFS lock only.
 constinit char resolved[kMaxPath + 1] = {};
 
 [[nodiscard]] Status from_fs(fs::Status status) {
@@ -60,6 +64,22 @@ constinit char resolved[kMaxPath + 1] = {};
         return Status::kNoMemory;
     case fs::Status::kNotMounted:
         return Status::kNotReady;
+    case fs::Status::kIoError:
+        return Status::kIoError;
+    case fs::Status::kNoSpace:
+        return Status::kNoSpace;
+    case fs::Status::kNotEmpty:
+        return Status::kNotEmpty;
+    case fs::Status::kReadOnly:
+        return Status::kReadOnly;
+    case fs::Status::kBusy:
+        return Status::kBusy;
+    case fs::Status::kCorrupt:
+        return Status::kCorrupt;
+    case fs::Status::kNotSupported:
+        return Status::kUnsupported;
+    case fs::Status::kFileTooLarge:
+        return Status::kTooLarge;
     case fs::Status::kInvalidName:
     case fs::Status::kInvalidPath:
     case fs::Status::kInvalidOffset:
@@ -118,13 +138,43 @@ constinit char resolved[kMaxPath + 1] = {};
     return type == fs::NodeType::kDirectory ? FileType::kDirectory : FileType::kFile;
 }
 
+// Whether a handle is open on `node`.
+[[nodiscard]] bool node_open(const fs::Node* node) {
+    for (const OpenFile& file : open_files) {
+        if (file.m_node != nullptr && file.m_node == node) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Whether a handle is open on any node of `fs`.
+[[nodiscard]] bool file_system_open(const fs::FileSystem* fs) {
+    for (const OpenFile& file : open_files) {
+        if (file.m_node != nullptr && file.m_node->file_system() == fs) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Whether the normalized `path` is the current directory or above it.
+[[nodiscard]] bool holds_current(lib::StringView path) {
+    if (path.size() == 1) {
+        return true;
+    }
+    const lib::StringView here{current, current_length};
+    return here.size() >= path.size() && here.substr(0, path.size()) == path &&
+           (here.size() == path.size() || here[path.size()] == '/');
+}
+
 }  // namespace
 
 Status open(lib::StringView path, uint32_t flags, Handle& out) {
     if ((flags & ~kKnownFlags) != 0 || (flags & (kOpenRead | kOpenWrite)) == 0) {
         return Status::kInvalidArgument;
     }
-    const arch::InterruptGuard guard;
+    const fs::VfsGuard guard;
     fs::Node* node = nullptr;
     Status status = lookup_path(path, node);
     if (status == Status::kNotFound && (flags & kOpenCreate) != 0 && (flags & kOpenWrite) != 0) {
@@ -142,7 +192,7 @@ Status open(lib::StringView path, uint32_t flags, Handle& out) {
             continue;
         }
         if ((flags & kOpenTruncate) != 0 && (flags & kOpenWrite) != 0) {
-            if (const fs::Status truncated = node->truncate(); truncated != fs::Status::kOk) {
+            if (const fs::Status truncated = node->truncate(0); truncated != fs::Status::kOk) {
                 return from_fs(truncated);
             }
         }
@@ -154,7 +204,7 @@ Status open(lib::StringView path, uint32_t flags, Handle& out) {
 }
 
 Status close(Handle handle) {
-    const arch::InterruptGuard guard;
+    const fs::VfsGuard guard;
     OpenFile* const file = slot(handle);
     if (file == nullptr) {
         return Status::kBadHandle;
@@ -165,7 +215,7 @@ Status close(Handle handle) {
 
 Status read(Handle handle, lib::Span<char> buffer, size_t& count) {
     count = 0;
-    const arch::InterruptGuard guard;
+    const fs::VfsGuard guard;
     OpenFile* const file = slot(handle);
     if (file == nullptr || (file->m_flags & kOpenRead) == 0) {
         return Status::kBadHandle;
@@ -177,7 +227,7 @@ Status read(Handle handle, lib::Span<char> buffer, size_t& count) {
 
 Status write(Handle handle, lib::StringView data, size_t& count) {
     count = 0;
-    const arch::InterruptGuard guard;
+    const fs::VfsGuard guard;
     OpenFile* const file = slot(handle);
     if (file == nullptr || (file->m_flags & kOpenWrite) == 0) {
         return Status::kBadHandle;
@@ -191,7 +241,7 @@ Status write(Handle handle, lib::StringView data, size_t& count) {
 }
 
 Status read_dir(Handle handle, size_t index, DirEntry& out) {
-    const arch::InterruptGuard guard;
+    const fs::VfsGuard guard;
     OpenFile* const file = slot(handle);
     if (file == nullptr) {
         return Status::kBadHandle;
@@ -207,7 +257,7 @@ Status read_dir(Handle handle, size_t index, DirEntry& out) {
 }
 
 Status stat(lib::StringView path, FileStat& out) {
-    const arch::InterruptGuard guard;
+    const fs::VfsGuard guard;
     fs::Node* node = nullptr;
     if (const Status status = lookup_path(path, node); status != Status::kOk) {
         return status;
@@ -219,19 +269,19 @@ Status stat(lib::StringView path, FileStat& out) {
 }
 
 Status make_directory(lib::StringView path) {
-    const arch::InterruptGuard guard;
+    const fs::VfsGuard guard;
     fs::Node* node = nullptr;
     return create_at(path, fs::NodeType::kDirectory, node);
 }
 
 Status create_file(lib::StringView path) {
-    const arch::InterruptGuard guard;
+    const fs::VfsGuard guard;
     fs::Node* node = nullptr;
     return create_at(path, fs::NodeType::kFile, node);
 }
 
 Status change_directory(lib::StringView path) {
-    const arch::InterruptGuard guard;
+    const fs::VfsGuard guard;
     fs::Node* node = nullptr;
     if (const Status status = lookup_path(path, node); status != Status::kOk) {
         return status;
@@ -251,7 +301,7 @@ Status change_directory(lib::StringView path) {
 }
 
 Status current_directory(lib::Span<char> buffer, size_t& length) {
-    const arch::InterruptGuard guard;
+    const fs::VfsGuard guard;
     if (buffer.size() < current_length) {
         return Status::kNameTooLong;
     }
@@ -259,6 +309,101 @@ Status current_directory(lib::Span<char> buffer, size_t& length) {
         buffer[i] = current[i];
     }
     length = current_length;
+    return Status::kOk;
+}
+
+// ---- ROADMAP 9.4 --------------------------------------------------------------------------
+
+Status remove(lib::StringView path) {
+    const fs::VfsGuard guard;
+    if (!fs::mounted()) {
+        return Status::kNotReady;
+    }
+    lib::StringView absolute;
+    if (const Status status = resolve(path, absolute); status != Status::kOk) {
+        return status;
+    }
+    fs::Node* node = nullptr;
+    if (const fs::Status status = fs::lookup(absolute, node); status != fs::Status::kOk) {
+        return from_fs(status);
+    }
+    if (node_open(node) || holds_current(absolute)) {
+        return Status::kBusy;
+    }
+    return from_fs(fs::remove(absolute));
+}
+
+Status truncate(lib::StringView path, uint64_t length) {
+    const fs::VfsGuard guard;
+    fs::Node* node = nullptr;
+    if (const Status status = lookup_path(path, node); status != Status::kOk) {
+        return status;
+    }
+    if (node->type() == fs::NodeType::kDirectory) {
+        return Status::kIsDirectory;
+    }
+    return from_fs(node->truncate(length));
+}
+
+Status mount(lib::StringView device, lib::StringView path, uint32_t flags) {
+    if ((flags & ~kMountReadOnly) != 0) {
+        return Status::kInvalidArgument;
+    }
+    const fs::VfsGuard guard;
+    lib::StringView absolute;
+    if (const Status status = resolve(path, absolute); status != Status::kOk) {
+        return status;
+    }
+    uint32_t mount_flags = fs::kMountCreatePath;
+    if ((flags & kMountReadOnly) != 0) {
+        mount_flags |= fs::kMountReadOnly;
+    }
+    return from_fs(fs::mount_device(device, absolute, mount_flags));
+}
+
+Status unmount(lib::StringView path) {
+    const fs::VfsGuard guard;
+    lib::StringView absolute;
+    if (const Status status = resolve(path, absolute); status != Status::kOk) {
+        return status;
+    }
+    fs::FileSystem* const mounted = fs::mounted_at(absolute);
+    if (mounted == nullptr) {
+        return Status::kNotFound;
+    }
+    if (file_system_open(mounted) || holds_current(absolute)) {
+        return Status::kBusy;
+    }
+    return from_fs(fs::unmount_path(absolute));
+}
+
+Status mount_info(size_t index, MountInfo& out) {
+    const fs::VfsGuard guard;
+    out = MountInfo{};
+    if (index == 0) {
+        copy_string("/", out.m_path);
+        copy_string("ramfs", out.m_type);
+        out.m_used_bytes = fs::ramfs::stats().m_bytes;
+        return fs::mounted() ? Status::kOk : Status::kNotReady;
+    }
+    fs::MountPoint point;
+    if (!fs::mount_at(index - 1, point)) {
+        return Status::kNotFound;
+    }
+    fs::FileSystem& mounted = *point.m_fs;
+    copy_string(point.path(), out.m_path);
+    copy_string(mounted.type_name(), out.m_type);
+    copy_string(mounted.source(), out.m_device);
+    copy_string(mounted.label(), out.m_label);
+    out.m_read_only = mounted.read_only();
+    fs::Usage usage;
+    if (mounted.usage(usage) == fs::Status::kOk) {
+        out.m_has_capacity = true;
+        out.m_block_size = usage.m_block_size;
+        out.m_total_bytes = usage.m_total_bytes;
+        out.m_free_bytes = usage.m_free_bytes;
+        out.m_used_bytes = usage.m_total_bytes - usage.m_free_bytes;
+    }
     return Status::kOk;
 }
 

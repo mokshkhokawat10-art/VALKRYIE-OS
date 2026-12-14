@@ -65,4 +65,49 @@ inline constexpr uint32_t kOpenAppend = 1u << 4;    // every write goes at the e
 [[nodiscard]] Status change_directory(lib::StringView path);
 [[nodiscard]] Status current_directory(lib::Span<char> buffer, size_t& length);
 
+// ---- Disk file systems (ROADMAP 9.4) ------------------------------------------------
+//
+// FAT32 volumes on block devices (sys/storage.hpp names them: ata0p1) are
+// mounted on directories of the one tree; paths below a mount point lead
+// into the volume. At boot every FAT32 volume found is mounted on
+// /mnt/<device>.
+
+// Removes a file or an empty directory. kBusy for a mount point, the root,
+// an open file, or the current directory or one above it; kNotEmpty.
+[[nodiscard]] Status remove(lib::StringView path);
+
+// Cuts a file to `length` bytes, at most its size (kInvalidArgument otherwise).
+[[nodiscard]] Status truncate(lib::StringView path, uint64_t length);
+
+inline constexpr uint32_t kMountReadOnly = 1u << 0;
+
+// Mounts the file system on the block device `device` on the directory
+// `path`, which is created (with its parents) if it does not exist.
+// kNotFound (no such device), kUnsupported (no file system the kernel
+// recognizes: FAT32 only), kBusy (the device is mounted already, or `path`
+// is a mount point), kIoError, kCorrupt.
+[[nodiscard]] Status mount(lib::StringView device, lib::StringView path, uint32_t flags);
+
+// Unmounts the file system mounted on `path`, after writing everything
+// out. kNotFound if `path` is not a mount point; kBusy while one of its files
+// is open, the current directory is inside it, or another is mounted in it.
+[[nodiscard]] Status unmount(lib::StringView path);
+
+struct MountInfo {
+    char m_path[kMaxPath + 1] = {};
+    char m_type[8] = {};     // "ramfs", "fat32"
+    char m_device[16] = {};  // empty for the root ramfs
+    char m_label[12] = {};
+    bool m_read_only = false;
+    bool m_has_capacity = false;  // a disk volume: the sizes below are known
+    uint32_t m_block_size = 0;    // bytes per cluster
+    uint64_t m_total_bytes = 0;
+    uint64_t m_free_bytes = 0;
+    uint64_t m_used_bytes = 0;    // for the ramfs: its file contents
+};
+
+// Mount `index`: 0 is the root ramfs, then the mount points in the order
+// they were made. kNotFound past the last.
+[[nodiscard]] Status mount_info(size_t index, MountInfo& out);
+
 }  // namespace valk::sys
