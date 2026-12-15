@@ -68,6 +68,9 @@ struct Thread {
     // It runs in ring 3 (ROADMAP 8.4): created by spawn_user_in(), it never runs
     // m_entry. Its kernel stack is used only by entries from ring 3.
     bool m_user = false;
+    // defer_termination() calls not yet undone: its process's end leaves it to
+    // end itself (ROADMAP 9.6).
+    uint32_t m_termination_holds = 0;
 };
 
 namespace {
@@ -446,6 +449,9 @@ void detail::end_threads_of(proc::Process& process) {
             if (ready != (pass == 1)) {
                 continue;
             }
+            if (thread->m_termination_holds > 0) {
+                continue;  // allow_termination() ends it
+            }
             if (thread->m_on_timer) {
                 remove_timer(thread);
             }
@@ -560,6 +566,29 @@ void wake_all(WaitQueue& queue) {
 void set_exit_hook(ExitHook hook) {
     const arch::InterruptGuard guard;
     exit_hook = hook;
+}
+
+void defer_termination() {
+    const arch::InterruptGuard guard;
+    if (current != nullptr) {
+        ++current->m_termination_holds;
+    }
+}
+
+void allow_termination() {
+    {
+        const arch::InterruptGuard guard;
+        if (current == nullptr) {
+            return;
+        }
+        VALK_ASSERT(current->m_termination_holds > 0, "sched: termination allowed twice");
+        if (--current->m_termination_holds > 0 ||
+            proc::detail::accepts_threads(*current->m_process)) {
+            return;
+        }
+    }
+    // The process began to end meanwhile and left this thread to itself.
+    exit_thread();
 }
 
 ThreadId current_id() {

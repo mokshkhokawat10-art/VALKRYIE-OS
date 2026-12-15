@@ -15,22 +15,7 @@
 namespace valk::ulib {
 
 Result<size_t> write(lib::StringView text) {
-    size_t done = 0;
-    while (done < text.size()) {
-        size_t chunk = text.size() - done;
-        if (chunk > syscall::kMaxWriteLength) {
-            chunk = syscall::kMaxWriteLength;
-        }
-        const Result<size_t> written = write(syscall::kChannelConsole, text.data() + done, chunk);
-        if (!written.ok()) {
-            return written.error();
-        }
-        if (written.value() == 0) {
-            return Error::kBadResult;  // no progress: the kernel broke its promise
-        }
-        done += written.value();
-    }
-    return done;
+    return write(syscall::kChannelConsole, text);
 }
 
 ConsoleBuffer::~ConsoleBuffer() {

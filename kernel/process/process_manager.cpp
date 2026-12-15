@@ -28,6 +28,7 @@ constinit uint64_t released_count = 0;
 constinit uint64_t exit_count = 0;
 constinit uint64_t termination_count = 0;
 constinit uint64_t fault_count = 0;
+constinit EndHook end_hook = nullptr;
 constinit bool initialized = false;
 
 void set_name(Process& process, lib::StringView name) {
@@ -167,6 +168,9 @@ void end_process(Process& process, ExitReason reason, int32_t exit_code) {
 // would ever finish or free them. A parent that collects it is woken;
 // otherwise its slot goes at once.
 void make_zombie(Process& process) {
+    if (end_hook != nullptr) {
+        end_hook(process.m_pid);  // nothing of it runs any more
+    }
     set_state(process, ProcessState::kZombie);
     Process* const adopter = find_slot(kOrphanParent);
     VALK_ASSERT(adopter != nullptr, "proc: no process to adopt orphans");
@@ -613,6 +617,11 @@ Status collect(ProcessId pid, ExitInfo& out) {
         take_exit_status(*child, out);
     }
     return status;
+}
+
+void set_end_hook(EndHook hook) {
+    const arch::InterruptGuard guard;
+    end_hook = hook;
 }
 
 Stats stats() {

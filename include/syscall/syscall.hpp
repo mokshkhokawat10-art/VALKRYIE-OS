@@ -14,7 +14,9 @@
 // - A call runs in the calling thread, on its kernel stack, with interrupts
 //   on, like any kernel code of that thread: it may block or be preempted. It
 //   holds no shared kernel state across those points, so ending its process
-//   from outside meanwhile leaks nothing (ARCHITECTURE.md §6).
+//   from outside meanwhile leaks nothing (ARCHITECTURE.md §6). The calls on
+//   files do, under the VFS lock: there the end waits until the lock is
+//   released (ROADMAP 9.6, fs::VfsGuard).
 // - Every call acts on the caller's own process only. A user buffer is reached
 //   through vmm::copy_from_user() and copy_to_user() alone
 //   (memory/user_access.hpp), never through the pointer itself.

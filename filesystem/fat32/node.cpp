@@ -66,13 +66,6 @@ void make_short_entry(uint8_t (&entry)[kEntryBytes], const uint8_t (&name)[kShor
     return out;
 }
 
-// Whether a short entry read back is still a live one (not deleted, not a
-// long name entry, not the end mark).
-[[nodiscard]] bool live_entry(const uint8_t (&entry)[kEntryBytes]) {
-    return entry[0] != kEntryEnd && entry[0] != kEntryDeleted &&
-           !is_long_name_entry(entry[kOffAttributes]);
-}
-
 }  // namespace
 
 FatNode::FatNode(Volume& volume, uint32_t root_cluster, uint64_t id)
@@ -714,11 +707,27 @@ Status FatNode::create(lib::StringView name, NodeType type, Node*& out) {
     make_short_entry(entry, short_name, directory ? kAttrDirectory : kAttrArchive, cluster, date,
                      time, tenths);
     Status status = m_volume.free_slots(m_first_cluster, long_entries + 1, first_slot);
+    // The FAT before the entry, as in write(): the entry never names a cluster,
+    // or lies in one, that the FAT on the disk does not hold.
+    Entry made;
+    made.m_slot = first_slot + long_entries;
+    made.m_first_slot = first_slot;
+    if (status == Status::kOk) {
+        status = m_volume.slot_position(m_first_cluster, made.m_slot, made.m_lba, made.m_offset);
+    }
+    if (status == Status::kOk) {
+        status = m_volume.flush_fat();
+    }
     if (status == Status::kOk) {
         status = m_volume.write_entries(m_first_cluster, first_slot, name, long_entries, entry);
     }
     if (status == Status::kOk) {
         status = m_volume.commit();
+        // The entry goes again before its cluster does (ROADMAP 9.6).
+        if (status != Status::kOk &&
+            !m_volume.retract_slots(m_first_cluster, first_slot, first_slot + long_entries)) {
+            m_volume.stop_writes("a new entry whose creation failed may still be there");
+        }
     }
     directory_changed();
     if (status != Status::kOk) {
@@ -730,14 +739,6 @@ Status FatNode::create(lib::StringView name, NodeType type, Node*& out) {
     }
 
     // The node, made from what was written.
-    Entry made;
-    made.m_slot = first_slot + long_entries;
-    made.m_first_slot = first_slot;
-    if (const Status found = m_volume.slot_position(m_first_cluster, made.m_slot, made.m_lba,
-                                                    made.m_offset);
-        found != Status::kOk) {
-        return found;
-    }
     memcpy(made.m_raw, entry, kEntryBytes);
     made.m_short_length = format_short_name(made.raw(), made.m_short);
     for (size_t i = 0; i < name.size(); ++i) {
@@ -813,6 +814,20 @@ Status FatNode::remove(lib::StringView name) {
 
 // ---- Rename and move (ROADMAP 9.5) ----------------------------------------------------------
 
+// The order of a move's writes (ROADMAP 9.6), so that a device error at any of
+// them leaves the entry where it was or where it goes, never nowhere:
+//
+//   1. the FAT, if the target directory had to grow;
+//   2. the new entry, under the new name;
+//   3. a moved directory's "..";
+//   4. the old short entry, with the long name entries in its sector: one
+//      sector, the commit point. Before it an error undoes 3 and 2; after it
+//      the move has happened;
+//   5. what is left of the old long name, FSInfo and the device's cache.
+//
+// If the device fails the undoing too, both entries may be on the disk, naming
+// the same clusters: the volume then stops writing (Volume::stop_writes()).
+// Power lost between 2 and 4 leaves the same two entries: FAT has no journal.
 Status FatNode::rename(lib::StringView name, Node& new_parent, lib::StringView new_name) {
     if (!m_directory) {
         return Status::kNotDirectory;
@@ -882,6 +897,7 @@ Status FatNode::rename(lib::StringView name, Node& new_parent, lib::StringView n
     const bool moves_directory = node->m_directory && !same_directory;
     const uint64_t dotdot_lba = cluster_sector(m_volume.m_boot, node->m_first_cluster);
     uint8_t dotdot[kEntryBytes] = {};
+    uint8_t old_dotdot[kEntryBytes] = {};
     if (moves_directory) {
         if (const Status status = m_volume.read_entry(dotdot_lba, kEntryBytes, dotdot);
             status != Status::kOk) {
@@ -892,6 +908,7 @@ Status FatNode::rename(lib::StringView name, Node& new_parent, lib::StringView n
             return m_volume.corrupt("directory without \"..\"", node->m_first_cluster,
                                     Link::kEnd);
         }
+        memcpy(old_dotdot, dotdot, kEntryBytes);
     }
 
     // The new entry: the old short entry's bytes under the new name, so
@@ -914,8 +931,19 @@ Status FatNode::rename(lib::StringView name, Node& new_parent, lib::StringView n
         static_cast<uint8_t>(short_entry[kOffCaseFlags] & ~(kCaseLowerBase | kCaseLowerExtension));
     uint32_t first_slot = 0;
     Status status = m_volume.free_slots(target.m_first_cluster, long_entries + 1, first_slot);
+    // Where the node will find its entry: asked for while an error still
+    // changes nothing.
+    uint64_t new_lba = 0;
+    uint32_t new_offset = 0;
     if (status == Status::kOk) {
-        // All or nothing: on a failure it has marked what it wrote deleted.
+        status = m_volume.slot_position(target.m_first_cluster, first_slot + long_entries, new_lba,
+                                        new_offset);
+    }
+    if (status == Status::kOk) {
+        status = m_volume.flush_fat();
+    }
+    if (status == Status::kOk) {
+        // All or nothing: on a failure it has taken back what it wrote.
         status = m_volume.write_entries(target.m_first_cluster, first_slot, new_name, long_entries,
                                         short_entry);
     }
@@ -924,9 +952,6 @@ Status FatNode::rename(lib::StringView name, Node& new_parent, lib::StringView n
         target.directory_changed();
         return status;
     }
-    // Then "..", then the old entry goes. Until then a crash leaves both
-    // entries naming the same clusters (as on other FAT systems); undone on
-    // a failure here.
     if (moves_directory) {
         set_entry_first_cluster(dotdot, target.m_parent == nullptr ? 0 : target.m_first_cluster);
         status = m_volume.write_entry(dotdot_lba, kEntryBytes, dotdot);
@@ -935,8 +960,21 @@ Status FatNode::rename(lib::StringView name, Node& new_parent, lib::StringView n
         status = m_volume.delete_slots(m_first_cluster, entry.m_first_slot, entry.m_slot);
     }
     if (status != Status::kOk) {
-        static_cast<void>(m_volume.delete_slots(target.m_first_cluster, first_slot,
-                                                first_slot + long_entries));
+        // Undone only with the old entry seen on the disk: otherwise the new
+        // one may be the only one left.
+        uint8_t old_entry[kEntryBytes] = {};
+        bool undone = m_volume.read_entry(entry.m_lba, entry.m_offset, old_entry) == Status::kOk &&
+                      live_entry(old_entry);
+        if (undone) {
+            const bool parent_restored =
+                !moves_directory || m_volume.restore_entry(dotdot_lba, kEntryBytes, old_dotdot);
+            undone = m_volume.retract_slots(target.m_first_cluster, first_slot,
+                                            first_slot + long_entries) &&
+                     parent_restored;
+        }
+        if (!undone) {
+            m_volume.stop_writes("a failed move could not be undone, the entry may be there twice");
+        }
         static_cast<void>(m_volume.commit());
         directory_changed();
         target.directory_changed();
@@ -945,17 +983,10 @@ Status FatNode::rename(lib::StringView name, Node& new_parent, lib::StringView n
     status = m_volume.commit();
 
     // The node follows its entry: open handles keep working.
-    uint64_t lba = 0;
-    uint32_t offset = 0;
-    if (const Status found = m_volume.slot_position(target.m_first_cluster,
-                                                    first_slot + long_entries, lba, offset);
-        found != Status::kOk) {
-        return found;
-    }
     node->m_slot = first_slot + long_entries;
     node->m_first_slot = first_slot;
-    node->m_entry_lba = lba;
-    node->m_entry_offset = offset;
+    node->m_entry_lba = new_lba;
+    node->m_entry_offset = new_offset;
     node->m_name_length = new_name.size();
     for (size_t i = 0; i < new_name.size(); ++i) {
         node->m_name[i] = new_name[i];

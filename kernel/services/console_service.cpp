@@ -10,6 +10,8 @@
 #include "core/log.hpp"
 #include "drivers/keyboard.hpp"
 #include "lib/ring_buffer.hpp"
+#include "open_files.hpp"
+#include "process/process_manager.hpp"
 #include "process/scheduler.hpp"
 #include "services/services.hpp"
 #include "sys/console.hpp"
@@ -87,6 +89,7 @@ void init(const Devices& configuration) {
     VALK_ASSERT(configuration.m_console != nullptr && configuration.m_terminal != nullptr,
                 "services: no console or terminal");
     devices = configuration;
+    proc::set_end_hook(&open_files::close_all);  // ROADMAP 9.6
     initialized = true;
 }
 

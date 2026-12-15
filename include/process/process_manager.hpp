@@ -136,7 +136,9 @@ void init();
 [[noreturn]] void exit(int32_t exit_code);
 
 // Ends process `pid` with `exit_code`, the same way, from another process: all
-// its threads are switched out, so none runs again. kOk also if it is ending or
+// its threads are switched out, so none runs again, except one that is inside
+// the file system, which finishes that operation first (ROADMAP 9.6,
+// sched::defer_termination()). kOk also if it is ending or
 // has ended already; kNotPermitted for process 0. On the caller's own process
 // it is exit() and does not return.
 [[nodiscard]] Status terminate(ProcessId pid, int32_t exit_code);
@@ -150,6 +152,13 @@ void init();
 
 // The same without waiting: kStillRunning if no such child has ended yet.
 [[nodiscard]] Status collect(ProcessId pid, ExitInfo& out);
+
+// A function called with the PID of each process that ends, however it ends,
+// once its last thread is freed and before its parent can collect it: the file
+// services close the files it left open (ROADMAP 9.6). In the idle thread, with
+// interrupts off: it must not block or take a lock.
+using EndHook = void (*)(ProcessId pid);
+void set_end_hook(EndHook hook);
 
 [[nodiscard]] Stats stats();
 

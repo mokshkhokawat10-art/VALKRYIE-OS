@@ -12,7 +12,84 @@ migration.
 
 ## Unreleased (branch `x86_64-migration`, after 0.1.0)
 
-### Phase 9.5 — FAT32 file system services (2026-12-15)
+### Phase 9.6 — Reliability and user-space file access (2026-12-15)
+
+#### Fixed (the three known issues of 9.5)
+
+- `rm -r` stops at mount points. A path with a file system mounted on it or
+  below it (`/` and `/mnt` included) is refused as "in use" before anything in
+  it is removed. `sys::stat()` reports such a path (`FileStat::m_holds_mount`).
+- `mv` of a missing path onto itself reports "no such file or directory": the
+  source is looked up before anything else is decided. `rm` of a missing file
+  already did; it was checked, not changed.
+- Moving a directory is safe against a disk write that fails part way. The old
+  entry goes in one sector write, the commit point. Before it, a failure is
+  undone completely, the directory's `..` included, and what is on the disk is
+  read back to be sure. If the disk refuses the undoing too, the volume becomes
+  read-only until it is mounted again, instead of going on with two entries for
+  one directory.
+- A sector whose write-through failed leaves the sector cache, so the cache no
+  longer shows a change that the disk refused.
+- Found on the way: when creating a file or directory failed at its last step,
+  the new entry stayed on the disk while its cluster was freed. The entry is
+  now taken back first.
+
+#### Added
+
+- **System calls** `open` (6), `read` (7), `close` (8) and `stat` (9), and
+  `write` (1) to files as well as to the console. Error codes −6 to −18.
+  Pointers, paths, flags and descriptors are checked; read-only mounts and
+  files are respected. The existing calls, numbers and error codes are
+  unchanged.
+- **File descriptors per process**: 16 each, from 3, with their own position.
+  The kernel's services use the same tables, which replace the one global
+  table. What a process leaves open is closed when it ends.
+- **Termination and the file system**: a process that is terminated inside a
+  file operation finishes that operation first
+  (`sched::defer_termination()`, `fs::VfsGuard`).
+- **User library**: `user/file.hpp` with `open()`, `read()`, `close()`,
+  `stat()` and `FileInfo`; `write()` to a descriptor, also of a whole
+  `StringView`.
+- Demonstration: the programs `/bin/files`, `/bin/fileshare` and
+  `/bin/filewriter`, and the GRUB entry "VALKRYIE OS (user file demo)"
+  (`filedemo`).
+
+#### Demonstrated
+
+In QEMU (BIOS, `qemu64`) on copies of the FAT32 development disk, 2026-12-15:
+
+- The user file demonstration, 7 of 7 checks in each of two boots: a ring-3
+  program read a file that mtools wrote, wrote and read back 10000 bytes, found
+  the line that the previous boot's run had written, and was refused 32 invalid
+  calls with the expected codes; three processes appended to one file at once
+  without a broken line; a file that another process had open could not be
+  removed, and could be once the three had ended without closing it; a writer
+  was terminated five times, each time inside a file operation, and left a file
+  that could be removed and the volume's free space as it was.
+- The shell: the missing sources, `rm -r` on `/mnt`, `/mnt/ata0p1` and `/`, and
+  `rm -r` of a directory with a file in it.
+- Moves of a directory while QEMU refused writes to one chosen sector: the old
+  entry's, the directory's `..`, and the new entry's. Each move failed with an
+  I/O error and left everything as it was; two of them succeeded when repeated.
+  With the undoing refused as well, the volume became read-only.
+- A checker written for this on the host (not a full `fsck`) found each volume
+  consistent afterwards, except, as intended, the one whose undoing was refused.
+- Still passing with this kernel: the 9.4 FAT32 demonstration (133 checks), the
+  8.5A system-call and the 8.5B user-library demonstrations (8 programs each).
+
+#### Implemented, not demonstrated
+
+- The same failures for an entry with a long name over several sectors, for a
+  target directory that has to grow, and for a file instead of a directory; a
+  failure while a file is created; a failure after the commit point.
+- File access from ring 3 to the in-memory root file system; `kBusy`, `kNoSpace`,
+  `kIo`, `kCorrupt`, `kFileTooLarge` and `kNoMemory` as seen by a ring-3 program.
+- A process with several threads that ends while one is inside a file operation.
+- UEFI. No test suite (`make test`, `make check-*`) was run.
+
+Details: [docs/ROADMAP.md](docs/ROADMAP.md), task 9.6.
+
+### Phase 9.5 — FAT32 file system services (2026-12-15, `2e07fd6`)
 
 Implemented and demonstrated 2026-12-14, committed 2026-12-15.
 
@@ -73,7 +150,7 @@ read the result back on the host.
 
 #### Known issues
 
-Found by reading the code; not fixed, not observed in a run.
+Found by reading the code, not observed in a run. Fixed in 9.6.
 
 - `mv` of a path onto itself reports success even if the path does not exist.
 - `rm -r` descends into mounted volumes.

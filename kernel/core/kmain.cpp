@@ -55,6 +55,7 @@
 #include "syscall/abi.hpp"
 #include "syscall/app_demos.hpp"
 #include "syscall/demos.hpp"
+#include "syscall/file_demos.hpp"
 #include "syscall/syscall.hpp"
 #include "sys/system.hpp"
 #include "terminal/terminal.hpp"
@@ -349,7 +350,8 @@ void start_shell(bool keyboard_ok) {
 // after another by the "syscall-demo" process; "userlibdemo" (8.5B), the C++
 // applications built against the user-space library, run by the "app-demo"
 // process; "elfdemo" (8.6), the ELF loader: executables from the initrd's
-// /bin, run by the "elf-demo" process. Without any of them nothing runs in
+// /bin, run by the "elf-demo" process; "filedemo" (9.6), programs from /bin that
+// use files, run by the "file-demo" process. Without any of them nothing runs in
 // ring 3, and the boot is what it was.
 void start_user_demos() {
     if (command_line_has("ring3demo")) {
@@ -363,6 +365,9 @@ void start_user_demos() {
     }
     if (command_line_has("elfdemo")) {
         valk::exec::start_demos();
+    }
+    if (command_line_has("filedemo")) {
+        valk::syscall::start_file_demos();
     }
 }
 

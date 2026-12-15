@@ -28,7 +28,8 @@
 //   process loads that process's address space into CR3 (ROADMAP 8.2); one
 //   between threads of the same process does not. When a process ends, the
 //   manager has the scheduler end its other threads where they stopped: they
-//   leave every queue and are never switched to again (ROADMAP 8.3).
+//   leave every queue and are never switched to again (ROADMAP 8.3), except one
+//   that has deferred it, which ends itself a little later (ROADMAP 9.6).
 // - A thread runs in ring 0 (spawn()) or in ring 3 (proc::spawn_user(), ROADMAP
 //   8.4). Both kinds have a kernel stack and are scheduled alike: a ring-3
 //   thread is switched out only inside the kernel, after an interrupt,
@@ -125,6 +126,16 @@ void wake_all(WaitQueue& queue);
 // its threads (ROADMAP 8.3), in the thread that ends them. It must not block.
 using ExitHook = void (*)(ThreadId id);
 void set_exit_hook(ExitHook hook);
+
+// Between defer_termination() and allow_termination() the end of the calling
+// thread's process (proc::exit() in another thread, proc::terminate()) does
+// not end the thread where it stopped: it runs on, and allow_termination()
+// ends it, then not returning. For changes that must not stay half-made: the
+// VFS holds it while a thread is inside (fs::VfsGuard, ROADMAP 9.6). Calls
+// nest. The thread must not wait between them for something that only the
+// ending of its process would bring. Before init() they do nothing.
+void defer_termination();
+void allow_termination();
 
 [[nodiscard]] ThreadId current_id();
 

@@ -130,7 +130,8 @@ namespace valk::sched::detail {
 // (run queue, wait queue, timer list), runs the exit hook, becomes kTerminated
 // and goes to the idle thread to be freed; it is never switched to again.
 // Waiting threads end before ready ones, so the process's state goes straight
-// to kTerminated. Interrupts off.
+// to kTerminated. A thread that has deferred its termination is left running:
+// it ends in sched::allow_termination() (ROADMAP 9.6). Interrupts off.
 void end_threads_of(proc::Process& process);
 
 // The calling thread's process; nullptr before sched::init().

@@ -6,12 +6,14 @@
 //
 //   user/runtime.hpp   entry point (main), abort(), require()
 //   user/console.hpp   write(text), print(), println(), ConsoleBuffer
-//   user/unistd.hpp    exit(), getpid(), yield(), uptime_ms(), write(channel, ...)
+//   user/unistd.hpp    exit(), getpid(), yield(), uptime_ms(), write(descriptor, ...)
+//   user/file.hpp      open(), read(), close(), stat(), FileInfo
 //   user/process.hpp   get_process_info(), self_info(), ProcessInfo
 //   user/result.hpp    Result<T>, Error, error_name()
 //   user/syscall.hpp   raw_syscall(): any call by number
 
 #include "user/console.hpp"
+#include "user/file.hpp"
 #include "user/process.hpp"
 #include "user/result.hpp"
 #include "user/runtime.hpp"

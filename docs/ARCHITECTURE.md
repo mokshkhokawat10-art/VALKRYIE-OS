@@ -58,7 +58,7 @@ is `panic()` and `VALK_ASSERT` (§2): every layer may use them.
 |---|---|---|---|
 | Hardware abstraction | `include/arch/x86/` inline primitives, GDT/TSS, CR/MSR access | ✔ | ✔ |
 | Kernel space | `boot/`, `kernel/`, `drivers/`, `filesystem/`, `gui/` | ✔ | ✔ |
-| System calls | `int 0x80` gate (DPL 3) and `SYSCALL`, register ABI (§9) | service API only (direct calls); the gate since 8.4; since 8.5A a dispatcher with six calls behind both entries, demonstrated 2026-12-13 by eight ring-3 programs; since 8.5B a ring-3 C++ library over them (`valk::ulib`) | ✔ |
+| System calls | `int 0x80` gate (DPL 3) and `SYSCALL`, register ABI (§9) | service API only (direct calls); the gate since 8.4; since 8.5A a dispatcher with six calls behind both entries, demonstrated 2026-12-13 by eight ring-3 programs; since 8.5B a ring-3 C++ library over them (`valk::ulib`); since 9.6 ten calls, with files | ✔ |
 | System services | shell (`userspace/shell`), desktop session | ring 0 | ring 3 |
 | User space | ELF64 processes with private address spaces | since 8.4: ring-3 flat programs on private address spaces, no ELF yet; since 8.5B C++ applications on the user-space library and runtime, embedded in the kernel image; since 8.6 static ELF64 executables loaded from the VFS (the initrd's `/bin`) by the ELF loader | ✔ |
 | Graphical interface | `gui/` compositor + desktop | ring 0 | compositor in kernel, apps in ring 3 |
@@ -79,7 +79,7 @@ is `panic()` and `VALK_ASSERT` (§2): every layer may use them.
 | `kernel/syscall/` | The system-call layer (8.5A, §9): the frame adapter, the dispatcher table, the calls, the counters and the demonstration runners (8.5A, 8.5B). The ABI is `include/syscall/abi.hpp` |
 | `kernel/exec/` | The ELF loader (8.6, §9): executables from the VFS into processes of their own, its compile-time checks and its demonstration runner. The parser is the constexpr `include/exec/elf.hpp` |
 | `kernel/storage/` | The block device registry, the RAM disk factory and the block device demonstration runner (9.1, §7); the ATA disk setup (the two channels, their sleeping locks, the boot-time probe and registration) and the ATA demonstration runner (9.2, §7); the storage I/O manager, the partition registry, the MBR parser's `static_assert`s and the I/O demonstration runner (9.3, §7); the FAT32 demonstration runner (9.4, §8). Interfaces in `include/storage/` |
-| `kernel/services/` | The system service API's kernel side (5.1, §9): console, system, file and thread services; since 9.4 the file services also mount, unmount, remove and truncate, since 9.5 rename, report metadata, set attributes and sync (§8) |
+| `kernel/services/` | The system service API's kernel side (5.1, §9): console, system, file and thread services; since 9.4 the file services also mount, unmount, remove and truncate, since 9.5 rename, report metadata, set attributes and sync; since 9.6 the open files of each process, `open_files.cpp` (§8) |
 | `drivers/` | One subdirectory or file pair per device. `drivers/block/` (9.1, §7): the block device interface's common checks, the RAM disk and the request checks' `static_assert`s; the partition device, a window of a parent device (9.3). `drivers/ata/` (9.2, §7): the ATA/IDE PIO driver and the `static_assert`s on its constexpr protocol helpers (`include/drivers/ata_identify.hpp`) |
 | `filesystem/` | VFS, ramfs, initrd unpacking (5.5, §8); volumes, the file systems' view of a block device (9.1, §8); mount points and the VFS lock in `vfs.cpp`, the mount layer `mounts.cpp` and the FAT32 driver `filesystem/fat32/` with its format checks (9.4, §8); the sector cache `sector_cache.cpp`, mount policies, rename and metadata (9.5, §8). The path logic, the USTAR reader, the FAT32 on-disk format and the access rules (`access.hpp`) are constexpr headers in `include/fs/` |
 | `gui/` | Surfaces and drawing primitives, icons, font (8×16, 3.3), display (double buffering), window manager, terminal window, desktop (Day 6, §10) |
@@ -1034,10 +1034,10 @@ stateDiagram-v2
   - *Ending a thread where it stopped:* a thread that is not running was
     switched out, in a blocking call or by a timer tick's preemption. Kernel
     state that threads share (heap, PMM, stacks, scheduler queues, window
-    manager, console and file services) changes only with interrupts off
-    (checked 2026-12-12 for these modules), and there are no sleeping
-    locks, so such a thread holds no half-changed shared state. It leaves the
-    run queue, its wait queue and the timer list, the exit hook closes its
+    manager, console) changes only with interrupts off
+    (checked 2026-12-12 for these modules), so such a thread holds none of it
+    half-changed. File systems are the exception (*Deferred termination*,
+    below). The thread leaves the run queue, its wait queue and the timer list, the exit hook closes its
     windows, and it goes to the zombie queue as `kTerminated`. Nothing switches
     to a terminated thread again. Its waiting threads end before its ready
     ones, so the process goes from blocked or ready straight to terminated.
@@ -1045,8 +1045,24 @@ stateDiagram-v2
     buffer, a half-made address space) leaks, since nothing records it. This is
     a cost of ending ring-0 code from outside. A ring-3 thread (8.4) is switched
     out only in the kernel's entry path or inside a system call (8.5A). The
-    calls allocate nothing and keep their buffers on the kernel stack, so
-    ending it leaks nothing.
+    calls allocate nothing and keep their buffers on the kernel stack, or, for
+    files, in static buffers under the VFS lock (§9), so ending it leaks
+    nothing.
+  - *Deferred termination (9.6):* since 9.4 a file operation sleeps and is
+    preempted with a sleeping lock held, in the middle of changes to a disk.
+    Ending a thread there would leave a directory half-written and the lock to
+    be taken over. `sched::defer_termination()` and `allow_termination()`
+    bracket such work: `end_threads_of()` passes over a thread between them,
+    which runs on, and `allow_termination()` ends it if its process has begun
+    to end. `fs::VfsGuard` is the one user: it defers from the moment it holds
+    the lock until it has released it, not while it waits for it. So
+    `terminate()` returns at once as before, and the process ends when its
+    operation is complete; `wait()` and `collect()` see it end only then.
+  - *The end hook (9.6):* `proc::set_end_hook()` names one function that the
+    process manager calls with the PID of each process that becomes a zombie:
+    its last thread is freed, and its parent cannot have collected it yet. The
+    file services close its files there (§8). It runs in the idle thread with
+    interrupts off, so it may not block.
   - *Parents, zombies, orphans:* a child created with `m_parent_collects`
     becomes a zombie that keeps its exit status (`ExitInfo`: reason, code, CPU
     ticks, creation and exit ticks) until its parent takes it.
@@ -1737,7 +1753,8 @@ context.
 
 ```mermaid
 flowchart TB
-    SH["Shell: ls, cat, cd, mkdir, write, rm, mv, stat, attrib, mount, df, sync"] --> SVC["File services (sys/fs.hpp): handles, current directory, mounts, metadata, rename"]
+    SH["Shell: ls, cat, cd, mkdir, write, rm, mv, stat, attrib, mount, df, sync"] --> SVC["File services (sys/fs.hpp): open files per process, current directory, mounts, metadata, rename"]
+    PROG["Ring-3 programs: user/file.hpp"] -- "open, read, write, close, stat (9.6, §9)" --> SVC
     SVC --> VFS["VFS: mount table and policies, access checks (fs/access.hpp), path lookup, VFS lock"]
     VFS --> RAM["ramfs on /"]
     INITRD["initrd.tar: Multiboot2 module"] -- "unpacked at boot" --> RAM
@@ -1749,7 +1766,7 @@ flowchart TB
     VOL["fs::Volume (9.1)"] -.-> BLK
 ```
 
-- **VFS (ROADMAP 5.5, 9.4, 9.5).** `include/fs/vfs.hpp`, `filesystem/vfs.cpp` (`valk::fs`).
+- **VFS (ROADMAP 5.5, 9.4–9.6).** `include/fs/vfs.hpp`, `filesystem/vfs.cpp` (`valk::fs`).
   - **Nodes.** Every file system implements the abstract `fs::Node`
     (`include/fs/node.hpp`): `type`, `name`, `size`, `id`, `read`/`write` at an
     offset, `truncate(length)`, `lookup`, `child_at`, `create` and `remove`, with
@@ -1789,16 +1806,23 @@ flowchart TB
     (`kPermissionDenied`) but not renaming, and `set_attributes` can clear it,
     as on other FAT systems. The FAT32 driver keeps refusing writes on its own
     when its device or mount is read-only and when the attribute is set, so a
-    handle opened before `attrib +r` cannot write either.
+    handle opened before `attrib +r` cannot write either. A file system that
+    has stopped writing after a device error (9.6, below) counts as a read-only
+    mount, whatever its policy says.
   - **Rename and move (9.5).** `fs::rename(from, to)` refuses `/`, a mount
     point, and a path with a mount point below it (`kBusy`); a directory moved
     into itself or below itself (`kInvalidMove`, by path, and again by the
     FAT32 driver through its parent pointers); a move between two file
     systems (`kCrossDevice`: nothing is copied); an existing target
     (`kExists`: no rename replaces an entry). It then calls `rename()` on the
-    source's directory node with the target's directory node. Equal paths
-    return `kOk` before any lookup, so a missing source goes unreported in
-    that one case.
+    source's directory node with the target's directory node. The source is
+    looked up before anything but the mount points is decided (9.6), so a
+    missing one is `kNotFound` also when both paths are equal.
+  - **Mount boundaries (9.6).** `fs::holds_mount(path)`: whether a file system
+    is mounted on a path or below it; always true for `/`. `rename()` refuses
+    such a path, and `sys::stat()` reports it (`FileStat::m_holds_mount`), so
+    that a recursive removal, which the shell does entry by entry, refuses the
+    path before it removes anything, at its start and at every level.
   - **The VFS lock (9.4).** Every VFS call and every use of a node happens with
     the VFS lock held: `fs::VfsGuard`, a recursive sleeping lock with
     takeover from an ended holder, like the disk locks of §7. Before 9.4 the
@@ -1809,10 +1833,34 @@ flowchart TB
     the ELF demonstration now take the VFS lock; the loader holds it for the
     whole read of a file, so an unmount cannot free the node in between. Boot
     code before the scheduler may call the VFS without it, since nothing else
-    runs then.
+    runs then. Since 9.6 a thread that holds it is not ended with its process
+    until it releases it (§6, *Deferred termination*); the takeover stays as a
+    safeguard and logs a warning.
+- **Open files (9.6).** `kernel/services/open_files.{hpp,cpp}`, private to the
+  services: one table of 16 entries per process, for handles 3 to 18, each with
+  a node, a position and the open flags. Kernel services and ring-3 programs
+  use the same tables through the same `sys::open()`, `read()`, `write()` and
+  `close()`; before 9.6 there was one table for all.
+  - *Ownership.* A handle is looked up in the table of the calling thread's
+    process only, so a number means nothing in another process. There are as
+    many tables as process slots, static, so one is always free and opening a
+    file allocates nothing for its entry. A process claims one with its first
+    file.
+  - *Independence.* Each `open()` gives a new entry: two on one file have
+    positions of their own, and see each other's data and size at once, since
+    both go through the file's one node.
+  - *Lifetime.* Removing a file or unmounting its file system is refused
+    (`kBusy`) while any process has it open, so an entry's node pointer never
+    dangles. `close_all()`, the process manager's end hook (§6), closes what a
+    process left open, however it ended. Closing does no I/O, since every
+    `write()` is on the disk when it returns; that is why it can happen in the
+    idle thread.
+  - *Concurrency.* All under the VFS lock: calls of several processes happen
+    one after another, each complete. An append goes to the file's end as it is
+    at that moment.
 - **File services (5.5, 9.4).** `kernel/services/file_service.cpp` keeps the
-  handle table (16 handles from 3) and the current directory, both global until
-  processes have their own. 9.4 adds `remove`, `truncate(path, length)`,
+  current directory, one for the kernel's services, and the handles (above).
+  9.4 adds `remove`, `truncate(path, length)`,
   `mount(device, path, flags)` (the directory is created if missing;
   `kMountReadOnly`), `unmount(path)` and `mount_info(index)` (index 0 is the
   root ramfs). The file services refuse to remove an open file or the current
@@ -1950,9 +1998,8 @@ flowchart TB
       directory's `..` then names its new parent (cluster 0 for the root).
       Then the old entries are deleted. A crash between the two leaves two
       entries naming the same clusters, as with other FAT implementations; a
-      failure undoes the new entry, but not a `..` already rewritten (the
-      kernel never follows the `..` on the disk: paths are normalized
-      first). A name that differs only in case renames
+      device error does not (*Failed writes*, below). A name that differs only
+      in case renames
       the entry itself. The node keeps its identity, moves to the new
       parent's child list and takes the new position, so open handles stay
       valid.
@@ -1970,10 +2017,34 @@ flowchart TB
       the clusters it added are freed again.
     - Truncation stores the smaller size first, then frees the clusters.
     - Removal deletes the entries first, then frees the clusters.
+    - A directory that had to grow for a new entry has its FAT on the disk
+      before the entry is written into the new cluster (9.6).
 
     A crash between steps can leave lost clusters, which this driver then
     reports as a broken chain. It cannot leave an entry naming free clusters.
     There is no journal and no fsck.
+  - **Failed writes (9.6).** A file system can be told that a write failed and
+    not know whether the sector changed. The driver's rules:
+    - *One sector decides.* `delete_slots()` marks an entry's slots deleted from
+      the short entry back, with one store per sector. The first store, the
+      short entry's sector, removes the file; if it is reported as failed, the
+      sector is read again and the disk decides. Long name entries that a later
+      store could not mark mean nothing without their short entry.
+    - *A move* writes, in this order: the FAT, if the target directory grew;
+      the new entry; a moved directory's `..`; the old entry's deletion, the
+      commit point. An error before it is undone: the old entry is confirmed on
+      the disk, the `..` gets its old bytes back, and the new entry is
+      retracted (deleted, or seen not to be live). An error after it is
+      reported, but the move has happened, and the node follows its entry.
+    - *A creation* that fails at its last step retracts the entry before it
+      frees the cluster.
+    - *When undoing fails too*, two entries may name the same clusters, and
+      removing one would free them under the other. `stop_writes()` then makes
+      the volume read-only until it is mounted again, drops the sector cache
+      and logs an error that asks for a FAT repair tool. Reading goes on.
+
+    Errors only: there is no journal, so power lost between the new entry and
+    the old one's deletion still leaves both.
   - **Timestamps** come from the CMOS clock (`drivers::rtc`), or 1980-01-01
     without one: creation time (with its tenths field, which keeps the odd
     second), write time and access date on create; write time and access
@@ -2015,15 +2086,16 @@ flowchart TB
   - Counters (hits, misses, replaced, stores, invalidated, slots in use) are
     in `fat32::VolumeInfo` and in the kernel log when a volume is unmounted
     or its cache dropped.
-  - A write-through that the device refuses returns the error, but the changed
-    sector stays cached as clean until it is written again, replaced or
-    dropped.
-- **Status of 9.5.** This section describes what is implemented. One QEMU
-  session (2026-12-14) demonstrated metadata, rename and move, the mount
-  policy and the read-only attribute, removal of empty directories and the
-  cache's counters. Slot replacement, the failure and undo paths, `rm -r` of a
-  directory with contents, ramfs renames and renames of open files have not
-  been seen running: ROADMAP.md, task 9.5.
+  - A sector whose write-through the device refuses is dropped (9.6): the next
+    `get()` reads what the disk holds. `discard()` drops everything, dirty
+    sectors included, for an owner that has stopped writing.
+- **Status of 9.5 and 9.6.** This section describes what is implemented. QEMU
+  sessions on 2026-12-14 and 2026-12-15 demonstrated metadata, rename and move,
+  the mount policy and the read-only attribute, recursive removal and its
+  refusal at mounts, open files of several processes, and directory moves with
+  errors injected at three different sectors and during the undoing. Slot
+  replacement, ramfs renames, renames of open files and failures in other
+  places have not been seen running: ROADMAP.md, tasks 9.5 and 9.6.
 - **Mount layer (ROADMAP 9.4).** `include/fs/mounts.hpp`, `filesystem/mounts.cpp`.
   It joins the storage registry, the FAT32 driver and the VFS, so the VFS never
   sees devices and the driver never sees paths.
@@ -2070,9 +2142,10 @@ flowchart TB
 
 - **Target (P2).** Ring-3 processes run static ELF64 binaries. Syscalls go through
   `SYSCALL` or `int 0x80`: the number in `rax`, arguments in `rdi, rsi, rdx, r10, r8, r9`, the
-  result in `rax` (negative values are errors). The set grows from 8.5A's `exit`,
-  `write`, `getpid`, `yield`, `uptime` and `get_process_info` towards `read`,
-  `open`, `close`, `readdir`, `sleep_ms` and `meminfo`.
+  result in `rax` (negative values are errors). The set grew from 8.5A's `exit`,
+  `write`, `getpid`, `yield`, `uptime` and `get_process_info` by 9.6's `open`,
+  `read`, `close` and `stat`, and goes on towards `readdir`, `sleep_ms` and
+  `meminfo`.
 - **Ring 3 (ROADMAP 8.4).** The foundation: `include/process/user_context.hpp`
   (the context), `include/process/user_mode.hpp` and
   `kernel/process/user_mode.cpp` (handlers, loader, demonstration),
@@ -2160,15 +2233,18 @@ flowchart TB
     enables interrupts, calls `syscall::dispatch()`, disables them and writes
     the result to the frame's RAX. `dispatch()` (`kernel/syscall/dispatch.cpp`)
     knows no registers, stub or frame: a number below `kCallCount` indexes a
-    constant table of the calls in `kernel/syscall/calls.cpp`, anything else is
-    `kErrorNoSuchCall`. Ring 3 reaches those six functions and nothing else.
+    constant table of the calls in `kernel/syscall/calls.cpp` and
+    `file_calls.cpp` (9.6), anything else is
+    `kErrorNoSuchCall`. Ring 3 reaches those functions (six, ten since 9.6) and
+    nothing else.
     `syscall::init()`, after `user::init()` in `kmain`, installs the handler
     (taking it over from 8.4's ring-3 module) and then turns `SYSCALL` on.
   - *Register convention* (`include/syscall/abi.hpp`, self-contained so that
     programs can share it). RAX the number in, the result out; arguments
     RDI, RSI, RDX, R10, R8, R9 (R10, because `SYSCALL` overwrites RCX). A result
     ≥ 0 is the value, < 0 an error: −1 no such call (8.4's value, kept), −2
-    invalid argument, −3 bad address, −4 not permitted, −5 not found. Every
+    invalid argument, −3 bad address, −4 not permitted, −5 not found; 9.6's
+    further codes are under *Files*, below. Every
     other register is preserved; `SYSCALL` clobbers RCX and R11, `int 0x80`
     nothing.
   - *Calls.*
@@ -2176,17 +2252,21 @@ flowchart TB
     | RAX | Call | Arguments | Result |
     |---|---|---|---|
     | 0 | `exit` | code (low 32 bits) | does not return; ends the caller's process (`proc::exit()`) and logs `user: process <pid> exits with code <code>` as 8.4 did |
-    | 1 | `write` | channel, buffer, length | bytes written, at most `kMaxWriteLength` (4096) per call; channel 1 (`kChannelConsole`, the kernel log's sinks) only |
+    | 1 | `write` | descriptor, buffer, length | bytes written, at most `kMaxWriteLength` (4096) per call; to channel 1 (`kChannelConsole`, the kernel log's sinks) or, since 9.6, to an open file |
     | 2 | `getpid` | none | the caller's PID |
     | 3 | `yield` | none | 0, after `sched::yield()` |
     | 4 | `uptime` | none | milliseconds since the timer started |
     | 5 | `get_process_info` | pid (0: self), buffer, size | 64, after a `ProcessRecord` is written: PID, parent, state, thread counts, children, CPU and start time in ms, name |
+    | 6 | `open` (9.6) | path, flags | a descriptor, 3 or more |
+    | 7 | `read` (9.6) | descriptor, buffer, length | bytes read, at most `kMaxReadLength` (4096) per call; 0 at the end of the file |
+    | 8 | `close` (9.6) | descriptor | 0 |
+    | 9 | `stat` (9.6) | path, buffer, size | 56, after a `FileRecord` is written: size, id, type, attributes, read-only mount, three times, file system |
 
     Every call acts on the caller's own process; `exit` takes no PID, so it
     cannot end another process. `get_process_info` answers for the caller and
     its children only (−4 for any other existing process) and copies no kernel
-    or physical address, no fault details and no memory figures. `write` shows
-    bytes other than printable ASCII, `\n` and `\t` as `?`, so a program cannot
+    or physical address, no fault details and no memory figures. `write` to the
+    console shows bytes other than printable ASCII, `\n` and `\t` as `?`, so a program cannot
     send escape or control sequences to the terminal.
   - *Privilege transitions.* `int 0x80` is 8.4's gate (§5). `SYSCALL`, where
     CPUID 0x80000001 EDX bit 11 reports it, is set up by
@@ -2224,8 +2304,53 @@ flowchart TB
     walk found. Each page's walk, checks and copy run under one
     `InterruptGuard`, so the mapping cannot change in between. A failing page
     ends the copy with a status (−3 to the program) and no fault. `write`
-    checks its whole range before writing anything and copies 128 bytes at a
-    time into a stack buffer.
+    checks its whole range before writing anything and, to the console, copies
+    128 bytes at a
+    time into a stack buffer. `copy_string_from_user()` (9.6) reads a string
+    page by page up to its NUL, so a path may end right before a page that is
+    not the program's.
+  - *Files (ROADMAP 9.6, `kernel/syscall/file_calls.cpp`).* The five calls are
+    thin: they check and copy what comes from user memory, call the file
+    services (§8) that the shell uses, and translate the result. Descriptors,
+    access rules, mounts and file systems are the same for ring 0 and ring 3.
+    - *Descriptors.* 0 to 2 are the standard channels; only 1 exists, for
+      `write` (−2 for any other use, as before 9.6). From 3 on they are the
+      process's own open files (§8), at most 16.
+    - *Paths* are copied into the kernel once, then used: NUL-terminated,
+      absolute (a program has no current directory: −2 otherwise), at most 255
+      characters. `.`, `..` and mount points work as in the shell.
+    - *Flags.* `kOpenRead`, `kOpenWrite`, or both; with writing also
+      `kOpenCreate`, `kOpenTruncate`, `kOpenAppend`. Anything else is −2, so
+      that new bits can get a meaning later.
+    - *Data* passes through one static 4 KiB buffer, under the VFS lock, which
+      each call holds from the first copy to the last. A `write` copies all its
+      bytes before the file changes. A `read` checks the whole buffer for
+      writing before it reads, so a bad address loses no data and moves no
+      position.
+    - *`FileRecord`* is zeroed before it is filled, and has a fixed layout
+      checked by `static_assert`s, like `ProcessRecord`.
+    - *Errors.* One switch turns the services' statuses into the ABI's codes:
+
+      | Code | Meaning | Code | Meaning |
+      |---|---|---|---|
+      | −2 | invalid argument | −11 | read-only mount |
+      | −3 | bad address | −12 | no space left |
+      | −4 | read-only file | −13 | file too large |
+      | −5 | no such file or directory | −14 | busy, try again |
+      | −6 | bad descriptor: not open, or not for this | −15 | I/O error |
+      | −7 | too many open files | −16 | file system corrupted |
+      | −8 | not a directory | −17 | out of kernel memory |
+      | −9 | is a directory | −18 | not supported |
+      | −10 | path or name too long | | |
+
+      A transfer that fails after some bytes returns their number; the next call
+      meets the error again.
+    - *Demonstration* (`kernel/syscall/file_demos.cpp`, `filedemo`, GRUB entry
+      "VALKRYIE OS (user file demo)"): the `file-demo` process runs three ELF
+      programs from `/bin` on the FAT32 development disk: `files`, one alone
+      with every refusal; `fileshare`, three at once on a shared file;
+      `filewriter`, terminated while it writes. It checks how they end and what
+      they leave.
   - *Safety notes and limitations.* RSP holds the program's value for two
     instructions after `SYSCALL` and one before `SYSRET`, with IF = 0. An
     exception there would push its frame wherever the program pointed RSP:
@@ -2237,8 +2362,9 @@ flowchart TB
     AMD CPUs `SYSRET` can leave SS's hidden attributes unusable, which matters
     only for 32-bit code, and there is none. A system call runs with
     interrupts on, may be preempted or block (`yield`), and keeps nothing
-    shared across those points (§6). The user-mode library over these calls
-    is 8.5B's (*User-space library*, below). Not yet: more calls.
+    shared across those points, except the calls on files, under the VFS lock
+    (§6, *Deferred termination*). The user-mode library over these calls
+    is 8.5B's (*User-space library*, below).
   - *Counters.* `syscall::stats()` counts every call as it arrives (interrupts
     are still off in the handler), those that came through `SYSCALL`
     (`intr::syscall_instruction_entries()`, counted in
@@ -2272,7 +2398,7 @@ flowchart TB
     | `sc-yield` | 100 `yield()` calls, 50 per entry; before each, 12 (`SYSCALL`) or 14 (`int 0x80`) registers hold set values, checked after it; after `SYSCALL`, RCX = the return address and R11 = the RFLAGS in force | 0 |
     | `sc-procinfo` | its own `ProcessRecord` (PID equal to `getpid()`, state running, one ring-3 thread, its name); refusals: the parent −4, 63 bytes −2, its code as buffer −3, PID 60000 −5, a PID above 32 bits −2 | 0 |
     | `sc-exit` | `exit(42)` through `SYSCALL`; the code after it prints a failure, which must never appear | 42 |
-    | `sc-badcall` | numbers 6, 1000, `0x100000002`, `0x8000000000000001` and −1 through `SYSCALL`, 1000 through `int 0x80`: all −1 (no truncation to 32 bits) | 0 |
+    | `sc-badcall` | numbers 10 (6 before 9.6: the first past the table), 1000, `0x100000002`, `0x8000000000000001` and −1 through `SYSCALL`, 1000 through `int 0x80`: all −1 (no truncation to 32 bits) | 0 |
     | `sc-badptr` | `write()` from the direct map, the kernel image, null, an unmapped user page, the end of its code pages into the next page, past `kUserEnd`, non-canonical, wrapping; kernel memory through `int 0x80`; `get_process_info()` into kernel memory: all −3 | 0 |
 - **User-space library (ROADMAP 8.5B).** The user side of the system-call
   interface: a C++ library and a minimal runtime for ring-3 applications, and
@@ -2288,7 +2414,8 @@ flowchart TB
     |---|---|
     | `user/runtime.hpp` | the entry point `int main()`, `abort()`, `require()`, `kAbortExitCode` (127) |
     | `user/console.hpp` | `write(text)`, `print(format, args...)`, `println(...)`, `ConsoleBuffer` |
-    | `user/unistd.hpp` | `exit()`, `getpid()`, `yield()`, `uptime_ms()`, `write(channel, buffer, length)`, `ProcessId` |
+    | `user/unistd.hpp` | `exit()`, `getpid()`, `yield()`, `uptime_ms()`, `write(descriptor, buffer, length)`, `write(descriptor, text)` (9.6), `ProcessId`, `FileDescriptor` |
+    | `user/file.hpp` (9.6) | `open(path, flags)`, `read(descriptor, buffer, length)`, `close(descriptor)`, `stat(path)`, `FileInfo` |
     | `user/process.hpp` | `get_process_info(pid)`, `self_info()`, `get_process_record(pid, buffer)`, `ProcessInfo`, `ProcessState`, `state_name()` |
     | `user/result.hpp` | `Result<T>`, `Error`, `error_name()`, `error_code()`, `to_result()` |
     | `user/syscall.hpp` | `valk_syscall()`, `raw_syscall(number, args...)`: any call by number |
@@ -2316,7 +2443,8 @@ flowchart TB
   - *Results and errors.* A call that the ABI says cannot fail returns its
     value (`getpid()`, `uptime_ms()`; `yield()` returns nothing, `exit()`
     does not return). One that can fail returns `Result<T>`, which holds the
-    value or an `Error`. `Error`'s values are the kernel's codes (−1 to −5),
+    value or an `Error` (`Result<Done>` for `close()`, which has no value).
+    `Error`'s values are the kernel's codes (−1 to −5, to −18 since 9.6),
     so an unknown code survives, plus the library's `kBadResult` for an
     answer of the wrong form (a record of the wrong size, a write that makes
     no progress). `Result` is `[[nodiscard]]`; `value()` of a failed result
@@ -2574,8 +2702,8 @@ flowchart TB
     time per entry;
   - `attrib [+r|-r|+h|-h|+s|-s|+a|-a]... <path>...`: FAT's attributes;
   - `rmdir <directory>...` (refuses files and non-empty directories),
-    `rm -r` (contents first, at most 16 levels; it descends into mounted
-    volumes), `mkdir -p`;
+    `rm -r` (contents first, at most 16 levels; since 9.6 refused for a path
+    with a file system mounted on it or below it), `mkdir -p`;
   - `sync [-i]`: write out every mounted file system, and with `-i` drop
     their caches.
 

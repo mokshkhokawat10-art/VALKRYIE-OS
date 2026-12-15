@@ -22,6 +22,20 @@ enum class Error : int64_t {
     kBadAddress = syscall::kErrorBadAddress,            // -3
     kNotPermitted = syscall::kErrorNotPermitted,        // -4
     kNotFound = syscall::kErrorNotFound,                // -5
+    // Files (ROADMAP 9.6).
+    kBadDescriptor = syscall::kErrorBadDescriptor,  // -6
+    kTooManyFiles = syscall::kErrorTooManyFiles,    // -7
+    kNotDirectory = syscall::kErrorNotDirectory,    // -8
+    kIsDirectory = syscall::kErrorIsDirectory,      // -9
+    kNameTooLong = syscall::kErrorNameTooLong,      // -10
+    kReadOnly = syscall::kErrorReadOnly,            // -11
+    kNoSpace = syscall::kErrorNoSpace,              // -12
+    kFileTooLarge = syscall::kErrorFileTooLarge,    // -13
+    kBusy = syscall::kErrorBusy,                    // -14
+    kIo = syscall::kErrorIo,                        // -15
+    kCorrupt = syscall::kErrorCorrupt,              // -16
+    kNoMemory = syscall::kErrorNoMemory,            // -17
+    kNotSupported = syscall::kErrorNotSupported,    // -18
     // The library's own: the kernel's answer is not of the form the call
     // promises, so kernel and library disagree about the ABI.
     kBadResult = -4096,
@@ -44,6 +58,32 @@ enum class Error : int64_t {
         return "not permitted";
     case Error::kNotFound:
         return "not found";
+    case Error::kBadDescriptor:
+        return "bad descriptor";
+    case Error::kTooManyFiles:
+        return "too many open files";
+    case Error::kNotDirectory:
+        return "not a directory";
+    case Error::kIsDirectory:
+        return "is a directory";
+    case Error::kNameTooLong:
+        return "name too long";
+    case Error::kReadOnly:
+        return "read-only file system";
+    case Error::kNoSpace:
+        return "no space left";
+    case Error::kFileTooLarge:
+        return "file too large";
+    case Error::kBusy:
+        return "busy";
+    case Error::kIo:
+        return "I/O error";
+    case Error::kCorrupt:
+        return "file system corrupted";
+    case Error::kNoMemory:
+        return "out of memory";
+    case Error::kNotSupported:
+        return "not supported";
     case Error::kBadResult:
         return "unexpected result";
     }
@@ -91,6 +131,10 @@ private:
     Error m_error{};
     bool m_failed = false;
 };
+
+// The value of a call that has nothing to return but that it succeeded:
+// Result<Done>.
+struct Done {};
 
 // A raw system-call result (raw_syscall() in user/syscall.hpp) as a Result: a
 // negative value is the Error, any other the value.

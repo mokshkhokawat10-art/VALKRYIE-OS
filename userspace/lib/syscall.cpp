@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "lib/string_view.hpp"
 #include "syscall/abi.hpp"
 #include "user/result.hpp"
 #include "user/syscall.hpp"
@@ -32,13 +33,32 @@ uint64_t uptime_ms() {
     return static_cast<uint64_t>(raw_syscall(syscall::Number::kUptime));
 }
 
-Result<size_t> write(uint64_t channel, const void* buffer, size_t length) {
-    const int64_t raw = raw_syscall(syscall::Number::kWrite, channel,
+Result<size_t> write(FileDescriptor descriptor, const void* buffer, size_t length) {
+    const int64_t raw = raw_syscall(syscall::Number::kWrite, descriptor,
                                     reinterpret_cast<uintptr_t>(buffer), length);
     if (raw < 0) {
         return static_cast<Error>(raw);
     }
     return static_cast<size_t>(raw);
+}
+
+Result<size_t> write(FileDescriptor descriptor, lib::StringView data) {
+    size_t done = 0;
+    while (done < data.size()) {
+        size_t chunk = data.size() - done;
+        if (chunk > syscall::kMaxWriteLength) {
+            chunk = syscall::kMaxWriteLength;
+        }
+        const Result<size_t> written = write(descriptor, data.data() + done, chunk);
+        if (!written.ok()) {
+            return written.error();
+        }
+        if (written.value() == 0) {
+            return Error::kBadResult;  // no progress: the kernel broke its promise
+        }
+        done += written.value();
+    }
+    return done;
 }
 
 }  // namespace valk::ulib

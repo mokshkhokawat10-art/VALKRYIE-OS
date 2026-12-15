@@ -4,7 +4,10 @@
 //
 // Paths are absolute ("/etc/motd") or relative to the current directory; "."
 // and ".." work as usual, repeated slashes count as one. Handles are small
-// integers into one kernel table (per-process tables are P2).
+// integers from 3 into the calling process's own table (ROADMAP 9.6; one
+// kernel table before): another process's handle of the same number is another
+// file. What a process leaves open is closed when it ends. Ring-3 programs use
+// the same files through system calls (syscall/abi.hpp).
 
 #include <stddef.h>
 #include <stdint.h>
@@ -44,6 +47,9 @@ struct FileStat {
     DateTime m_accessed;        // the date only (FAT)
     bool m_read_only = false;   // the file system holding it is mounted read-only
     char m_fs_type[8] = {};     // "ramfs", "fat32"
+    // A file system is mounted on it or below it, "/" included (ROADMAP 9.6):
+    // a recursive removal must stop here.
+    bool m_holds_mount = false;
 };
 
 struct DirEntry {

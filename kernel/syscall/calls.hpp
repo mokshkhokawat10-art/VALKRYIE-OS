@@ -20,4 +20,12 @@ using Arguments = uint64_t[kMaxArguments];
 [[nodiscard]] int64_t uptime(const Arguments& args);
 [[nodiscard]] int64_t get_process_info(const Arguments& args);
 
+// Files (ROADMAP 9.6, file_calls.cpp).
+[[nodiscard]] int64_t open(const Arguments& args);
+[[nodiscard]] int64_t read(const Arguments& args);
+[[nodiscard]] int64_t close(const Arguments& args);
+[[nodiscard]] int64_t stat(const Arguments& args);
+// write() to a descriptor other than the console's.
+[[nodiscard]] int64_t write_file(const Arguments& args);
+
 }  // namespace valk::syscall::calls

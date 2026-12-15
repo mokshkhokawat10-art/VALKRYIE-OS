@@ -180,11 +180,16 @@ void show(lib::StringView path) {
 }
 
 // rm -r: what is inside a directory first, then the directory. Stops at the
-// first failure, which it reports.
+// first failure, which it reports. A path with a file system mounted on it or
+// below it is refused before anything in it is removed (ROADMAP 9.6).
 bool remove_tree(lib::StringView path, uint32_t depth) {
     sys::FileStat info;
     if (const sys::Status status = sys::stat(path, info); status != sys::Status::kOk) {
         report("rm", path, status);
+        return false;
+    }
+    if (info.m_holds_mount) {
+        report("rm", path, sys::Status::kBusy);
         return false;
     }
     if (info.m_type == sys::FileType::kDirectory) {

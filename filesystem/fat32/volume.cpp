@@ -519,23 +519,86 @@ Status Volume::write_slot(uint32_t directory, uint32_t slot, lib::Span<const uin
 }
 
 Status Volume::delete_slots(uint32_t directory, uint32_t first, uint32_t last) {
-    for (uint32_t slot = first; slot <= last; ++slot) {
+    // From the short entry back, one store per sector: the first one removes
+    // the file, and nothing after it can bring it back or leave it half there.
+    uint32_t slot = last;
+    bool removed = false;
+    for (;;) {
         uint64_t lba = 0;
         uint32_t offset = 0;
-        if (const Status status = slot_position(directory, slot, lba, offset);
-            status != Status::kOk) {
-            return status;
-        }
         uint8_t* sector = nullptr;
-        if (const Status status = m_cache.get(lba, sector); status != Status::kOk) {
-            return status;
+        Status status = slot_position(directory, slot, lba, offset);
+        if (status == Status::kOk) {
+            status = m_cache.get(lba, sector);
         }
-        sector[offset] = kEntryDeleted;
-        if (const Status status = m_cache.write_through(lba); status != Status::kOk) {
-            return status;
+        if (status == Status::kOk) {
+            const uint32_t last_offset = offset;
+            sector[offset] = kEntryDeleted;
+            while (slot != first && offset != 0) {
+                --slot;
+                offset -= kEntryBytes;
+                sector[offset] = kEntryDeleted;
+            }
+            status = m_cache.write_through(lba);
+            if (status != Status::kOk && !removed) {
+                // Reported as failed, but stored or not? The disk decides (the
+                // cache has dropped the sector).
+                uint8_t entry[kEntryBytes] = {};
+                if (read_entry(lba, last_offset, entry) == Status::kOk &&
+                    entry[0] == kEntryDeleted) {
+                    status = Status::kOk;
+                }
+            }
         }
+        if (status != Status::kOk) {
+            if (!removed) {
+                return status;
+            }
+            log::warn("fat32: %s: the long name entries of a removed entry stay behind (slots "
+                      "%u-%u of the directory at cluster %u)",
+                      m_device_name.view(), first, slot, directory);
+            return Status::kOk;
+        }
+        removed = true;
+        if (slot == first) {
+            return Status::kOk;
+        }
+        --slot;
     }
-    return Status::kOk;
+}
+
+bool Volume::retract_slots(uint32_t directory, uint32_t first, uint32_t last) {
+    if (delete_slots(directory, first, last) == Status::kOk) {
+        return true;
+    }
+    uint64_t lba = 0;
+    uint32_t offset = 0;
+    uint8_t entry[kEntryBytes] = {};
+    return slot_position(directory, last, lba, offset) == Status::kOk &&
+           read_entry(lba, offset, entry) == Status::kOk && !live_entry(entry);
+}
+
+bool Volume::restore_entry(uint64_t lba, uint32_t offset, const uint8_t (&bytes)[kEntryBytes]) {
+    uint8_t entry[kEntryBytes] = {};
+    if (read_entry(lba, offset, entry) != Status::kOk) {
+        return false;
+    }
+    return memcmp(entry, bytes, kEntryBytes) == 0 ||
+           write_entry(lba, offset, bytes) == Status::kOk;
+}
+
+void Volume::stop_writes(lib::StringView what) {
+    if (m_read_only) {
+        return;
+    }
+    // The FAT's changes so far belong to finished operations; what the device
+    // does not take any more is dropped, so that reads show the disk.
+    static_cast<void>(flush_fat());
+    m_read_only = true;
+    m_cache.discard();
+    log::error("fat32: %s: %s: read-only until it is mounted again; check the volume with a FAT "
+               "repair tool first",
+               m_device_name.view(), what);
 }
 
 Status Volume::scan(uint32_t directory, ScanPosition& position, Entry& out) {
@@ -815,21 +878,18 @@ Status Volume::write_entries(uint32_t directory, uint32_t first_slot, lib::Strin
     const uint8_t checksum =
         short_name_checksum(lib::Span<const uint8_t>{short_entry, kShortNameBytes});
     uint8_t entry[kEntryBytes] = {};
-    uint32_t written = 0;
     Status status = Status::kOk;
     for (uint32_t i = 0; status == Status::kOk && i < long_entries; ++i) {
         store_long_name_entry(entry, name, long_entries - i, i == 0, checksum);
         status = write_slot(directory, first_slot + i, entry);
-        if (status == Status::kOk) {
-            ++written;
-        }
     }
     if (status == Status::kOk) {
         status = write_slot(directory, first_slot + long_entries,
                             lib::Span<const uint8_t>{short_entry, kEntryBytes});
     }
-    if (status != Status::kOk && written != 0) {
-        static_cast<void>(delete_slots(directory, first_slot, first_slot + written - 1));
+    if (status != Status::kOk &&
+        !retract_slots(directory, first_slot, first_slot + long_entries)) {
+        stop_writes("an entry that failed to be written may still be in its directory");
     }
     return status;
 }

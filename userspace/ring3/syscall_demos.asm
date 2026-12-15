@@ -45,7 +45,7 @@ default rel
 %define SYS_YIELD 3
 %define SYS_UPTIME 4
 %define SYS_GET_PROCESS_INFO 5
-%define CALL_COUNT 6
+%define CALL_COUNT 10
 
 %define E_NO_SUCH_CALL -1
 %define E_INVALID_ARGUMENT -2
@@ -723,7 +723,9 @@ sc_demo_badcall:
     mov ebx, 6
     cmp rax, E_NO_SUCH_CALL
     jne .fail
-    PUT "sc-badcall: refused as no such call: 6 -> "
+    PUT "sc-badcall: refused as no such call: "
+    PUT_DEC CALL_COUNT
+    PUT " -> "
     PUT_DEC LOCAL(0)
     PUT ", 1000 -> "
     PUT_DEC LOCAL(1)

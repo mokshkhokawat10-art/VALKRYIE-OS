@@ -1,4 +1,5 @@
-// The system calls (ROADMAP 8.5A, syscall/abi.hpp). Each runs in the calling
+// The system calls (ROADMAP 8.5A, syscall/abi.hpp), but those on files
+// (file_calls.cpp). Each runs in the calling
 // thread with interrupts on and acts on the caller's own process only. User
 // memory is reached through vmm::copy_from_user() and copy_to_user() alone.
 
@@ -92,12 +93,11 @@ int64_t exit(const Arguments& args) {
 }
 
 int64_t write(const Arguments& args) {
-    const uint64_t channel = args[0];
+    if (args[0] != kChannelConsole) {
+        return write_file(args);
+    }
     const mm::VirtAddr buffer{static_cast<uintptr_t>(args[1])};
     const uint64_t length = args[2] < kMaxWriteLength ? args[2] : kMaxWriteLength;
-    if (channel != kChannelConsole) {
-        return kErrorInvalidArgument;
-    }
     const vmm::AddressSpace& space = proc::current_address_space();
     // The whole range first, so that a bad buffer writes nothing. Each chunk's
     // copy checks its pages again, under the guard that covers the copy.

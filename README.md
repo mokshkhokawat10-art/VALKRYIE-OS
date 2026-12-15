@@ -35,6 +35,7 @@ Version **0.1.0**, the result of a seven-day prototype sprint
 | Phase 9.3: storage I/O manager (multi-sector and byte-range reads and writes, all arguments checked before any I/O, one sleeping lock per disk shared by its partitions, counters and error records), MBR partition tables (constexpr parser; primary partitions registered as block devices `ata0p1`…, with partition-relative I/O), a partitioned development disk (`make part-disk`, `make run-part-disk`), shell commands `disks`, `partitions`, `diskinfo` and `readsector`, demo behind `iodemo` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-14. **Demonstrated** 2026-12-14 in QEMU with the Phase 9.3 development ISO (below): 93 of 93 and 94 of 94 checks with the partitioned disk; 96 of 96 in both runs with a second disk as primary slave; each of five runs found the previous run's writes; 27 of 29 without a disk, where the two failed checks need a disk. The new shell commands were used. Seen only with QEMU's emulated IDE disks on the primary channel. Not exercised: logical partitions, GPT disks beyond detection, the secondary channel, real hardware, the boot and compile-time test suites, UEFI. Design: [ARCHITECTURE.md §7](docs/ARCHITECTURE.md) |
 | Phase 9.4: FAT32 file system (boot sector and BPB checks, FAT and cluster management with free-cluster tracking and checks against loops and bad or reserved links, 8.3 and long names, subdirectories, files over many clusters: create, read, write, append, truncate, delete), VFS mount points and a VFS lock, mount and unmount with detection (every FAT32 volume mounted on `/mnt/<device>` at boot), shell commands `write`, `rm`, `truncate`, `mount`, `umount` and `df`, a FAT32 development disk made by mtools (`make fat-disk`, `make run-fat-disk`), demo behind `fatdemo` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-14. **Demonstrated** 2026-12-14 in QEMU with the Phase 9.4 development ISO (below): 130 of 130 checks on the fresh disk, then 133 of 133 in each of four more runs, each finding the previous run's files; nothing mounted without a disk; the new shell commands used; mtools on the host read back what the kernel wrote; the 8.6 and 9.3 demonstrations still pass. Seen only with QEMU's emulated IDE disk as primary master. Not exercised: other sector and cluster sizes, a volume reaching 4 GiB files or full directories, failing devices, the boot and compile-time test suites, UEFI. Design: [ARCHITECTURE.md §8](docs/ARCHITECTURE.md) |
 | Phase 9.5: FAT32 file system services: metadata (attributes, creation, modification and access times; `stat`, `ls -l`), rename and move of files and directories (`mv`), access control (read-only and read-write mount policies, FAT's read-only attribute, `attrib`; no invented Unix permissions), directory management (lookup through cached entries, `rmdir`, `rm -r`, `mkdir -p`), a bounded sector cache with explicit invalidation (`sync`, `sync -i`), service calls `rename`, `set_attributes`, `sync` and a richer `stat` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-15. **Demonstrated in one QEMU session only** (one boot, 2026-12-14) with the Phase 9.5 development image on a copy of the FAT32 disk: the new commands and the refusals listed below; mtools read the result back. **Implemented but not demonstrated**: listed below, among them `rm -r` of a directory with contents, renames in the ramfs, of open files and in case only, and cache replacement. Not run: the boot and compile-time test suites, UEFI. Design: [ARCHITECTURE.md §8](docs/ARCHITECTURE.md) |
+| Phase 9.6: file system reliability (recursive removal stops at mount points, moving a missing path reports it, directory moves undone or stopped safely when the disk refuses a write) and user-space file access: system calls `open`, `read`, `write`, `close` and `stat`, file descriptors per process, closed when the process ends, and the user library's wrappers; demo behind `filedemo` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-15. **Demonstrated** 2026-12-15 in QEMU (BIOS) on copies of the FAT32 disk: 7 of 7 checks in each of two boots, the shell fixes, and directory moves with injected disk errors (below). Not run: the boot and compile-time test suites, UEFI. Design: [ARCHITECTURE.md §6, §8, §9](docs/ARCHITECTURE.md) |
 
 "Not run" and "not verified" are literal: the boot test suite (`make test`), a
 UEFI boot and the systematic checks of Days 3–8 are in the verification backlog
@@ -192,6 +193,64 @@ boots "VALKRYIE OS (ELF demo)" (`elfdemo`) by default. Three boots in QEMU
   shell kept running (`uptime`, `ps`, `ls /bin`).
 
 Evidence: [docs/ROADMAP.md](docs/ROADMAP.md), task 8.6.
+
+### User-space file access (Phase 9.6 development image, after 0.1.0)
+
+Ring-3 programs can use files, through the same VFS, mounts and access rules as
+the shell:
+
+```cpp
+#include "user/ulib.hpp"
+using namespace valk;
+
+int main() {
+    const auto file = ulib::open("/mnt/ata0p1/notes.txt",
+                                 ulib::kOpenWrite | ulib::kOpenCreate | ulib::kOpenAppend);
+    if (!file.ok()) {
+        ulib::println("cannot open it: %s", ulib::error_name(file.error()));
+        return 1;
+    }
+    ulib::require(ulib::write(file.value(), "a line\n").ok(), "the line is written");
+    return ulib::close(file.value()).ok() ? 0 : 1;
+}
+```
+
+- **System calls.** `open(path, flags)`, `read`, `write`, `close` and
+  `stat(path, record, size)` (`include/syscall/abi.hpp`). Every pointer, path,
+  flag and descriptor is checked; a refusal is a negative code, never a fault in
+  the kernel. Read-only mounts and FAT's read-only attribute apply.
+- **Descriptors** belong to the process: up to 16, from 3, each with its own
+  position. What a process leaves open is closed when it ends, however it ends.
+  A file that any process has open cannot be removed.
+- **Termination.** A process terminated in the middle of a file operation
+  finishes that operation first, so no file or directory is left half-changed.
+- **Reliability.** `rm -r` refuses a path with a file system mounted on it or
+  below it. A directory move whose disk write fails is undone; if the disk
+  refuses that too, the volume becomes read-only and says so.
+
+**Demonstrated** 2026-12-15 in QEMU (BIOS, `qemu64`) on copies of the FAT32
+development disk:
+
+- "VALKRYIE OS (user file demo)", two boots, 7 of 7 checks each: `/bin/files`
+  read what mtools had written, read back the 10000 bytes it wrote, found the
+  line of the boot before, and had 32 invalid calls refused with the expected
+  codes; three `/bin/fileshare` at once appended 60 unbroken lines to one file;
+  `/bin/filewriter`, terminated five times inside a file operation, left the
+  volume's free space as it was.
+- In the shell: `mv` and `rm` of missing paths, `rm -r` on `/`, `/mnt` and a
+  mounted volume refused, `rm -r` of a directory with a file in it.
+- Directory moves while QEMU refused writes to one chosen sector (three
+  different ones): each reported an I/O error and left both directories as they
+  were. With the undoing refused as well, the volume became read-only.
+- A host-side checker written for this read every volume afterwards: all
+  consistent, except, as intended, the one whose undoing was refused.
+
+**Not demonstrated:** such failures with long names over several sectors or in a
+directory that has to grow, a failure while a file is created, ring-3 access to
+files of the in-memory root, and UEFI. No test suite was run.
+
+Logs and screendumps are in `build/dev/phase9.6/` (local only). Evidence:
+[docs/ROADMAP.md](docs/ROADMAP.md), task 9.6; [CHANGELOG.md](CHANGELOG.md).
 
 ### FAT32 file system services (Phase 9.5 development image, after 0.1.0)
 
@@ -582,7 +641,7 @@ Evidence: [docs/ROADMAP.md](docs/ROADMAP.md), task 9.1.
 | Memory | Bitmap frame allocator (RAM below 4 GiB), kernel page tables with a 4 GiB direct map and per-section permissions (NX, W^X), kernel heap |
 | Threads | Kernel threads, preemptive round-robin scheduler (10 ms), sleeping, wait queues with timeouts |
 | Drivers | Serial COM1 (kernel log), VGA text, linear framebuffer, PS/2 keyboard and mouse, CMOS RTC, reboot and power off, ATA/IDE disks (polled PIO, LBA28; Phase 9.2) |
-| Files | VFS with an in-memory filesystem, filled at boot from an initrd (USTAR); mount points, and FAT32 volumes on disk partitions mounted on `/mnt/<device>` at boot (Phase 9.4); metadata, rename and move, read-only mount policies and attributes, a sector cache (Phase 9.5) |
+| Files | VFS with an in-memory filesystem, filled at boot from an initrd (USTAR); mount points, and FAT32 volumes on disk partitions mounted on `/mnt/<device>` at boot (Phase 9.4); metadata, rename and move, read-only mount policies and attributes, a sector cache (Phase 9.5); system calls on files and descriptors per process for ring-3 programs (Phase 9.6) |
 | Storage | Block device interface with checked sector requests, a device registry, RAM disks, volumes for future disk file systems (Phase 9.1); ATA/IDE disks as block devices `ata0`…, found at boot (Phase 9.2); a storage I/O manager (multi-sector and byte-range transfers, a lock per disk) and MBR primary partitions as block devices `ata0p1`… (Phase 9.3); FAT32 on a partition or a whole disk: 8.3 and long names, subdirectories, files over many clusters, create, read, write, append, truncate, remove, mount and unmount, read-only mounts (Phase 9.4); timestamps and attributes, rename and move, a bounded sector cache (Phase 9.5) |
 | Shell | Line editing and history; `help`, `clear`, `echo`, `version`, `meminfo`, `uptime`, `date`, `cpuinfo`, `ps`, `programs`, `run`, `sleep`, `ls`, `cat`, `pwd`, `cd`, `mkdir`, `touch`, `write`, `rm [-r]`, `truncate`, `mv`, `stat`, `attrib`, `rmdir`, `mkdir -p`, `ls -l`, `mount`, `umount`, `df`, `sync`, `lsblk`, `readsec`, `disks`, `partitions`, `diskinfo`, `readsector`, `reboot`, `shutdown` |
 | Desktop | Double-buffered compositor with dirty rectangles; window manager (move, resize, minimize, maximize, close, focus, Alt+Tab); wallpaper, icons, taskbar with clock and CPU/RAM use, start menu; resizable terminal window with a blinking cursor; System Monitor and About applications |
@@ -675,7 +734,9 @@ from mtools) and `/mnt/ata0p2` (`VALKFULL`, nearly full on purpose). `ls`,
 `cat`, `cd`, `mkdir`, `touch`, `write`, `rm`, `truncate`, `mount`, `umount`
 and `df` work on them. The menu entry **"VALKRYIE OS (FAT32 demo)"** runs the
 Phase 9.4 demonstration. It writes only to a disk carrying the FAT disk's
-header, and there only through the file system.
+header, and there only through the file system. The menu entry **"VALKRYIE OS
+(user file demo)"** runs the Phase 9.6 demonstration: ring-3 programs that keep
+a few files of their own on `/mnt/ata0p1`.
 
 ## Limitations
 
@@ -684,8 +745,9 @@ header, and there only through the file system.
   not verified. Of Phase 8, only the ring 3 (8.4), system call (8.5A),
   user library (8.5B) and ELF loader (8.6) demonstration paths have been
   exercised, and of Phase 9 the block device (9.1), ATA disk (9.2),
-  storage I/O and partition (9.3) and FAT32 (9.4) demonstrations, and one
-  shell session of the FAT32 services (9.5) (see Status).
+  storage I/O and partition (9.3), FAT32 (9.4) and user file (9.6)
+  demonstrations, and shell sessions of the FAT32 services (9.5, 9.6) (see
+  Status).
 - Seen in the Phase 8 demonstrations, not fixed: log lines from
   two threads can interleave in the middle of a line, and the shell redraws its
   input line and output at its first prompt's row, over messages printed after
@@ -696,12 +758,17 @@ header, and there only through the file system.
   address space. Phase 8.4 adds the ring-3 foundation, used so far only by two
   demonstration programs (the GRUB entry "VALKRYIE OS (ring 3 demo)").
   Phase 8.5A adds six system calls through `int 0x80` and `SYSCALL`, 8.5B a
-  C++ library over them, and 8.6 an ELF loader. Ring-3 programs exist so far
-  only as demonstrations (the GRUB entries "VALKRYIE OS (system call demo)",
-  "VALKRYIE OS (user library demo)" and "VALKRYIE OS (ELF demo)"); only the
+  C++ library over them, 8.6 an ELF loader, and 9.6 four calls on files. Ring-3
+  programs exist so far only as demonstrations (the GRUB entries "VALKRYIE OS
+  (system call demo)", "VALKRYIE OS (user library demo)", "VALKRYIE OS (ELF
+  demo)" and "VALKRYIE OS (user file demo)"); only the
   kernel starts them: no shell command or system call starts a program.
   A flat 8.5B application has no writable globals; an ELF program has them.
-  Neither reads arguments, and there is no heap and no input yet.
+  Neither reads arguments, and there is no heap and no keyboard input yet.
+- File system calls (Phase 9.6): paths must be absolute (a program has no
+  current directory); at most 4096 bytes per `read` or `write`; no seek, no
+  directory listing, and no call that removes, renames or creates a directory.
+  Descriptors are not inherited or shared between processes.
 - The ELF loader takes static ET_EXEC executables only: no position-independent
   executables, dynamic linking, shared libraries or thread-local storage; a
   fixed 64 KiB stack; files up to 4 MiB, read whole into memory first.
@@ -735,10 +802,9 @@ header, and there only through the file system.
   - Rename and move (Phase 9.5) work within one volume only: no copy between
     file systems, and no rename replaces an existing entry. A crash between
     writing the new entry and deleting the old one leaves both (as with other
-    FAT implementations). `mv` of a path onto itself reports success even if
-    the path does not exist.
-  - `rm -r` does not stop at mount points: `rm -r /mnt` would delete the
-    first mounted volume's files before it fails on the mount point itself.
+    FAT implementations). A disk error there is undone (Phase 9.6); if it
+    cannot be, the volume is read-only until it is mounted again and needs a
+    FAT repair tool, which VALKRYIE does not have.
   - A file's cluster chain must be exactly as long as its size. Anything else,
     including the lost clusters a crash can leave, is reported as corrupt, and
     such a file is neither read nor freed. There is no fsck and no journal.
@@ -755,8 +821,8 @@ header, and there only through the file system.
     more: no users, owners or mode bits. The hidden and system attributes are
     kept and shown but change nothing.
   - The node cache grows with every file visited until unmount.
-  - The file services are one global table of 16 handles and one current
-    directory, shared by all callers. No system call reaches files.
+  - 16 open files per process (Phase 9.6). The current directory is still one
+    for the kernel's services, the shell's.
 - RAM and framebuffers above 4 GiB are not used; the kernel is fixed at 1 MiB
   physical. UEFI runtime services are not used (power off uses QEMU's ports).
 - The terminal window can be resized but not closed, and does not re-wrap lines
@@ -815,9 +881,9 @@ VALKRYIE/
 ## Future objectives
 
 Ring-3 processes with system calls and an ELF loader, per-process address spaces,
-persistent storage beyond FAT32 (Phase 9.4: a file system check, a block cache,
-file system system calls; AHCI and VirtIO drivers after PCI enumeration), APIC
-and SMP, and eventually networking.
+persistent storage beyond FAT32 (a file system check, a block cache; AHCI and
+VirtIO drivers after PCI enumeration), more system calls (directories, starting
+programs), APIC and SMP, and eventually networking.
 
 ## License
 

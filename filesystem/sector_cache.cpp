@@ -95,7 +95,16 @@ Status SectorCache::get(uint64_t lba, uint8_t*& data) {
 Status SectorCache::write_through(uint64_t lba) {
     Slot* const slot = find(lba);
     VALK_ASSERT(slot != nullptr, "sector cache: write-through of a sector not cached");
-    return store(*slot);
+    const Status status = store(*slot);
+    if (status != Status::kOk) {
+        // The caller is told that the change failed, so the cache must not go
+        // on serving it (ROADMAP 9.6). What the device stored is unknown: the
+        // next get() reads it.
+        slot->m_valid = false;
+        slot->m_dirty = false;
+        ++m_stats.m_invalidated;
+    }
+    return status;
 }
 
 void SectorCache::mark_dirty(uint64_t lba) {
@@ -138,6 +147,16 @@ Status SectorCache::invalidate_all() {
         }
     }
     return Status::kOk;
+}
+
+void SectorCache::discard() {
+    for (uint32_t i = 0; i < m_slot_count; ++i) {
+        if (m_slots[i].m_valid) {
+            m_slots[i].m_valid = false;
+            m_slots[i].m_dirty = false;
+            ++m_stats.m_invalidated;
+        }
+    }
 }
 
 SectorCache::Stats SectorCache::stats() const {

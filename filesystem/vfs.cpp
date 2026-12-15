@@ -62,15 +62,23 @@ void acquire() {
     }
     vfs_lock.m_owner = self;
     vfs_lock.m_depth = 1;
+    // From here on the thread finishes what it does to a file system, even if
+    // its process is ended meanwhile (ROADMAP 9.6). While it waited above, it
+    // could still be ended.
+    sched::defer_termination();
 }
 
 void release() {
-    const arch::InterruptGuard guard;
-    VALK_ASSERT(vfs_lock.m_depth != 0 && vfs_lock.m_owner == sched::current_id(),
-                "vfs: lock released by a thread that does not hold it");
-    if (--vfs_lock.m_depth == 0) {
+    {
+        const arch::InterruptGuard guard;
+        VALK_ASSERT(vfs_lock.m_depth != 0 && vfs_lock.m_owner == sched::current_id(),
+                    "vfs: lock released by a thread that does not hold it");
+        if (--vfs_lock.m_depth != 0) {
+            return;
+        }
         sched::wake_all(vfs_lock.m_waiters);
     }
+    sched::allow_termination();  // does not return if the process has ended
 }
 
 // A normalized path: absolute, without "." and "..".
@@ -139,16 +147,6 @@ void release() {
     }
     out = node;
     return Status::kOk;
-}
-
-// Whether a mount point lies at `path` or below it.
-[[nodiscard]] bool mounts_at_or_below(lib::StringView path) {
-    for (size_t i = 0; i < mount_total; ++i) {
-        if (covers(path, mounts[i].path())) {
-            return true;
-        }
-    }
-    return false;
 }
 
 [[nodiscard]] Status check_path(lib::StringView path) {
@@ -292,8 +290,14 @@ Status rename(lib::StringView from, lib::StringView to) {
         return Status::kBusy;  // "/" stays
     }
     // A mount point, or a directory with one below it, keeps its path.
-    if (mounts_at_or_below(from) || exact_mount(to) != kMaxMounts) {
+    if (holds_mount(from) || exact_mount(to) != kMaxMounts) {
         return Status::kBusy;
+    }
+    // What does not exist is kNotFound, whatever `to` is: also its own path
+    // (ROADMAP 9.6).
+    Node* moved = nullptr;
+    if (const Status status = lookup(from, moved); status != Status::kOk) {
+        return status;
     }
     if (from == to) {
         return Status::kOk;
@@ -339,7 +343,14 @@ Status access(lib::StringView path, const Node& node, Access what) {
 
 MountPolicy policy_of(lib::StringView path) {
     const size_t index = holder(path);
-    return index == kMaxMounts ? MountPolicy{} : mounts[index].m_policy;
+    if (index == kMaxMounts) {
+        return MountPolicy{};
+    }
+    // A file system that stopped writing after a device error is read-only
+    // from then on, however it was mounted (ROADMAP 9.6).
+    MountPolicy policy = mounts[index].m_policy;
+    policy.m_read_only = policy.m_read_only || mounts[index].m_fs->read_only();
+    return policy;
 }
 
 Status mount(lib::StringView path, FileSystem& fs, const MountPolicy& policy) {
@@ -406,6 +417,18 @@ bool mount_at(size_t index, MountPoint& out) {
     }
     out = mounts[index];
     return true;
+}
+
+bool holds_mount(lib::StringView path) {
+    if (path.size() == 1) {
+        return true;  // "/": the root file system
+    }
+    for (size_t i = 0; i < mount_total; ++i) {
+        if (covers(path, mounts[i].path())) {
+            return true;
+        }
+    }
+    return false;
 }
 
 FileSystem* mounted_at(lib::StringView path) {

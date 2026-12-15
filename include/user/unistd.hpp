@@ -3,12 +3,14 @@
 // The system calls as functions (ROADMAP 8.5B, ARCHITECTURE.md §9): one per
 // call in syscall/abi.hpp, named after it, with typed arguments and results.
 // A call the ABI says cannot fail returns its value; one that can fail returns
-// Result<T> (user/result.hpp). get_process_info() is in user/process.hpp; text
-// output, built on write(), in user/console.hpp.
+// Result<T> (user/result.hpp). get_process_info() is in user/process.hpp, the
+// calls that open and read files in user/file.hpp; text output, built on
+// write(), in user/console.hpp.
 
 #include <stddef.h>
 #include <stdint.h>
 
+#include "lib/string_view.hpp"
 #include "user/result.hpp"
 
 namespace valk::ulib {
@@ -29,12 +31,20 @@ void yield();
 // uptime(): milliseconds since the kernel's timer started.
 [[nodiscard]] uint64_t uptime_ms();
 
-// write(channel, buffer, length): writes `length` bytes from `buffer`, at
-// most syscall::kMaxWriteLength, to `channel`, which must be
-// syscall::kChannelConsole. The number of bytes written; kInvalidArgument for
-// another channel; kBadAddress when the bytes are not all readable memory of
-// this program (null, unmapped, the kernel's). Text: write(lib::StringView) in
-// user/console.hpp, which has no length limit.
-[[nodiscard]] Result<size_t> write(uint64_t channel, const void* buffer, size_t length);
+// Where write() writes: syscall::kChannelConsole, or a file that open()
+// returned (user/file.hpp, ROADMAP 9.6).
+using FileDescriptor = uint64_t;
+
+// write(descriptor, buffer, length): writes `length` bytes from `buffer`, at
+// most syscall::kMaxWriteLength. The number of bytes written; kBadAddress when
+// the bytes are not all readable memory of this program (null, unmapped, the
+// kernel's); kInvalidArgument for 0 and 2, the channels that do not exist.
+// Files: kBadDescriptor for one that is not open for writing, kReadOnly,
+// kNotPermitted, kNoSpace; then nothing is written.
+[[nodiscard]] Result<size_t> write(FileDescriptor descriptor, const void* buffer, size_t length);
+
+// Writes all of `data`, in as many calls as it needs. Its size, or the first
+// error: to a file, what was written before it stays.
+[[nodiscard]] Result<size_t> write(FileDescriptor descriptor, lib::StringView data);
 
 }  // namespace valk::ulib

@@ -1,8 +1,10 @@
-// The file services of include/sys/fs.hpp (ROADMAP 5.1, 5.5, 9.4, 9.5):
+// The file services of include/sys/fs.hpp (ROADMAP 5.1, 5.5, 9.4-9.6):
 // handles, the current directory, mounts, metadata, rename and sync over the
 // VFS. Writes are checked against the VFS's access rules (fs/access.hpp) when
 // a handle is opened for writing, so a read-only mount or file refuses the
-// open itself.
+// open itself. A handle belongs to the process whose thread opened it
+// (open_files.hpp, ROADMAP 9.6); the system calls of ring-3 programs come
+// through here too (kernel/syscall/file_calls.cpp).
 //
 // Every call holds the VFS lock (fs::VfsGuard): the VFS and its file systems
 // are not synchronized otherwise. Before ROADMAP 9.4 the calls ran with
@@ -21,9 +23,13 @@
 #include "fs/path.hpp"
 #include "fs/ramfs.hpp"
 #include "fs/vfs.hpp"
+#include "open_files.hpp"
 #include "sys/fs.hpp"
 
 namespace valk::sys {
+
+namespace open_files = services::open_files;
+using open_files::OpenFile;
 
 namespace {
 
@@ -33,20 +39,10 @@ static_assert(kAttrReadOnly == fs::kAttributeReadOnly && kAttrHidden == fs::kAtt
                   kAttrSystem == fs::kAttributeSystem && kAttrArchive == fs::kAttributeArchive,
               "the service API's attribute bits are the VFS's");
 
-// Handles 0-2 stay free for standard input, output and error (P2).
-constexpr Handle kFirstHandle = 3;
-constexpr size_t kMaxHandles = 16;
 constexpr uint32_t kKnownFlags = kOpenRead | kOpenWrite | kOpenCreate | kOpenTruncate | kOpenAppend;
 
-struct OpenFile {
-    fs::Node* m_node = nullptr;  // nullptr: the slot is free
-    uint64_t m_offset = 0;
-    uint32_t m_flags = 0;
-};
-
-constinit OpenFile open_files[kMaxHandles] = {};
-
-// The current directory: always normalized.
+// The current directory, the kernel's services' (the shell's): always
+// normalized. Ring-3 programs have none.
 constinit char current[kMaxPath + 1] = "/";
 constinit size_t current_length = 1;
 
@@ -171,36 +167,8 @@ constinit char resolved_target[kMaxPath + 1] = {};
     return from_fs(fs::create(absolute, type, node));
 }
 
-[[nodiscard]] OpenFile* slot(Handle handle) {
-    if (handle < kFirstHandle || handle >= kFirstHandle + static_cast<Handle>(kMaxHandles)) {
-        return nullptr;
-    }
-    OpenFile& file = open_files[handle - kFirstHandle];
-    return file.m_node != nullptr ? &file : nullptr;
-}
-
 [[nodiscard]] FileType to_sys(fs::NodeType type) {
     return type == fs::NodeType::kDirectory ? FileType::kDirectory : FileType::kFile;
-}
-
-// Whether a handle is open on `node`.
-[[nodiscard]] bool node_open(const fs::Node* node) {
-    for (const OpenFile& file : open_files) {
-        if (file.m_node != nullptr && file.m_node == node) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// Whether a handle is open on any node of `fs`.
-[[nodiscard]] bool file_system_open(const fs::FileSystem* fs) {
-    for (const OpenFile& file : open_files) {
-        if (file.m_node != nullptr && file.m_node->file_system() == fs) {
-            return true;
-        }
-    }
-    return false;
 }
 
 // Whether the normalized `path` is the current directory or above it.
@@ -220,6 +188,12 @@ Status open(lib::StringView path, uint32_t flags, Handle& out) {
         return Status::kInvalidArgument;
     }
     const fs::VfsGuard guard;
+    // The slot first: without one, nothing is created or emptied.
+    Handle handle = 0;
+    OpenFile* const file = open_files::free_slot(handle);
+    if (file == nullptr) {
+        return Status::kTooManyHandles;
+    }
     fs::Node* node = nullptr;
     Status status = lookup_path(path, node);
     if (status == Status::kNotFound && (flags & kOpenCreate) != 0 && (flags & kOpenWrite) != 0) {
@@ -238,25 +212,19 @@ Status open(lib::StringView path, uint32_t flags, Handle& out) {
             return from_fs(allowed);
         }
     }
-    for (size_t i = 0; i < kMaxHandles; ++i) {
-        if (open_files[i].m_node != nullptr) {
-            continue;
+    if ((flags & kOpenTruncate) != 0 && (flags & kOpenWrite) != 0) {
+        if (const fs::Status truncated = node->truncate(0); truncated != fs::Status::kOk) {
+            return from_fs(truncated);
         }
-        if ((flags & kOpenTruncate) != 0 && (flags & kOpenWrite) != 0) {
-            if (const fs::Status truncated = node->truncate(0); truncated != fs::Status::kOk) {
-                return from_fs(truncated);
-            }
-        }
-        open_files[i] = OpenFile{node, 0, flags};
-        out = kFirstHandle + static_cast<Handle>(i);
-        return Status::kOk;
     }
-    return Status::kTooManyHandles;
+    *file = OpenFile{node, 0, flags};
+    out = handle;
+    return Status::kOk;
 }
 
 Status close(Handle handle) {
     const fs::VfsGuard guard;
-    OpenFile* const file = slot(handle);
+    OpenFile* const file = open_files::find(handle);
     if (file == nullptr) {
         return Status::kBadHandle;
     }
@@ -267,7 +235,7 @@ Status close(Handle handle) {
 Status read(Handle handle, lib::Span<char> buffer, size_t& count) {
     count = 0;
     const fs::VfsGuard guard;
-    OpenFile* const file = slot(handle);
+    OpenFile* const file = open_files::find(handle);
     if (file == nullptr || (file->m_flags & kOpenRead) == 0) {
         return Status::kBadHandle;
     }
@@ -279,7 +247,7 @@ Status read(Handle handle, lib::Span<char> buffer, size_t& count) {
 Status write(Handle handle, lib::StringView data, size_t& count) {
     count = 0;
     const fs::VfsGuard guard;
-    OpenFile* const file = slot(handle);
+    OpenFile* const file = open_files::find(handle);
     if (file == nullptr || (file->m_flags & kOpenWrite) == 0) {
         return Status::kBadHandle;
     }
@@ -293,7 +261,7 @@ Status write(Handle handle, lib::StringView data, size_t& count) {
 
 Status read_dir(Handle handle, size_t index, DirEntry& out) {
     const fs::VfsGuard guard;
-    OpenFile* const file = slot(handle);
+    OpenFile* const file = open_files::find(handle);
     if (file == nullptr) {
         return Status::kBadHandle;
     }
@@ -331,6 +299,7 @@ Status stat(lib::StringView path, FileStat& out) {
     out.m_read_only =
         fs::policy_of(absolute).m_read_only || (holder != nullptr && holder->read_only());
     copy_string(holder != nullptr ? holder->type_name() : lib::StringView{"ramfs"}, out.m_fs_type);
+    out.m_holds_mount = fs::holds_mount(absolute);
     return Status::kOk;
 }
 
@@ -393,7 +362,7 @@ Status remove(lib::StringView path) {
     if (const fs::Status status = fs::lookup(absolute, node); status != fs::Status::kOk) {
         return from_fs(status);
     }
-    if (node_open(node) || holds_current(absolute)) {
+    if (open_files::is_open(*node) || holds_current(absolute)) {
         return Status::kBusy;
     }
     return from_fs(fs::remove(absolute));
@@ -441,7 +410,7 @@ Status unmount(lib::StringView path) {
     if (mounted == nullptr) {
         return Status::kNotFound;
     }
-    if (file_system_open(mounted) || holds_current(absolute)) {
+    if (open_files::is_in_use(*mounted) || holds_current(absolute)) {
         return Status::kBusy;
     }
     return from_fs(fs::unmount_path(absolute));

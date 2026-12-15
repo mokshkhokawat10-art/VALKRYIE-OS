@@ -12,6 +12,9 @@
 //   dirty (stored by flush() or when replaced). The owner decides per
 //   sector: FAT32 marks FAT sectors dirty and writes directory sectors
 //   through.
+// - A sector whose write-through fails is dropped (ROADMAP 9.6): the next get()
+//   reads what the device holds, so the cache never shows a change that its
+//   owner was told had failed.
 // - Explicit invalidation: invalidate() drops a range the owner is about to
 //   overwrite by other means (a data write), so no stale copy outlives it;
 //   invalidate_all() stores and drops everything.
@@ -70,7 +73,8 @@ public:
     // The cached sector `lba`, read on a miss: sector_size() bytes the caller
     // may change, then hand back with write_through() or mark_dirty().
     [[nodiscard]] Status get(uint64_t lba, uint8_t*& data);
-    // Stores the sector now; it stays cached and clean. Precondition: cached.
+    // Stores the sector now; it stays cached and clean, or is dropped if the
+    // store fails. Precondition: cached.
     [[nodiscard]] Status write_through(uint64_t lba);
     // The sector is stored later. Precondition: cached.
     void mark_dirty(uint64_t lba);
@@ -80,6 +84,9 @@ public:
     void invalidate(uint64_t first, uint64_t count);
     // flush(), then drops everything.
     [[nodiscard]] Status invalidate_all();
+    // Drops everything without storing it: for an owner that has stopped
+    // writing (ROADMAP 9.6).
+    void discard();
 
     [[nodiscard]] uint32_t sector_size() const { return m_sector_size; }
     [[nodiscard]] Stats stats() const;

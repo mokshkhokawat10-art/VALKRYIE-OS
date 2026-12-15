@@ -92,6 +92,34 @@ Status copy_from_user(const AddressSpace& space, mm::VirtAddr source,
                                });
 }
 
+Status copy_string_from_user(const AddressSpace& space, mm::VirtAddr source,
+                             lib::Span<char> destination, size_t& length) {
+    length = 0;
+    while (length < destination.size()) {
+        // One page at a time: the string may end just before a page that is
+        // not the program's. An address that wraps fails the range check.
+        const uint64_t at = source.value() + length;
+        const uint64_t in_page = arch::kPageSize - (at & (arch::kPageSize - 1));
+        const size_t left = destination.size() - length;
+        const size_t chunk = in_page < left ? static_cast<size_t>(in_page) : left;
+        char* const out = destination.data() + length;
+        if (const Status status =
+                copy_from_user(space, mm::VirtAddr{at},
+                               lib::Span<uint8_t>{reinterpret_cast<uint8_t*>(out), chunk});
+            status != Status::kOk) {
+            return status;
+        }
+        for (size_t i = 0; i < chunk; ++i) {
+            if (out[i] == '\0') {
+                length += i;
+                return Status::kOk;
+            }
+        }
+        length += chunk;
+    }
+    return Status::kOk;
+}
+
 Status copy_to_user(const AddressSpace& space, mm::VirtAddr destination,
                     lib::Span<const uint8_t> source) {
     const unsigned char* const in = source.data();

@@ -54,6 +54,13 @@ struct Entry {
     }
 };
 
+// Whether a short entry read back is a live one: not deleted, not a long name
+// entry, not the end mark.
+[[nodiscard]] inline bool live_entry(const uint8_t (&entry)[kEntryBytes]) {
+    return entry[0] != kEntryEnd && entry[0] != kEntryDeleted &&
+           !is_long_name_entry(entry[kOffAttributes]);
+}
+
 // Where a directory scan stands: the next slot, and the cluster it lies in.
 struct ScanPosition {
     uint32_t m_slot = 0;
@@ -225,8 +232,8 @@ public:
                                            uint32_t ignore, uint8_t (&out)[kShortNameBytes],
                                            bool& needs_long);
     // Writes `name`'s `long_entries` long entries and then `short_entry` into
-    // consecutive free slots from `first_slot`; on a failure marks what it
-    // wrote deleted again.
+    // consecutive free slots from `first_slot`. On a failure the entry is
+    // taken back (retract_slots()), or else the volume stops writing.
     [[nodiscard]] Status write_entries(uint32_t directory, uint32_t first_slot,
                                        lib::StringView name, uint32_t long_entries,
                                        const uint8_t (&short_entry)[kEntryBytes]);
@@ -238,8 +245,19 @@ public:
     // Writes the 32 bytes of slot `slot`.
     [[nodiscard]] Status write_slot(uint32_t directory, uint32_t slot,
                                     lib::Span<const uint8_t> entry);
-    // Marks slots first..last deleted (0xE5).
+    // Marks slots first..last, an entry's long name entries and its short
+    // entry, deleted (0xE5). The sector with the short entry is stored first,
+    // in one write: on an error the entry is still there, and kOk means it is
+    // gone (long name entries a later write could not mark are logged; without
+    // their short entry they mean nothing).
     [[nodiscard]] Status delete_slots(uint32_t directory, uint32_t first, uint32_t last);
+    // delete_slots() for an entry that must not stay: true if the short entry
+    // is not live on the disk afterwards, whatever the writes reported.
+    [[nodiscard]] bool retract_slots(uint32_t directory, uint32_t first, uint32_t last);
+    // Makes the entry at (lba, offset) hold `bytes` again if it does not: true
+    // if the disk then does.
+    [[nodiscard]] bool restore_entry(uint64_t lba, uint32_t offset,
+                                     const uint8_t (&bytes)[kEntryBytes]);
     // The short entry at (lba, offset), read into `out`.
     [[nodiscard]] Status read_entry(uint64_t lba, uint32_t offset, uint8_t (&out)[kEntryBytes]);
     [[nodiscard]] Status write_entry(uint64_t lba, uint32_t offset,
@@ -257,6 +275,11 @@ public:
     void timestamp(uint16_t& date, uint16_t& time, uint8_t& tenths) const;
 
     [[nodiscard]] bool writable() const { return !m_read_only; }
+    // The volume becomes read-only until it is mounted again, because the
+    // device failed a change and its undoing too (ROADMAP 9.6): two entries
+    // may name the same clusters, which a later removal would free under the
+    // other one. `what` is for the log.
+    void stop_writes(lib::StringView what);
     // A broken structure: counted and logged once per call.
     [[nodiscard]] Status corrupt(lib::StringView what, uint32_t cluster, Link link);
     [[nodiscard]] Status io_failed(const storage::io::Result& result, lib::StringView what);

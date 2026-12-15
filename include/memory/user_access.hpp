@@ -18,6 +18,7 @@
 // A page that fails ends the copy with an error and no fault: the bytes before
 // it may already be copied. Normal kernel code only, not an interrupt handler.
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "lib/span.hpp"
@@ -47,6 +48,15 @@ inline constexpr uint32_t kUserAccessExecute = 1u << 1;
 // the kernel buffer `destination`. Errors as check_user_range().
 [[nodiscard]] Status copy_from_user(const AddressSpace& space, mm::VirtAddr source,
                                     lib::Span<uint8_t> destination);
+
+// Copies the NUL-terminated string at user address `source` in `space` into
+// `destination`, its NUL included, never reading a page past the one that
+// holds the NUL (ROADMAP 9.6). `length` is the string's length without the NUL,
+// or destination.size() if no NUL was found in as many bytes: then the string
+// is too long and `destination` holds only its start. Errors as
+// check_user_range().
+[[nodiscard]] Status copy_string_from_user(const AddressSpace& space, mm::VirtAddr source,
+                                           lib::Span<char> destination, size_t& length);
 
 // Copies the kernel bytes `source` to user address `destination` in `space`,
 // which must be writable there. Errors as check_user_range().
