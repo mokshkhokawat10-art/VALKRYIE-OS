@@ -46,11 +46,16 @@ void run_touch(const Arguments& args);
 void run_write(const Arguments& args);     // ROADMAP 9.4
 void run_rm(const Arguments& args);        // ROADMAP 9.4
 void run_truncate(const Arguments& args);  // ROADMAP 9.4
+void run_mv(const Arguments& args);        // ROADMAP 9.5
+void run_stat(const Arguments& args);      // ROADMAP 9.5
+void run_rmdir(const Arguments& args);     // ROADMAP 9.5
+void run_attrib(const Arguments& args);    // ROADMAP 9.5
 
 // mount_commands.cpp (ROADMAP 9.4)
 void run_mount(const Arguments& args);
 void run_umount(const Arguments& args);
 void run_df(const Arguments& args);
+void run_sync(const Arguments& args);  // ROADMAP 9.5
 
 // storage_commands.cpp (ROADMAP 9.2, 9.3)
 void run_lsblk(const Arguments& args);

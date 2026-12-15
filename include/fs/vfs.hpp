@@ -15,10 +15,17 @@
 // node happens with the VFS lock held: a VfsGuard, a recursive sleeping lock.
 // One thread at a time is inside the VFS; the others wait, with interrupts
 // on. Boot code that runs before the scheduler may call the VFS without it.
+//
+// Access control (ROADMAP 9.5, fs/access.hpp): each mount point carries a
+// policy (read-only or read-write; the root ramfs is read-write), and every
+// changing call below asks check_access() before it reaches a file system:
+// create, make_directories, remove, rename, set_attributes, and access() for
+// the file services' writes.
 
 #include <stddef.h>
 #include <stdint.h>
 
+#include "fs/access.hpp"
 #include "fs/filesystem.hpp"
 #include "fs/node.hpp"
 #include "fs/path.hpp"
@@ -59,6 +66,22 @@ void mount_root(Node& root);
 // and for a mount point.
 [[nodiscard]] Status remove(lib::StringView path);
 
+// Renames or moves `from` to `to` (ROADMAP 9.5): `to`'s parent must exist and
+// `to` must not. kBusy for "/", a mount point, or a path with a mount point
+// below it; kInvalidMove for a directory moved into itself; kCrossDevice
+// between two file systems (no copy is made).
+[[nodiscard]] Status rename(lib::StringView from, lib::StringView to);
+
+// Replaces the settable attributes of the entry at `path` (ROADMAP 9.5).
+[[nodiscard]] Status set_attributes(lib::StringView path, uint32_t attributes);
+
+// The mount policy and access verdict for `access` to `node`, which lies at
+// `path` (ROADMAP 9.5): what the file services ask before they write.
+[[nodiscard]] Status access(lib::StringView path, const Node& node, Access access);
+
+// The policy of the mount that holds `path`; read-write for the root ramfs.
+[[nodiscard]] MountPolicy policy_of(lib::StringView path);
+
 // ---- Mount points (ROADMAP 9.4) ----------------------------------------------------
 
 inline constexpr size_t kMaxMounts = 8;
@@ -67,14 +90,15 @@ struct MountPoint {
     char m_path[kMaxPath + 1] = {};
     size_t m_path_length = 0;
     FileSystem* m_fs = nullptr;
+    MountPolicy m_policy;  // ROADMAP 9.5
 
     [[nodiscard]] lib::StringView path() const { return lib::StringView{m_path, m_path_length}; }
 };
 
-// Mounts `fs` on `path`, an existing directory other than "/". kNotFound,
-// kNotDirectory, kBusy (already a mount point, or `fs` mounted elsewhere),
-// kNoSpace (kMaxMounts in use).
-[[nodiscard]] Status mount(lib::StringView path, FileSystem& fs);
+// Mounts `fs` on `path`, an existing directory other than "/", under
+// `policy`. kNotFound, kNotDirectory, kBusy (already a mount point, or `fs`
+// mounted elsewhere), kNoSpace (kMaxMounts in use).
+[[nodiscard]] Status mount(lib::StringView path, FileSystem& fs, const MountPolicy& policy);
 
 // Takes the mount off `path` and returns its file system in `out`, which the
 // caller then unmounts (FileSystem::unmount()). kNotFound if `path` is not a

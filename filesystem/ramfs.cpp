@@ -29,6 +29,13 @@ public:
 
     RamNode* m_next_sibling = nullptr;  // in the parent's sorted list
 
+    // Precondition: is_valid_name(name). ROADMAP 9.5 (rename).
+    void set_name(lib::StringView name) {
+        m_name_size = name.size() < kMaxName ? name.size() : kMaxName;
+        copy_chars(m_name, name.data(), m_name_size);
+        m_name[m_name_size] = '\0';
+    }
+
 protected:
     explicit RamNode(lib::StringView name)
         : m_name_size(name.size() < kMaxName ? name.size() : kMaxName), m_id(next_id++) {
@@ -96,6 +103,9 @@ public:
         return Status::kNotDirectory;
     }
     [[nodiscard]] Status remove(lib::StringView) override { return Status::kNotDirectory; }
+    [[nodiscard]] Status rename(lib::StringView, Node&, lib::StringView) override {
+        return Status::kNotDirectory;
+    }
 
     // The bytes a removed file no longer counts (ROADMAP 9.4).
     void forget() {
@@ -177,18 +187,9 @@ public:
         if (!is_valid_name(name)) {
             return name.size() > kMaxName ? Status::kNameTooLong : Status::kInvalidName;
         }
-        RamNode* previous = nullptr;
-        RamNode* next = m_first;
-        while (next != nullptr) {
-            const int order = compare_names(next->name(), name);
-            if (order == 0) {
-                return Status::kExists;
-            }
-            if (order > 0) {
-                break;
-            }
-            previous = next;
-            next = next->m_next_sibling;
+        Node* existing = nullptr;
+        if (lookup(name, existing) == Status::kOk) {
+            return Status::kExists;
         }
         RamNode* node = nullptr;
         if (type == NodeType::kFile) {
@@ -199,13 +200,7 @@ public:
         if (node == nullptr) {
             return Status::kNoMemory;
         }
-        node->m_next_sibling = next;
-        if (previous != nullptr) {
-            previous->m_next_sibling = node;
-        } else {
-            m_first = node;
-        }
-        ++m_count;
+        link(node);
         if (type == NodeType::kFile) {
             ++totals.m_files;
         } else {
@@ -219,10 +214,8 @@ public:
     // nodes live as long as the kernel, so a pointer someone still holds
     // stays valid (it no longer has a parent).
     [[nodiscard]] Status remove(lib::StringView name) override {
-        RamNode* previous = nullptr;
         RamNode* node = m_first;
         while (node != nullptr && compare_names(node->name(), name) < 0) {
-            previous = node;
             node = node->m_next_sibling;
         }
         if (node == nullptr || compare_names(node->name(), name) != 0) {
@@ -236,17 +229,71 @@ public:
         } else {
             static_cast<RamFile*>(node)->forget();
         }
-        if (previous != nullptr) {
-            previous->m_next_sibling = node->m_next_sibling;
-        } else {
-            m_first = node->m_next_sibling;
+        unlink(node);
+        return Status::kOk;
+    }
+
+    // Moves an entry under a new name into `new_parent`, a ramfs directory
+    // (ROADMAP 9.5). The node itself moves, so pointers to it stay valid.
+    // The VFS has refused moves of a directory into itself already.
+    [[nodiscard]] Status rename(lib::StringView name, Node& new_parent,
+                                lib::StringView new_name) override {
+        if (new_parent.file_system() != nullptr) {
+            return Status::kCrossDevice;
         }
-        node->m_next_sibling = nullptr;
-        --m_count;
+        if (new_parent.type() != NodeType::kDirectory) {
+            return Status::kNotDirectory;
+        }
+        if (!is_valid_name(new_name)) {
+            return new_name.size() > kMaxName ? Status::kNameTooLong : Status::kInvalidName;
+        }
+        Node* found = nullptr;
+        if (const Status status = lookup(name, found); status != Status::kOk) {
+            return status;
+        }
+        auto* const node = static_cast<RamNode*>(found);
+        auto& target = static_cast<RamDirectory&>(new_parent);
+        Node* existing = nullptr;
+        if (target.lookup(new_name, existing) == Status::kOk) {
+            return existing == node ? Status::kOk : Status::kExists;
+        }
+        unlink(node);
+        node->set_name(new_name);
+        target.link(node);
         return Status::kOk;
     }
 
 private:
+    // Puts `node` into the sorted list; its name is not taken.
+    void link(RamNode* node) {
+        RamNode* previous = nullptr;
+        RamNode* next = m_first;
+        while (next != nullptr && compare_names(next->name(), node->name()) < 0) {
+            previous = next;
+            next = next->m_next_sibling;
+        }
+        node->m_next_sibling = next;
+        if (previous != nullptr) {
+            previous->m_next_sibling = node;
+        } else {
+            m_first = node;
+        }
+        ++m_count;
+    }
+
+    // Takes `node`, one of the entries, out of the list.
+    void unlink(RamNode* node) {
+        RamNode** link_to = &m_first;
+        while (*link_to != nullptr && *link_to != node) {
+            link_to = &(*link_to)->m_next_sibling;
+        }
+        if (*link_to == node) {
+            *link_to = node->m_next_sibling;
+            node->m_next_sibling = nullptr;
+            --m_count;
+        }
+    }
+
     RamNode* m_first = nullptr;  // sorted by name
     uint64_t m_count = 0;
 };

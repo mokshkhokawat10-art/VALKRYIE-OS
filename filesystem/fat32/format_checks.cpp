@@ -297,6 +297,15 @@ static_assert(encode_date(2026, 12, 14) == ((46 << 9) | (12 << 5) | 14));
 static_assert(encode_date(1970, 1, 1) == encode_date(1980, 0, 0) + ((1 << 5) | 1));
 static_assert(encode_time(13, 45, 31) == ((13 << 11) | (45 << 5) | 15), "two-second steps");
 
+constexpr bool date_time_round_trip() {
+    const drivers::rtc::DateTime t =
+        decode_date_time(encode_date(2026, 12, 14), encode_time(13, 45, 31), encode_tenths(31));
+    return t.m_year == 2026 && t.m_month == 12 && t.m_day == 14 && t.m_hour == 13 &&
+           t.m_minute == 45 && t.m_second == 31;
+}
+static_assert(date_time_round_trip(), "the tenths field keeps the odd second");
+static_assert(decode_date_time(0, 0x1234, 0).m_year == 0, "date 0: no time kept");
+
 // ---- Directory entries ------------------------------------------------------------------
 
 constexpr bool cluster_round_trip() {

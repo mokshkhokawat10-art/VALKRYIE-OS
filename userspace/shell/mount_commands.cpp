@@ -1,6 +1,7 @@
-// The shell's mount commands (ROADMAP 9.4): mount lists the mounted file
-// systems or mounts a disk's FAT32 volume, umount takes one off, df shows
-// their size and free space. Through the system service API (sys/fs.hpp).
+// The shell's mount commands (ROADMAP 9.4, 9.5): mount lists the mounted
+// file systems or mounts a disk's FAT32 volume, umount takes one off, df
+// shows their size and free space, sync writes them out (and with -i drops
+// their caches). Through the system service API (sys/fs.hpp).
 
 #include <stddef.h>
 #include <stdint.h>
@@ -108,6 +109,22 @@ void run_df(const Arguments& /*args*/) {
                        lib::StringView{"-"}, lib::StringView{"-"});
         }
         sys::print("%s\n", lib::StringView{info.m_path});
+    }
+}
+
+void run_sync(const Arguments& args) {
+    size_t first = 1;
+    uint32_t flags = 0;
+    if (args.size() > 1 && args[1] == "-i") {
+        flags = sys::kSyncInvalidate;
+        first = 2;
+    }
+    if (args.size() != first) {
+        report("sync", "usage: sync [-i]");
+        return;
+    }
+    if (const sys::Status status = sys::sync(flags); status != sys::Status::kOk) {
+        report("sync", "mounted file systems", status);
     }
 }
 

@@ -4,11 +4,13 @@
 // system implements for its files and directories: ramfs (5.5) and FAT32
 // (9.4). A ramfs node lives as long as the kernel; a disk file system's
 // nodes live until it is unmounted (fs/filesystem.hpp). Callers hold the VFS
-// lock (fs/vfs.hpp) while they use a node.
+// lock (fs/vfs.hpp) while they use a node. Since 9.5 a node also has
+// metadata (attributes, timestamps) and directories rename and move entries.
 
 #include <stddef.h>
 #include <stdint.h>
 
+#include "drivers/rtc.hpp"
 #include "lib/span.hpp"
 #include "lib/string_view.hpp"
 
@@ -43,6 +45,10 @@ enum class Status : uint8_t {
     kCorrupt,        // on-disk structures that break the format's rules
     kNotSupported,   // an operation or format this file system does not have
     kFileTooLarge,   // beyond the format's largest file
+    // ROADMAP 9.5: rename, move and access control.
+    kCrossDevice,    // a rename between two file systems
+    kInvalidMove,    // a directory moved into itself or below itself
+    kPermissionDenied,  // the entry's own attributes forbid it (FAT's read-only bit)
 };
 
 [[nodiscard]] constexpr lib::StringView status_name(Status status) {
@@ -87,9 +93,41 @@ enum class Status : uint8_t {
         return "not supported";
     case Status::kFileTooLarge:
         return "file too large";
+    case Status::kCrossDevice:
+        return "cannot move between file systems";
+    case Status::kInvalidMove:
+        return "cannot move a directory into itself";
+    case Status::kPermissionDenied:
+        return "permission denied";
     }
     return "unknown status";
 }
+
+// Attributes (ROADMAP 9.5): the per-entry flags a file system keeps. They
+// are FAT's own, not Unix permissions: FAT has no owners, groups or mode
+// bits, and VALKRYIE does not invent them. kAttributeReadOnly is the one
+// that restricts anything (fs/access.hpp).
+inline constexpr uint32_t kAttributeReadOnly = 1u << 0;
+inline constexpr uint32_t kAttributeHidden = 1u << 1;
+inline constexpr uint32_t kAttributeSystem = 1u << 2;
+inline constexpr uint32_t kAttributeArchive = 1u << 3;
+inline constexpr uint32_t kSettableAttributes =
+    kAttributeReadOnly | kAttributeHidden | kAttributeSystem | kAttributeArchive;
+
+// A date and time as the clock and FAT keep them; m_year 0 means the file
+// system keeps no such time.
+using DateTime = drivers::rtc::DateTime;
+
+// What metadata() reports (ROADMAP 9.5).
+struct Metadata {
+    NodeType m_type = NodeType::kFile;
+    uint64_t m_size = 0;  // bytes for a file, entries for a directory
+    uint64_t m_id = 0;
+    uint32_t m_attributes = 0;  // kAttribute...
+    DateTime m_created;
+    DateTime m_modified;
+    DateTime m_accessed;  // FAT keeps the date only
+};
 
 // A file or a directory. File operations on a directory return kIsDirectory,
 // directory operations on a file kNotDirectory.
@@ -126,9 +164,36 @@ public:
     // ROADMAP 9.4.
     [[nodiscard]] virtual Status remove(lib::StringView name) = 0;
 
+    // Moves the entry called `name` into the directory `new_parent` (this one
+    // for a plain rename) as `new_name`. The node keeps its identity, so open
+    // handles stay valid. kExists if `new_name` is taken by another entry,
+    // kCrossDevice if `new_parent` belongs to another file system. The VFS
+    // refuses moves into the moved directory itself first. ROADMAP 9.5.
+    [[nodiscard]] virtual Status rename(lib::StringView name, Node& new_parent,
+                                        lib::StringView new_name) = 0;
+
     // The mounted file system the node belongs to (fs/filesystem.hpp), or
     // nullptr for the root ramfs. ROADMAP 9.4.
     [[nodiscard]] virtual FileSystem* file_system() const { return nullptr; }
+
+    // The entry's attributes (kAttribute...); none by default. ROADMAP 9.5.
+    [[nodiscard]] virtual uint32_t attributes() const { return 0; }
+    // Type, size, id, attributes and, where the file system keeps them, the
+    // times. ROADMAP 9.5.
+    [[nodiscard]] virtual Status metadata(Metadata& out) const {
+        out = Metadata{};
+        out.m_type = type();
+        out.m_size = size();
+        out.m_id = id();
+        out.m_attributes = attributes();
+        return Status::kOk;
+    }
+    // Replaces the settable attributes (kSettableAttributes). kNotSupported
+    // where the file system keeps none. ROADMAP 9.5.
+    [[nodiscard]] virtual Status set_attributes(uint32_t attributes) {
+        static_cast<void>(attributes);
+        return Status::kNotSupported;
+    }
 
 protected:
     constexpr Node() = default;

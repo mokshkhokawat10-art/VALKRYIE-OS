@@ -14,6 +14,7 @@
 #include "fs/filesystem.hpp"
 #include "fs/node.hpp"
 #include "fs/path.hpp"
+#include "fs/sector_cache.hpp"
 #include "lib/fixed_string.hpp"
 #include "lib/span.hpp"
 #include "lib/string_view.hpp"
@@ -28,6 +29,8 @@ class Volume;
 inline constexpr size_t kTransferBytes = drivers::block::kMaxSectorSize;
 inline constexpr uint32_t kNoCluster = 0;
 inline constexpr uint64_t kNoSector = ~uint64_t{0};
+// No slot: short_name_used() ignores none.
+inline constexpr uint32_t kNoSlot = ~uint32_t{0};
 // Volumes mounted at once (fs/vfs.hpp has kMaxMounts mount points).
 inline constexpr size_t kMaxVolumes = 8;
 
@@ -83,7 +86,12 @@ public:
     [[nodiscard]] Status child_at(size_t index, Node*& out) override;
     [[nodiscard]] Status create(lib::StringView name, NodeType type, Node*& out) override;
     [[nodiscard]] Status remove(lib::StringView name) override;
+    [[nodiscard]] Status rename(lib::StringView name, Node& new_parent,
+                                lib::StringView new_name) override;
     [[nodiscard]] FileSystem* file_system() const override;
+    [[nodiscard]] uint32_t attributes() const override;
+    [[nodiscard]] Status metadata(Metadata& out) const override;
+    [[nodiscard]] Status set_attributes(uint32_t attributes) override;
 
     // Checks the cluster chain once (fs/fat32.hpp): kOk or kCorrupt.
     [[nodiscard]] Status check_chain();
@@ -94,6 +102,12 @@ public:
     void directory_changed();
     // The entry in the parent is gone; nothing works on the node any more.
     void mark_deleted();
+    // The fields kept from the short entry: attributes and times.
+    void take_entry(const uint8_t (&raw)[kEntryBytes]);
+    // Out of its parent's child list, into `parent`'s (a move).
+    void move_to(FatNode& parent);
+    // Out of its parent's child list.
+    void unlink();
 
     Volume& m_volume;
     FatNode* m_parent = nullptr;       // nullptr: the root
@@ -110,6 +124,13 @@ public:
     uint32_t m_first_cluster = kNoCluster;
     uint32_t m_file_size = 0;
     uint8_t m_attributes = 0;
+    // The short entry's times (ROADMAP 9.5); all 0 for the root, which has none.
+    uint8_t m_create_tenths = 0;
+    uint16_t m_create_time = 0;
+    uint16_t m_create_date = 0;
+    uint16_t m_write_time = 0;
+    uint16_t m_write_date = 0;
+    uint16_t m_access_date = 0;
     // The entry in the parent directory (not for the root).
     uint32_t m_slot = 0;
     uint32_t m_first_slot = 0;
@@ -133,7 +154,7 @@ public:
 };
 
 // A mounted FAT32 volume.
-class Volume final : public FileSystem {
+class Volume final : public FileSystem, public SectorCache::Backend {
 public:
     Volume(storage::DeviceId id, const BootSector& boot, bool read_only);
     ~Volume() = default;
@@ -146,14 +167,20 @@ public:
     [[nodiscard]] Node& root() override { return *m_root; }
     [[nodiscard]] Status usage(Usage& out) override;
     [[nodiscard]] Status sync() override;
+    [[nodiscard]] Status invalidate_caches() override;
     [[nodiscard]] Status unmount() override;
+
+    // SectorCache::Backend: one volume sector; a sector of the active FAT
+    // is stored to every FAT copy when mirroring is on.
+    [[nodiscard]] Status load_sector(uint64_t lba, lib::Span<uint8_t> out) override;
+    [[nodiscard]] Status store_sector(uint64_t lba, lib::Span<const uint8_t> data) override;
 
     // Mount steps (fat32::mount()).
     [[nodiscard]] Status start(lib::StringView device_name);
 
     // ---- I/O: volume sectors, checked against the volume's size ----
     [[nodiscard]] Status read_sectors(uint64_t lba, uint32_t count, lib::Span<uint8_t> out);
-    // File data and cluster zeroing: drops a cached directory sector it covers.
+    // File data and cluster zeroing: drops the cached sectors it covers first.
     [[nodiscard]] Status write_data(uint64_t lba, uint32_t count, lib::Span<const uint8_t> data);
     [[nodiscard]] Status zero_cluster(uint32_t cluster);
 
@@ -174,7 +201,7 @@ public:
                                         uint32_t& first, uint32_t& last);
     // Frees `count` clusters of the chain from `first` (checked before).
     [[nodiscard]] Status free_chain(uint32_t first, uint32_t count);
-    // Writes the cached FAT sector to every FAT copy.
+    // Stores the dirty cached sectors (FAT sectors: to every FAT copy).
     [[nodiscard]] Status flush_fat();
     // flush_fat(), FSInfo's free count and next free cluster, then FLUSH CACHE.
     [[nodiscard]] Status commit();
@@ -189,9 +216,20 @@ public:
     [[nodiscard]] Status scan(uint32_t directory, ScanPosition& position, Entry& out);
     // The entry called `name` (its long or its short name, any case).
     [[nodiscard]] Status find(uint32_t directory, lib::StringView name, Entry& out);
-    // Whether a short entry has these 11 bytes.
+    // Whether a short entry other than the one in slot `ignore` has these 11 bytes.
     [[nodiscard]] Status short_name_used(uint32_t directory, const uint8_t (&name)[kShortNameBytes],
-                                         bool& used);
+                                         uint32_t ignore, bool& used);
+    // A free short name for `name` in `directory` (fs/fat32_format.hpp's rules),
+    // the entry in slot `ignore` not counted; `needs_long`: long entries too.
+    [[nodiscard]] Status choose_short_name(uint32_t directory, lib::StringView name,
+                                           uint32_t ignore, uint8_t (&out)[kShortNameBytes],
+                                           bool& needs_long);
+    // Writes `name`'s `long_entries` long entries and then `short_entry` into
+    // consecutive free slots from `first_slot`; on a failure marks what it
+    // wrote deleted again.
+    [[nodiscard]] Status write_entries(uint32_t directory, uint32_t first_slot,
+                                       lib::StringView name, uint32_t long_entries,
+                                       const uint8_t (&short_entry)[kEntryBytes]);
     // `count` consecutive free slots, the directory grown if needed.
     [[nodiscard]] Status free_slots(uint32_t directory, uint32_t count, uint32_t& first_slot);
     // Where slot `slot` lies.
@@ -214,8 +252,9 @@ public:
     [[nodiscard]] Status child_node(FatNode& parent, const Entry& entry, FatNode*& out);
     [[nodiscard]] uint64_t next_id() { return m_next_id++; }
 
-    // The time of day as FAT stamps (1980-01-01 00:00 without a clock).
-    void timestamp(uint16_t& date, uint16_t& time) const;
+    // The time of day as FAT stamps (1980-01-01 00:00 without a clock),
+    // with the creation time's tenths.
+    void timestamp(uint16_t& date, uint16_t& time, uint8_t& tenths) const;
 
     [[nodiscard]] bool writable() const { return !m_read_only; }
     // A broken structure: counted and logged once per call.
@@ -223,6 +262,8 @@ public:
     [[nodiscard]] Status io_failed(const storage::io::Result& result, lib::StringView what);
 
     VolumeInfo info() const;
+    // The sector cache's counters in the kernel log.
+    void log_cache(lib::StringView when) const;
 
     storage::DeviceId m_device = storage::kNoDevice;
     storage::DeviceName m_device_name;
@@ -243,20 +284,14 @@ public:
     FatNode* m_all_nodes = nullptr;
     uint64_t m_next_id = 1;
 
-    // One FAT sector, written back by commit() or when another is needed.
-    uint32_t m_fat_cached = ~uint32_t{0};  // its sector index in the FAT
-    bool m_fat_dirty = false;
-    // One directory sector, written through.
-    uint64_t m_dir_cached = kNoSector;
-    alignas(64) uint8_t m_fat_sector[drivers::block::kMaxSectorSize] = {};
-    alignas(64) uint8_t m_dir_sector[drivers::block::kMaxSectorSize] = {};
+    // FAT and directory sectors (ROADMAP 9.5): FAT sectors dirty until
+    // commit() or replacement, directory sectors written through.
+    SectorCache m_cache;
     alignas(64) uint8_t m_transfer[kTransferBytes] = {};
 
 private:
-    [[nodiscard]] Status load_fat_sector(uint32_t sector);
-    [[nodiscard]] Status write_back_fat();
-    [[nodiscard]] Status load_dir_sector(uint64_t lba);
-    [[nodiscard]] Status store_dir_sector();
+    // The volume sector holding FAT sector `sector` of the active FAT.
+    [[nodiscard]] uint64_t fat_lba(uint32_t sector) const;
     [[nodiscard]] Status raw_write(uint64_t lba, uint32_t count, lib::Span<const uint8_t> data);
     [[nodiscard]] Status scan_fat();
     void destroy_nodes();

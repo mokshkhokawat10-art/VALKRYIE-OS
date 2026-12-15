@@ -143,9 +143,9 @@ Status Volume::raw_write(uint64_t lba, uint32_t count, lib::Span<const uint8_t> 
 }
 
 Status Volume::write_data(uint64_t lba, uint32_t count, lib::Span<const uint8_t> data) {
-    if (m_dir_cached != kNoSector && m_dir_cached >= lba && m_dir_cached - lba < count) {
-        m_dir_cached = kNoSector;  // the cached directory sector is being overwritten
-    }
+    // Explicit invalidation: a directory sector cached from a cluster that
+    // now holds file data (or a new, zeroed directory) must not be served.
+    m_cache.invalidate(lba, count);
     return raw_write(lba, count, data);
 }
 
@@ -168,45 +168,35 @@ Status Volume::zero_cluster(uint32_t cluster) {
 
 // ---- The FAT ------------------------------------------------------------------------------
 
-Status Volume::load_fat_sector(uint32_t sector) {
-    if (m_fat_cached == sector) {
-        return Status::kOk;
-    }
-    if (const Status status = write_back_fat(); status != Status::kOk) {
-        return status;
-    }
+uint64_t Volume::fat_lba(uint32_t sector) const {
     VALK_ASSERT(sector < m_boot.m_fat_sectors, "fat32: FAT sector past the FAT");
-    const uint64_t lba = uint64_t{m_boot.m_first_fat_sector} +
-                         uint64_t{m_boot.m_active_fat} * m_boot.m_fat_sectors + sector;
-    m_fat_cached = ~uint32_t{0};
-    if (const Status status =
-            read_sectors(lba, 1, lib::Span<uint8_t>{m_fat_sector, m_boot.m_bytes_per_sector});
-        status != Status::kOk) {
-        return status;
-    }
-    m_fat_cached = sector;
-    return Status::kOk;
+    return uint64_t{m_boot.m_first_fat_sector} +
+           uint64_t{m_boot.m_active_fat} * m_boot.m_fat_sectors + sector;
 }
 
-Status Volume::write_back_fat() {
-    if (!m_fat_dirty) {
-        return Status::kOk;
+Status Volume::load_sector(uint64_t lba, lib::Span<uint8_t> out) {
+    return read_sectors(lba, 1, out);
+}
+
+Status Volume::store_sector(uint64_t lba, lib::Span<const uint8_t> data) {
+    const uint64_t active = fat_lba(0);
+    if (lba < active || lba - active >= m_boot.m_fat_sectors) {
+        return raw_write(lba, 1, data);  // a directory sector
     }
-    // Mirrored: every copy, the first one first. Otherwise the active one.
+    // A FAT sector: every copy when mirrored, the first one first;
+    // otherwise the active one only.
+    const uint64_t index = lba - active;
     for (uint32_t copy = 0; copy < m_boot.m_fat_count; ++copy) {
         if (!m_boot.m_mirrored && copy != m_boot.m_active_fat) {
             continue;
         }
-        const uint64_t lba = uint64_t{m_boot.m_first_fat_sector} +
-                             uint64_t{copy} * m_boot.m_fat_sectors + m_fat_cached;
-        if (const Status status = raw_write(
-                lba, 1, lib::Span<const uint8_t>{m_fat_sector, m_boot.m_bytes_per_sector});
-            status != Status::kOk) {
+        const uint64_t target =
+            uint64_t{m_boot.m_first_fat_sector} + uint64_t{copy} * m_boot.m_fat_sectors + index;
+        if (const Status status = raw_write(target, 1, data); status != Status::kOk) {
             return status;
         }
         ++m_stats.m_fat_sectors_written;
     }
-    m_fat_dirty = false;
     return Status::kOk;
 }
 
@@ -214,11 +204,12 @@ Status Volume::fat_entry(uint32_t cluster, uint32_t& value) {
     VALK_ASSERT(cluster < m_boot.m_cluster_count + kFirstDataCluster,
                 "fat32: FAT entry past the volume");
     const FatPosition position = fat_position(m_boot, cluster);
-    if (const Status status = load_fat_sector(position.m_sector); status != Status::kOk) {
+    uint8_t* sector = nullptr;
+    if (const Status status = m_cache.get(fat_lba(position.m_sector), sector);
+        status != Status::kOk) {
         return status;
     }
-    value = load32(lib::Span<const uint8_t>{m_fat_sector, m_boot.m_bytes_per_sector},
-                   position.m_offset) &
+    value = load32(lib::Span<const uint8_t>{sector, m_boot.m_bytes_per_sector}, position.m_offset) &
             kEntryMask;
     return Status::kOk;
 }
@@ -227,16 +218,18 @@ Status Volume::set_fat_entry(uint32_t cluster, uint32_t value) {
     VALK_ASSERT(is_data_cluster(cluster, m_boot.m_cluster_count),
                 "fat32: FAT write for a cluster that does not exist");
     const FatPosition position = fat_position(m_boot, cluster);
-    if (const Status status = load_fat_sector(position.m_sector); status != Status::kOk) {
+    const uint64_t lba = fat_lba(position.m_sector);
+    uint8_t* data = nullptr;
+    if (const Status status = m_cache.get(lba, data); status != Status::kOk) {
         return status;
     }
-    const lib::Span<uint8_t> sector{m_fat_sector, m_boot.m_bytes_per_sector};
+    const lib::Span<uint8_t> sector{data, m_boot.m_bytes_per_sector};
     // The top four bits are reserved: kept as they are.
     const uint32_t kept =
         load32(lib::Span<const uint8_t>{sector.data(), sector.size()}, position.m_offset) &
         ~kEntryMask;
     store32(sector, position.m_offset, kept | (value & kEntryMask));
-    m_fat_dirty = true;
+    m_cache.mark_dirty(lba);  // stored to every copy by commit() or replacement
     return Status::kOk;
 }
 
@@ -439,14 +432,14 @@ Status Volume::free_chain(uint32_t first, uint32_t count) {
 }
 
 Status Volume::flush_fat() {
-    return write_back_fat();
+    return m_cache.flush();  // only FAT sectors are ever dirty
 }
 
 Status Volume::commit() {
     if (m_read_only) {
         return Status::kOk;
     }
-    if (const Status status = write_back_fat(); status != Status::kOk) {
+    if (const Status status = flush_fat(); status != Status::kOk) {
         return status;
     }
     if (m_fsinfo.m_valid && m_fsinfo_dirty) {
@@ -471,26 +464,6 @@ Status Volume::commit() {
 
 // ---- Directory slots --------------------------------------------------------------------
 
-Status Volume::load_dir_sector(uint64_t lba) {
-    if (m_dir_cached == lba) {
-        return Status::kOk;
-    }
-    m_dir_cached = kNoSector;
-    if (const Status status =
-            read_sectors(lba, 1, lib::Span<uint8_t>{m_dir_sector, m_boot.m_bytes_per_sector});
-        status != Status::kOk) {
-        return status;
-    }
-    m_dir_cached = lba;
-    return Status::kOk;
-}
-
-Status Volume::store_dir_sector() {
-    VALK_ASSERT(m_dir_cached != kNoSector, "fat32: no directory sector to store");
-    return raw_write(m_dir_cached, 1,
-                     lib::Span<const uint8_t>{m_dir_sector, m_boot.m_bytes_per_sector});
-}
-
 Status Volume::slot_position(uint32_t directory, uint32_t slot, uint64_t& lba, uint32_t& offset) {
     const uint64_t byte = uint64_t{slot} * kEntryBytes;
     const uint64_t index = byte >> m_boot.m_cluster_shift;
@@ -514,10 +487,11 @@ Status Volume::slot_position(uint32_t directory, uint32_t slot, uint64_t& lba, u
 }
 
 Status Volume::read_entry(uint64_t lba, uint32_t offset, uint8_t (&out)[kEntryBytes]) {
-    if (const Status status = load_dir_sector(lba); status != Status::kOk) {
+    uint8_t* sector = nullptr;
+    if (const Status status = m_cache.get(lba, sector); status != Status::kOk) {
         return status;
     }
-    memcpy(out, m_dir_sector + offset, kEntryBytes);
+    memcpy(out, sector + offset, kEntryBytes);
     return Status::kOk;
 }
 
@@ -525,11 +499,12 @@ Status Volume::write_entry(uint64_t lba, uint32_t offset, const uint8_t (&entry)
     if (m_read_only) {
         return Status::kReadOnly;
     }
-    if (const Status status = load_dir_sector(lba); status != Status::kOk) {
+    uint8_t* sector = nullptr;
+    if (const Status status = m_cache.get(lba, sector); status != Status::kOk) {
         return status;
     }
-    memcpy(m_dir_sector + offset, entry, kEntryBytes);
-    return store_dir_sector();
+    memcpy(sector + offset, entry, kEntryBytes);
+    return m_cache.write_through(lba);
 }
 
 Status Volume::write_slot(uint32_t directory, uint32_t slot, lib::Span<const uint8_t> entry) {
@@ -551,11 +526,12 @@ Status Volume::delete_slots(uint32_t directory, uint32_t first, uint32_t last) {
             status != Status::kOk) {
             return status;
         }
-        if (const Status status = load_dir_sector(lba); status != Status::kOk) {
+        uint8_t* sector = nullptr;
+        if (const Status status = m_cache.get(lba, sector); status != Status::kOk) {
             return status;
         }
-        m_dir_sector[offset] = kEntryDeleted;
-        if (const Status status = store_dir_sector(); status != Status::kOk) {
+        sector[offset] = kEntryDeleted;
+        if (const Status status = m_cache.write_through(lba); status != Status::kOk) {
             return status;
         }
     }
@@ -602,11 +578,12 @@ Status Volume::scan(uint32_t directory, ScanPosition& position, Entry& out) {
         const uint32_t within = (slot << 5) & (m_boot.cluster_bytes() - 1);
         const uint64_t lba = cluster_sector(m_boot, cluster) + (within >> m_boot.m_sector_shift);
         const uint32_t offset = within & (m_boot.m_bytes_per_sector - 1);
-        if (const Status status = load_dir_sector(lba); status != Status::kOk) {
+        uint8_t* sector = nullptr;
+        if (const Status status = m_cache.get(lba, sector); status != Status::kOk) {
             return status;
         }
         uint8_t raw[kEntryBytes] = {};
-        memcpy(raw, m_dir_sector + offset, kEntryBytes);
+        memcpy(raw, sector + offset, kEntryBytes);
         position.m_cluster = cluster;
         position.m_cluster_index = cluster_index;
         if (raw[0] == kEntryEnd) {
@@ -702,7 +679,7 @@ Status Volume::find(uint32_t directory, lib::StringView name, Entry& out) {
 }
 
 Status Volume::short_name_used(uint32_t directory, const uint8_t (&name)[kShortNameBytes],
-                               bool& used) {
+                               uint32_t ignore, bool& used) {
     used = false;
     ScanPosition position;
     Entry entry;
@@ -714,7 +691,7 @@ Status Volume::short_name_used(uint32_t directory, const uint8_t (&name)[kShortN
         if (status != Status::kOk) {
             return status;
         }
-        if (memcmp(entry.m_raw, name, kShortNameBytes) == 0) {
+        if (entry.m_slot != ignore && memcmp(entry.m_raw, name, kShortNameBytes) == 0) {
             used = true;
             return Status::kOk;
         }
@@ -734,10 +711,11 @@ Status Volume::free_slots(uint32_t directory, uint32_t count, uint32_t& first_sl
             const uint32_t within = i * kEntryBytes;
             const uint64_t lba =
                 cluster_sector(m_boot, cluster) + (within >> m_boot.m_sector_shift);
-            if (const Status status = load_dir_sector(lba); status != Status::kOk) {
+            uint8_t* sector = nullptr;
+            if (const Status status = m_cache.get(lba, sector); status != Status::kOk) {
                 return status;
             }
-            const uint8_t first = m_dir_sector[within & (m_boot.m_bytes_per_sector - 1)];
+            const uint8_t first = sector[within & (m_boot.m_bytes_per_sector - 1)];
             if (first == kEntryEnd || first == kEntryDeleted) {
                 if (run == 0) {
                     run_start = slot;
@@ -790,6 +768,72 @@ Status Volume::free_slots(uint32_t directory, uint32_t count, uint32_t& first_sl
     return Status::kOk;
 }
 
+Status Volume::choose_short_name(uint32_t directory, lib::StringView name, uint32_t ignore,
+                                 uint8_t (&out)[kShortNameBytes], bool& needs_long) {
+    // The name itself if it is an upper-case 8.3 name (no long name entries
+    // then); the name in upper case if only its case keeps it from being one
+    // ("inner.txt": INNER.TXT, as Windows does) and that is free; otherwise
+    // its basis with the first free numeric tail ("LONGFI~1.TXT").
+    needs_long = !exact_short_name(name, out);
+    if (!needs_long) {
+        return Status::kOk;
+    }
+    char upper[kMaxName] = {};
+    for (size_t i = 0; i < name.size() && i < kMaxName; ++i) {
+        upper[i] = to_upper(name[i]);
+    }
+    if (exact_short_name(lib::StringView{upper, name.size()}, out)) {
+        bool used = true;
+        if (const Status status = short_name_used(directory, out, ignore, used);
+            status != Status::kOk) {
+            return status;
+        }
+        if (!used) {
+            return Status::kOk;
+        }
+    }
+    uint8_t basis[kShortNameBytes] = {};
+    short_name_basis(name, basis);
+    for (uint32_t n = 1; n <= 999'999; ++n) {
+        memcpy(out, basis, kShortNameBytes);
+        apply_numeric_tail(out, n);
+        bool used = true;
+        if (const Status status = short_name_used(directory, out, ignore, used);
+            status != Status::kOk) {
+            return status;
+        }
+        if (!used) {
+            return Status::kOk;
+        }
+    }
+    return Status::kNoSpace;
+}
+
+Status Volume::write_entries(uint32_t directory, uint32_t first_slot, lib::StringView name,
+                             uint32_t long_entries, const uint8_t (&short_entry)[kEntryBytes]) {
+    // The long name entries, last part first, then the short entry.
+    const uint8_t checksum =
+        short_name_checksum(lib::Span<const uint8_t>{short_entry, kShortNameBytes});
+    uint8_t entry[kEntryBytes] = {};
+    uint32_t written = 0;
+    Status status = Status::kOk;
+    for (uint32_t i = 0; status == Status::kOk && i < long_entries; ++i) {
+        store_long_name_entry(entry, name, long_entries - i, i == 0, checksum);
+        status = write_slot(directory, first_slot + i, entry);
+        if (status == Status::kOk) {
+            ++written;
+        }
+    }
+    if (status == Status::kOk) {
+        status = write_slot(directory, first_slot + long_entries,
+                            lib::Span<const uint8_t>{short_entry, kEntryBytes});
+    }
+    if (status != Status::kOk && written != 0) {
+        static_cast<void>(delete_slots(directory, first_slot, first_slot + written - 1));
+    }
+    return status;
+}
+
 Status Volume::is_empty(uint32_t directory, bool& empty) {
     ScanPosition position;
     Entry entry;
@@ -836,15 +880,17 @@ void Volume::destroy_nodes() {
     m_stats.m_nodes = 0;
 }
 
-void Volume::timestamp(uint16_t& date, uint16_t& time) const {
+void Volume::timestamp(uint16_t& date, uint16_t& time, uint8_t& tenths) const {
     drivers::rtc::DateTime now;
     if (drivers::rtc::read(now) == drivers::rtc::Status::kOk) {
         date = encode_date(now.m_year, now.m_month, now.m_day);
         time = encode_time(now.m_hour, now.m_minute, now.m_second);
+        tenths = encode_tenths(now.m_second);
         return;
     }
     date = encode_date(1980, 1, 1);
     time = 0;
+    tenths = 0;
 }
 
 // ---- Mounting -----------------------------------------------------------------------------
@@ -895,6 +941,7 @@ Status Volume::start(lib::StringView device_name) {
         return Status::kNotFound;
     }
     m_holding_device = true;
+    m_cache.init(*this, m_boot.m_bytes_per_sector);
 
     const lib::Span<uint8_t> sector{m_transfer, m_boot.m_bytes_per_sector};
     if (const Status status = read_sectors(m_boot.m_fsinfo_sector, 1, sector);
@@ -955,10 +1002,30 @@ Status Volume::sync() {
     return commit();
 }
 
+Status Volume::invalidate_caches() {
+    io::DeviceGuard guard;
+    if (guard.acquire(m_device) != io::Status::kOk) {
+        return Status::kBusy;
+    }
+    if (const Status status = commit(); status != Status::kOk) {
+        return status;
+    }
+    log_cache("cache dropped");
+    return m_cache.invalidate_all();
+}
+
+void Volume::log_cache(lib::StringView when) const {
+    const SectorCache::Stats cache = m_cache.stats();
+    log::info("fat32: %s: %s: %u hits, %u misses, %u replaced, %u stores, %u of %u slots used",
+              m_device_name.view(), when, cache.m_hits, cache.m_misses, cache.m_replaced,
+              cache.m_stores, cache.m_used, cache.m_slots);
+}
+
 Status Volume::unmount() {
     if (const Status status = sync(); status != Status::kOk) {
         return status;
     }
+    log_cache("sector cache at unmount");
     abandon();
     heap::destroy(this);
     return Status::kOk;
@@ -977,6 +1044,7 @@ VolumeInfo Volume::info() const {
     info.m_fat0 = m_fat0;
     info.m_fat1 = m_fat1;
     info.m_stats = m_stats;
+    info.m_cache = m_cache.stats();
     return info;
 }
 

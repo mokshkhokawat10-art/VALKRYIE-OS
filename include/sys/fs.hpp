@@ -11,6 +11,7 @@
 
 #include "lib/span.hpp"
 #include "lib/string_view.hpp"
+#include "sys/system.hpp"
 #include "sys/types.hpp"
 
 namespace valk::sys {
@@ -22,10 +23,27 @@ enum class FileType : uint8_t {
     kDirectory,
 };
 
+// Attributes (ROADMAP 9.5): the flags FAT keeps per entry. They are not
+// Unix permissions: no file system here has owners or mode bits. A
+// read-only entry cannot be written, truncated or removed, but can be
+// renamed, and set_attributes() can clear the flag.
+inline constexpr uint32_t kAttrReadOnly = 1u << 0;
+inline constexpr uint32_t kAttrHidden = 1u << 1;
+inline constexpr uint32_t kAttrSystem = 1u << 2;
+inline constexpr uint32_t kAttrArchive = 1u << 3;  // changed since last backed up
+
 struct FileStat {
     FileType m_type = FileType::kFile;
     uint64_t m_size = 0;  // bytes for a file, entries for a directory
     uint64_t m_id = 0;    // unique per file system node
+    // ROADMAP 9.5.
+    uint32_t m_attributes = 0;  // kAttr...
+    bool m_has_times = false;   // the file system keeps times (FAT32; ramfs does not)
+    DateTime m_created;         // m_year 0: not kept for this entry
+    DateTime m_modified;
+    DateTime m_accessed;        // the date only (FAT)
+    bool m_read_only = false;   // the file system holding it is mounted read-only
+    char m_fs_type[8] = {};     // "ramfs", "fat32"
 };
 
 struct DirEntry {
@@ -109,5 +127,24 @@ struct MountInfo {
 // Mount `index`: 0 is the root ramfs, then the mount points in the order
 // they were made. kNotFound past the last.
 [[nodiscard]] Status mount_info(size_t index, MountInfo& out);
+
+// ---- ROADMAP 9.5 -------------------------------------------------------------------
+
+// Renames or moves `from` to `to` (a file or a directory, with everything in
+// it). `to` must not exist; its directory must. kCrossDevice between two
+// mounted file systems, kInvalidArgument for a directory moved into itself,
+// kBusy for a mount point and for the current directory or one above it,
+// kExists, kReadOnly. Open handles stay valid.
+[[nodiscard]] Status rename(lib::StringView from, lib::StringView to);
+
+// Replaces the attributes of the entry at `path` (kAttr...). kUnsupported
+// where the file system keeps none (ramfs, a FAT32 volume's root).
+[[nodiscard]] Status set_attributes(lib::StringView path, uint32_t attributes);
+
+// Writes out every mounted file system's cached changes and flushes the
+// devices; with kSyncInvalidate, also drops their sector caches, so that
+// the next access reads the disks again.
+inline constexpr uint32_t kSyncInvalidate = 1u << 0;
+[[nodiscard]] Status sync(uint32_t flags);
 
 }  // namespace valk::sys

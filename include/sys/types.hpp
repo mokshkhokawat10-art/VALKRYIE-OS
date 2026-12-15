@@ -38,6 +38,9 @@ enum class Status : int32_t {
     kBusy = -16,            // a mount point, an open file, a mounted device
     kCorrupt = -17,         // the file system's structures are damaged
     kTooLarge = -18,        // beyond the file system's largest file
+    // ROADMAP 9.5: rename, move and access control.
+    kCrossDevice = -19,     // a move between two file systems
+    kPermissionDenied = -20,  // the entry's own attributes forbid it
 };
 
 [[nodiscard]] constexpr lib::StringView status_name(Status status) {
@@ -80,6 +83,10 @@ enum class Status : int32_t {
         return "file system corrupted";
     case Status::kTooLarge:
         return "file too large";
+    case Status::kCrossDevice:
+        return "cannot move between file systems";
+    case Status::kPermissionDenied:
+        return "permission denied";
     }
     return "unknown error";
 }

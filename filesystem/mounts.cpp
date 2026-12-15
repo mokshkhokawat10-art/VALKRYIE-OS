@@ -103,7 +103,9 @@ Status mount_device(lib::StringView device, lib::StringView path, uint32_t flags
         log::warn("fs: %s: FAT32 mount failed: %s", device, status_name(status));
         return status;
     }
-    if (status = mount(path, *fs); status != Status::kOk) {
+    MountPolicy policy;
+    policy.m_read_only = options.m_read_only;
+    if (status = mount(path, *fs, policy); status != Status::kOk) {
         static_cast<void>(fs->unmount());
         return status;
     }
@@ -113,6 +115,7 @@ Status mount_device(lib::StringView device, lib::StringView path, uint32_t flags
 
 Status unmount_path(lib::StringView path) {
     const VfsGuard guard;
+    const MountPolicy policy = policy_of(path);
     FileSystem* fs = nullptr;
     if (const Status status = unmount(path, fs); status != Status::kOk) {
         return status;
@@ -121,12 +124,29 @@ Status unmount_path(lib::StringView path) {
     device.append(fs->source());
     if (const Status status = fs->unmount(); status != Status::kOk) {
         // Still mounted as far as the file system goes: put it back.
-        static_cast<void>(mount(path, *fs));
+        static_cast<void>(mount(path, *fs, policy));
         log::warn("fs: %s: unmount from %s failed: %s", device.view(), path, status_name(status));
         return status;
     }
     log::info("fs: %s: unmounted from %s", device.view(), path);
     return Status::kOk;
+}
+
+Status sync_all(bool invalidate) {
+    const VfsGuard guard;
+    Status result = Status::kOk;
+    MountPoint point;
+    for (size_t i = 0; mount_at(i, point); ++i) {
+        const Status status =
+            invalidate ? point.m_fs->invalidate_caches() : point.m_fs->sync();
+        if (status != Status::kOk) {
+            log::warn("fs: %s: sync failed: %s", point.m_fs->source(), status_name(status));
+            if (result == Status::kOk) {
+                result = status;
+            }
+        }
+    }
+    return result;
 }
 
 size_t mount_all() {

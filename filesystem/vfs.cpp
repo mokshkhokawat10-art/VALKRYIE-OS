@@ -141,6 +141,16 @@ void release() {
     return Status::kOk;
 }
 
+// Whether a mount point lies at `path` or below it.
+[[nodiscard]] bool mounts_at_or_below(lib::StringView path) {
+    for (size_t i = 0; i < mount_total; ++i) {
+        if (covers(path, mounts[i].path())) {
+            return true;
+        }
+    }
+    return false;
+}
+
 [[nodiscard]] Status check_path(lib::StringView path) {
     if (root_node == nullptr) {
         return Status::kNotMounted;
@@ -201,6 +211,10 @@ Status create(lib::StringView path, NodeType type, Node*& out) {
     if (parent->type() != NodeType::kDirectory) {
         return Status::kNotDirectory;
     }
+    if (const Status status = check_access(policy_of(path), Access::kCreate, 0);
+        status != Status::kOk) {
+        return status;
+    }
     return parent->create(name, type, out);
 }
 
@@ -253,10 +267,82 @@ Status remove(lib::StringView path) {
     if (parent->type() != NodeType::kDirectory) {
         return Status::kNotDirectory;
     }
+    Node* node = nullptr;
+    if (const Status status = parent->lookup(name, node); status != Status::kOk) {
+        return status;
+    }
+    if (const Status status = access(path, *node, Access::kRemove); status != Status::kOk) {
+        return status;
+    }
     return parent->remove(name);
 }
 
-Status mount(lib::StringView path, FileSystem& fs) {
+Status rename(lib::StringView from, lib::StringView to) {
+    if (const Status status = check_path(from); status != Status::kOk) {
+        return status;
+    }
+    if (const Status status = check_path(to); status != Status::kOk) {
+        return status;
+    }
+    lib::StringView from_parent;
+    lib::StringView from_name;
+    lib::StringView to_parent;
+    lib::StringView to_name;
+    if (!split_parent(from, from_parent, from_name) || !split_parent(to, to_parent, to_name)) {
+        return Status::kBusy;  // "/" stays
+    }
+    // A mount point, or a directory with one below it, keeps its path.
+    if (mounts_at_or_below(from) || exact_mount(to) != kMaxMounts) {
+        return Status::kBusy;
+    }
+    if (from == to) {
+        return Status::kOk;
+    }
+    if (covers(from, to)) {
+        return Status::kInvalidMove;  // into itself or below itself
+    }
+    if (file_system_of(from) != file_system_of(to)) {
+        return Status::kCrossDevice;
+    }
+    Node* source = nullptr;
+    if (const Status status = lookup(from_parent, source); status != Status::kOk) {
+        return status;
+    }
+    Node* target = nullptr;
+    if (const Status status = lookup(to_parent, target); status != Status::kOk) {
+        return status;
+    }
+    if (source->type() != NodeType::kDirectory || target->type() != NodeType::kDirectory) {
+        return Status::kNotDirectory;
+    }
+    if (const Status status = check_access(policy_of(from), Access::kRename, 0);
+        status != Status::kOk) {
+        return status;
+    }
+    return source->rename(from_name, *target, to_name);
+}
+
+Status set_attributes(lib::StringView path, uint32_t attributes) {
+    Node* node = nullptr;
+    if (const Status status = lookup(path, node); status != Status::kOk) {
+        return status;
+    }
+    if (const Status status = access(path, *node, Access::kSetAttributes); status != Status::kOk) {
+        return status;
+    }
+    return node->set_attributes(attributes);
+}
+
+Status access(lib::StringView path, const Node& node, Access what) {
+    return check_access(policy_of(path), what, node.attributes());
+}
+
+MountPolicy policy_of(lib::StringView path) {
+    const size_t index = holder(path);
+    return index == kMaxMounts ? MountPolicy{} : mounts[index].m_policy;
+}
+
+Status mount(lib::StringView path, FileSystem& fs, const MountPolicy& policy) {
     if (const Status status = check_path(path); status != Status::kOk) {
         return status;
     }
@@ -285,6 +371,7 @@ Status mount(lib::StringView path, FileSystem& fs) {
     }
     entry.m_path_length = path.size();
     entry.m_fs = &fs;
+    entry.m_policy = policy;
     return Status::kOk;
 }
 

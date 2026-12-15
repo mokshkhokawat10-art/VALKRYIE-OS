@@ -79,9 +79,9 @@ is `panic()` and `VALK_ASSERT` (§2): every layer may use them.
 | `kernel/syscall/` | The system-call layer (8.5A, §9): the frame adapter, the dispatcher table, the calls, the counters and the demonstration runners (8.5A, 8.5B). The ABI is `include/syscall/abi.hpp` |
 | `kernel/exec/` | The ELF loader (8.6, §9): executables from the VFS into processes of their own, its compile-time checks and its demonstration runner. The parser is the constexpr `include/exec/elf.hpp` |
 | `kernel/storage/` | The block device registry, the RAM disk factory and the block device demonstration runner (9.1, §7); the ATA disk setup (the two channels, their sleeping locks, the boot-time probe and registration) and the ATA demonstration runner (9.2, §7); the storage I/O manager, the partition registry, the MBR parser's `static_assert`s and the I/O demonstration runner (9.3, §7); the FAT32 demonstration runner (9.4, §8). Interfaces in `include/storage/` |
-| `kernel/services/` | The system service API's kernel side (5.1, §9): console, system, file and thread services; since 9.4 the file services also mount, unmount, remove and truncate (§8) |
+| `kernel/services/` | The system service API's kernel side (5.1, §9): console, system, file and thread services; since 9.4 the file services also mount, unmount, remove and truncate, since 9.5 rename, report metadata, set attributes and sync (§8) |
 | `drivers/` | One subdirectory or file pair per device. `drivers/block/` (9.1, §7): the block device interface's common checks, the RAM disk and the request checks' `static_assert`s; the partition device, a window of a parent device (9.3). `drivers/ata/` (9.2, §7): the ATA/IDE PIO driver and the `static_assert`s on its constexpr protocol helpers (`include/drivers/ata_identify.hpp`) |
-| `filesystem/` | VFS, ramfs, initrd unpacking (5.5, §8); volumes, the file systems' view of a block device (9.1, §8); mount points and the VFS lock in `vfs.cpp`, the mount layer `mounts.cpp` and the FAT32 driver `filesystem/fat32/` with its format checks (9.4, §8). The path logic, the USTAR reader and the FAT32 on-disk format are constexpr headers in `include/fs/` |
+| `filesystem/` | VFS, ramfs, initrd unpacking (5.5, §8); volumes, the file systems' view of a block device (9.1, §8); mount points and the VFS lock in `vfs.cpp`, the mount layer `mounts.cpp` and the FAT32 driver `filesystem/fat32/` with its format checks (9.4, §8); the sector cache `sector_cache.cpp`, mount policies, rename and metadata (9.5, §8). The path logic, the USTAR reader, the FAT32 on-disk format and the access rules (`access.hpp`) are constexpr headers in `include/fs/` |
 | `gui/` | Surfaces and drawing primitives, icons, font (8×16, 3.3), display (double buffering), window manager, terminal window, desktop (Day 6, §10) |
 | `userspace/` | Shell (`userspace/shell/`, 5.2–5.5) and the graphical applications `userspace/monitor/` and `userspace/about/` (6.7). May only include `include/sys/` (the service API) and the header-only `include/lib/`. `userspace/ring3/`: ring-3 programs in NASM that use only the system calls, the system-call demonstration (8.5A, §9); the kernel embeds them as data. `userspace/lib/` and `userspace/apps/` (8.5B, §9): the ring-3 user-space library and the C++ applications built on it, compiled and linked apart from the kernel (never in its sources), which embeds the applications' flat binaries. `userspace/programs/` (8.6, §9): standalone ELF64 programs on the same library, linked by `linker/user_elf.ld` and stored in the initrd's `/bin`, never in the kernel image |
 | `initrd/` | The initrd's files; `make iso` packs them, with the ELF programs as `bin/` (8.6), into a USTAR archive (§8) |
@@ -1737,18 +1737,19 @@ context.
 
 ```mermaid
 flowchart TB
-    SH["Shell: ls, cat, cd, mkdir, write, rm, mount, df"] --> SVC["File services (sys/fs.hpp): handles, current directory, mounts"]
-    SVC --> VFS["VFS: mount table, path lookup, VFS lock"]
+    SH["Shell: ls, cat, cd, mkdir, write, rm, mv, stat, attrib, mount, df, sync"] --> SVC["File services (sys/fs.hpp): handles, current directory, mounts, metadata, rename"]
+    SVC --> VFS["VFS: mount table and policies, access checks (fs/access.hpp), path lookup, VFS lock"]
     VFS --> RAM["ramfs on /"]
     INITRD["initrd.tar: Multiboot2 module"] -- "unpacked at boot" --> RAM
     VFS --> FAT["FAT32 (9.4): fs::FileSystem, nodes"]
     MNT["mount layer (fs/mounts.hpp): detect, mount, unmount"] --> FAT
     MNT --> VFS
-    FAT --> IO["storage I/O manager (9.3)"] --> BLK["block devices: ata0p1, ... (§7)"]
+    FAT --> CACHE["sector cache (9.5): FAT and directory sectors"] --> IO["storage I/O manager (9.3)"] --> BLK["block devices: ata0p1, ... (§7)"]
+    FAT -- "file data" --> IO
     VOL["fs::Volume (9.1)"] -.-> BLK
 ```
 
-- **VFS (ROADMAP 5.5, 9.4).** `include/fs/vfs.hpp`, `filesystem/vfs.cpp` (`valk::fs`).
+- **VFS (ROADMAP 5.5, 9.4, 9.5).** `include/fs/vfs.hpp`, `filesystem/vfs.cpp` (`valk::fs`).
   - **Nodes.** Every file system implements the abstract `fs::Node`
     (`include/fs/node.hpp`): `type`, `name`, `size`, `id`, `read`/`write` at an
     offset, `truncate(length)`, `lookup`, `child_at`, `create` and `remove`, with
@@ -1756,7 +1757,14 @@ flowchart TB
     emptied a file before), `file_system()` (the node's mounted file system, or
     null for the root ramfs), and the statuses `kIoError`, `kNoSpace`,
     `kNotEmpty`, `kReadOnly`, `kBusy`, `kCorrupt`, `kNotSupported` and
-    `kFileTooLarge`.
+    `kFileTooLarge`. 9.5 added `rename(name, new_parent, new_name)` on
+    directories, `attributes()`, `metadata()` (type, size, id, attributes and
+    the creation, modification and access times, `fs::Metadata`) and
+    `set_attributes()`, with defaults for file systems that keep neither
+    times nor attributes (ramfs), and the statuses `kCrossDevice`,
+    `kInvalidMove` and `kPermissionDenied`. Attributes are FAT's own flags
+    (read-only, hidden, system, archive, `fs::kAttribute...`): FAT has no
+    owners, groups or Unix mode bits, and the VFS does not invent them.
   - **Paths.** The VFS takes normalized absolute paths only.
     `include/fs/path.hpp` (constexpr) normalizes a path against a base (`.`, `..`,
     repeated slashes) and limits names to 63 and paths to 255 characters.
@@ -1767,7 +1775,30 @@ flowchart TB
     to 8 mount points (`kMaxMounts`). `fs::mount()` refuses `/`, a mount point and
     a file system mounted elsewhere; `fs::unmount()` refuses while another mount
     lies inside. `fs::remove()` refuses `/` and mount points (`kBusy`).
-    `create()` and `make_directories()` cross mount points.
+    `create()` and `make_directories()` cross mount points. Since 9.5 each
+    mount point carries a policy (`fs::MountPolicy`: read-only or
+    read-write); the root ramfs is read-write.
+  - **Access control (9.5).** `include/fs/access.hpp`: `check_access(policy,
+    access, attributes)` is the one rule every changing VFS call asks before it
+    reaches a file system: `create` and `make_directories` (`kCreate`),
+    `remove` (`kRemove`), `rename` (`kRename`), `set_attributes`
+    (`kSetAttributes`), and `fs::access(path, node, kWrite)`, which the file
+    services ask when they open a handle for writing or truncate a file. A
+    read-only mount refuses every change (`kReadOnly`), whatever the device
+    could do. FAT's read-only attribute refuses writes, truncation and removal
+    (`kPermissionDenied`) but not renaming, and `set_attributes` can clear it,
+    as on other FAT systems. The FAT32 driver keeps refusing writes on its own
+    when its device or mount is read-only and when the attribute is set, so a
+    handle opened before `attrib +r` cannot write either.
+  - **Rename and move (9.5).** `fs::rename(from, to)` refuses `/`, a mount
+    point, and a path with a mount point below it (`kBusy`); a directory moved
+    into itself or below itself (`kInvalidMove`, by path, and again by the
+    FAT32 driver through its parent pointers); a move between two file
+    systems (`kCrossDevice`: nothing is copied); an existing target
+    (`kExists`: no rename replaces an entry). It then calls `rename()` on the
+    source's directory node with the target's directory node. Equal paths
+    return `kOk` before any lookup, so a missing source goes unreported in
+    that one case.
   - **The VFS lock (9.4).** Every VFS call and every use of a node happens with
     the VFS lock held: `fs::VfsGuard`, a recursive sleeping lock with
     takeover from an ended holder, like the disk locks of §7. Before 9.4 the
@@ -1788,12 +1819,20 @@ flowchart TB
   directory (or one above it), and to unmount a file system with an open
   handle, with the current directory inside it, or with another mount inside
   it (`kBusy`). New service statuses: `kNoSpace`, `kNotEmpty`, `kReadOnly`,
-  `kBusy`, `kCorrupt`, `kTooLarge`.
+  `kBusy`, `kCorrupt`, `kTooLarge`. 9.5 adds `rename(from, to)` (refused for
+  the current directory and those above it, which would leave it naming
+  nothing), `set_attributes(path, attributes)`, `sync(flags)` (every mounted
+  file system; `kSyncInvalidate` also drops their caches), a `FileStat` with
+  attributes, the three times, the file system's type and whether it is
+  mounted read-only, and the statuses `kCrossDevice` and `kPermissionDenied`.
+  `open()` asks the access rules before it hands out a handle for writing,
+  so a read-only mount or file refuses the open itself.
 - **ramfs (5.5).** `filesystem/ramfs.cpp`. Directories keep their children
   sorted by name. A file's data is one heap buffer that doubles as it grows (64
   bytes at least). Since 9.4 `remove()` unlinks an entry, a file or an empty
   directory. The node itself is never freed, so a pointer someone still holds
-  stays valid.
+  stays valid. Since 9.5 `rename()` moves the node itself to its new name and
+  directory. ramfs keeps no times and no attributes.
 - **initrd (5.5).** `make iso` packs `initrd/` into `build/initrd.tar` with GNU tar
   (USTAR, sorted names, owner 0, mtime 0, so the bytes depend on the files only),
   and GRUB loads it with `module2 /boot/initrd.tar initrd`. `include/fs/ustar.hpp`
@@ -1848,12 +1887,16 @@ flowchart TB
     the device is.
   - **I/O.** Only through `storage::io`, in volume-relative sectors. Every
     request is checked against the BPB's total sectors before the I/O manager
-    checks it against the device. A one-sector FAT cache is written back to
-    every FAT copy (mirrored) or to the active one. A one-sector directory
-    cache is written through. A 4 KiB transfer buffer moves file data, up to
-    the end of a cluster per call. All three live in the volume object (about
-    12 KiB of heap per mount). Writing file data drops a cached directory
-    sector it overlaps.
+    checks it against the device. FAT and directory sectors go through the
+    volume's sector cache (below; 9.5, replacing 9.4's one FAT sector and one
+    directory sector): FAT sectors stay dirty until `commit()` or until their
+    slot is replaced, and are then stored to every FAT copy (mirrored) or to
+    the active one; directory sectors are written through. File data does not
+    go through the cache: a 4 KiB transfer buffer moves it, up to the end of a
+    cluster per call, and every data write first invalidates the cached
+    sectors it covers (a cluster that held a directory may now hold data).
+    The cache and the buffer live in the volume object (about 36 KiB of heap
+    per mount).
   - **Chains.** Every value read from the FAT is classified before use
     (`Link`): the next cluster, the end of the chain, free, bad, reserved
     (1 and 0x0FFFFFF0–0x0FFFFFF6), or past the volume.
@@ -1895,6 +1938,24 @@ flowchart TB
     - Removal marks the long and short entries deleted, then frees the chain.
     - Directories list in directory order, not sorted (`child_at`); a cursor
       continues a listing where the previous call stopped.
+    - Lookup (9.5) first asks the nodes already made for the directory's
+      entries, by name without regard to case: a path walked again costs no
+      directory scan. Every change of a directory goes through its node and
+      keeps that list current; a name not in it, or a short alias, is looked
+      up on the disk.
+    - Rename and move (9.5): the new entry is the old short entry's 32 bytes
+      under the new name (attributes, creation and write times, first cluster
+      and size kept; the NT case flags cleared), with long entries as the new
+      name needs them, in the target directory's first free run. A moved
+      directory's `..` then names its new parent (cluster 0 for the root).
+      Then the old entries are deleted. A crash between the two leaves two
+      entries naming the same clusters, as with other FAT implementations; a
+      failure undoes the new entry, but not a `..` already rewritten (the
+      kernel never follows the `..` on the disk: paths are normalized
+      first). A name that differs only in case renames
+      the entry itself. The node keeps its identity, moves to the new
+      parent's child list and takes the new position, so open handles stay
+      valid.
   - **Nodes.** One heap object per entry met (lookup, listing, create), found
     again through its parent's child list by slot. The root is made at mount.
     A removed entry's node is marked deleted and unlinked, but kept until
@@ -1914,10 +1975,55 @@ flowchart TB
     reports as a broken chain. It cannot leave an entry naming free clusters.
     There is no journal and no fsck.
   - **Timestamps** come from the CMOS clock (`drivers::rtc`), or 1980-01-01
-    without one: creation, write and access dates on create and write.
+    without one: creation time (with its tenths field, which keeps the odd
+    second), write time and access date on create; write time and access
+    date on every write and truncation, the creation time kept. Reading does
+    not update the access date (it would cost a write per read). Rename keeps
+    every time. `metadata()` decodes them (`fat32::decode_date_time()`); a
+    date of 0, as on the root, which has no entry, means "not kept".
+  - **Attributes (9.5).** Read-only, hidden, system and archive map to
+    `fs::kAttribute...`; `set_attributes()` rewrites them in the entry (the
+    directory bit is the entry's kind, never changed) and keeps the times.
+    The read-only bit refuses writes, truncation and removal. Writes set the
+    archive bit, as before.
   - `fat32::volume_info()` and `fat32::chain_info()` expose the BPB, FSInfo
     and the counters, and a node's chain, for diagnostics and the
     demonstration.
+- **Sector cache (ROADMAP 9.5).** `include/fs/sector_cache.hpp`,
+  `filesystem/sector_cache.cpp` (`fs::SectorCache`): a bounded cache a disk
+  file system owns per mounted volume.
+  - 32 KiB of sector data inside the owner (64 sectors of 512 bytes, 8 of
+    4096): nothing is allocated, and memory stays bounded however much is
+    read.
+  - The least recently used slot is replaced; a dirty one is stored first.
+  - Per sector the owner chooses write-through (`write_through()`: stored now,
+    kept clean) or write-back (`mark_dirty()`: stored by `flush()` or when
+    replaced). FAT32 writes directory sectors through and keeps FAT sectors
+    dirty until `commit()`, so a call that changes many FAT entries in one
+    sector stores that sector once per copy.
+  - Explicit invalidation: `invalidate(first, count)` drops sectors that are
+    about to be overwritten by other means (a dirty one there is a bug);
+    `invalidate_all()` stores and drops everything.
+    `FileSystem::invalidate_caches()` and the service `sync(kSyncInvalidate)`
+    reach it, so a volume written behind the file system's back can be
+    re-read.
+  - The owner's `Backend` (`load_sector`, `store_sector`) reads and writes
+    through the storage I/O manager: the block layer, the I/O manager and its
+    disk lock are unchanged. It is not a general block cache below every
+    user of a disk; raw sector reads and writes (the storage shell commands,
+    the demonstrations) bypass it.
+  - Counters (hits, misses, replaced, stores, invalidated, slots in use) are
+    in `fat32::VolumeInfo` and in the kernel log when a volume is unmounted
+    or its cache dropped.
+  - A write-through that the device refuses returns the error, but the changed
+    sector stays cached as clean until it is written again, replaced or
+    dropped.
+- **Status of 9.5.** This section describes what is implemented. One QEMU
+  session (2026-12-14) demonstrated metadata, rename and move, the mount
+  policy and the read-only attribute, removal of empty directories and the
+  cache's counters. Slot replacement, the failure and undo paths, `rm -r` of a
+  directory with contents, ramfs renames and renames of open files have not
+  been seen running: ROADMAP.md, task 9.5.
 - **Mount layer (ROADMAP 9.4).** `include/fs/mounts.hpp`, `filesystem/mounts.cpp`.
   It joins the storage registry, the FAT32 driver and the VFS, so the VFS never
   sees devices and the driver never sees paths.
@@ -1926,7 +2032,9 @@ flowchart TB
     before it creates the directory (`kMountCreatePath`), so a refused mount
     leaves nothing behind.
   - `fs::unmount_path(path)` syncs and frees the file system. If the sync
-    fails, it puts the mount back.
+    fails, it puts the mount back, with its policy.
+  - Since 9.5 a mount's policy comes from its flags (`kMountReadOnly`), and
+    `fs::sync_all(invalidate)` syncs (or drops the caches of) every mount.
   - `fs::mount_all()` runs at kmain step 11, after the partition scan and the
     root ramfs. It creates `/mnt` and mounts every FAT32 volume of a
     registered device on `/mnt/<device>`, logging each one with its label,
@@ -2457,6 +2565,19 @@ flowchart TB
     volume, on `/mnt/<device>` by default, read-only with `-r`;
   - `umount <directory>`;
   - `df`: size, used and free space of each mount, in KiB.
+
+  Since 9.5 (§8):
+  - `mv <source> <destination>`: rename or move, into an existing directory
+    under the same name as in Unix;
+  - `stat <path>...`: type, size, attributes, file system, the three times;
+  - `ls -l`: attributes (`d`, `r`, `h`, `s`, `a`), size and modification
+    time per entry;
+  - `attrib [+r|-r|+h|-h|+s|-s|+a|-a]... <path>...`: FAT's attributes;
+  - `rmdir <directory>...` (refuses files and non-empty directories),
+    `rm -r` (contents first, at most 16 levels; it descends into mounted
+    volumes), `mkdir -p`;
+  - `sync [-i]`: write out every mounted file system, and with `-i` drop
+    their caches.
 
   Errors print in red as `<command>: <subject>: <status>`. An unknown device is
   reported as `no such device`.

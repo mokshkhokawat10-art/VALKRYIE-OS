@@ -1,6 +1,7 @@
 // FAT32 files and directories as fs::Node (ROADMAP 9.4, fs/fat32.hpp): file
-// data over cluster chains, and directory entries with long names. The
-// volume's own work (FAT, clusters, slots) is in volume.cpp.
+// data over cluster chains, and directory entries with long names; since
+// 9.5 metadata, attributes, rename and move. The volume's own work (FAT,
+// clusters, slots, the sector cache) is in volume.cpp.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -32,16 +33,44 @@ namespace {
 
 // A short entry: name, attributes, first cluster, size 0, stamped now.
 void make_short_entry(uint8_t (&entry)[kEntryBytes], const uint8_t (&name)[kShortNameBytes],
-                      uint8_t attributes, uint32_t cluster, uint16_t date, uint16_t time) {
+                      uint8_t attributes, uint32_t cluster, uint16_t date, uint16_t time,
+                      uint8_t tenths) {
     lib::fill_bytes(entry, 0, kEntryBytes);
     memcpy(entry, name, kShortNameBytes);
     entry[kOffAttributes] = attributes;
+    entry[kOffCreateTenths] = tenths;
     store16(entry, kOffCreateTime, time);
     store16(entry, kOffCreateDate, date);
     store16(entry, kOffAccessDate, date);
     store16(entry, kOffWriteTime, time);
     store16(entry, kOffWriteDate, date);
     set_entry_first_cluster(entry, cluster);
+}
+
+// FAT's attribute bits as the VFS's, and back (fs/node.hpp).
+[[nodiscard]] uint32_t to_vfs(uint8_t fat) {
+    uint32_t out = 0;
+    out |= (fat & kAttrReadOnly) != 0 ? kAttributeReadOnly : 0;
+    out |= (fat & kAttrHidden) != 0 ? kAttributeHidden : 0;
+    out |= (fat & kAttrSystem) != 0 ? kAttributeSystem : 0;
+    out |= (fat & kAttrArchive) != 0 ? kAttributeArchive : 0;
+    return out;
+}
+
+[[nodiscard]] uint8_t to_fat(uint32_t vfs) {
+    uint8_t out = 0;
+    out |= (vfs & kAttributeReadOnly) != 0 ? kAttrReadOnly : 0;
+    out |= (vfs & kAttributeHidden) != 0 ? kAttrHidden : 0;
+    out |= (vfs & kAttributeSystem) != 0 ? kAttrSystem : 0;
+    out |= (vfs & kAttributeArchive) != 0 ? kAttrArchive : 0;
+    return out;
+}
+
+// Whether a short entry read back is still a live one (not deleted, not a
+// long name entry, not the end mark).
+[[nodiscard]] bool live_entry(const uint8_t (&entry)[kEntryBytes]) {
+    return entry[0] != kEntryEnd && entry[0] != kEntryDeleted &&
+           !is_long_name_entry(entry[kOffAttributes]);
 }
 
 }  // namespace
@@ -60,6 +89,7 @@ FatNode::FatNode(Volume& volume, FatNode& parent, const Entry& entry, uint64_t i
     for (size_t i = 0; i < m_name_length; ++i) {
         m_name[i] = entry.m_name[i];
     }
+    take_entry(entry.m_raw);
 }
 
 FileSystem* FatNode::file_system() const {
@@ -91,6 +121,10 @@ void FatNode::directory_changed() {
 
 void FatNode::mark_deleted() {
     m_deleted = true;
+    unlink();
+}
+
+void FatNode::unlink() {
     if (m_parent != nullptr) {
         FatNode** link = &m_parent->m_first_child;
         while (*link != nullptr && *link != this) {
@@ -102,6 +136,79 @@ void FatNode::mark_deleted() {
     }
     m_parent = nullptr;
     m_next_sibling = nullptr;
+}
+
+void FatNode::move_to(FatNode& parent) {
+    unlink();
+    m_parent = &parent;
+    m_next_sibling = parent.m_first_child;
+    parent.m_first_child = this;
+}
+
+void FatNode::take_entry(const uint8_t (&raw)[kEntryBytes]) {
+    const lib::Span<const uint8_t> entry{raw, kEntryBytes};
+    m_attributes = raw[kOffAttributes];
+    m_create_tenths = raw[kOffCreateTenths];
+    m_create_time = load16(entry, kOffCreateTime);
+    m_create_date = load16(entry, kOffCreateDate);
+    m_write_time = load16(entry, kOffWriteTime);
+    m_write_date = load16(entry, kOffWriteDate);
+    m_access_date = load16(entry, kOffAccessDate);
+}
+
+// ---- Metadata and attributes (ROADMAP 9.5) --------------------------------------------
+
+uint32_t FatNode::attributes() const {
+    return to_vfs(m_attributes);
+}
+
+Status FatNode::metadata(Metadata& out) const {
+    if (m_deleted) {
+        return Status::kNotFound;
+    }
+    out = Metadata{};
+    out.m_type = type();
+    out.m_size = size();
+    out.m_id = m_id;
+    out.m_attributes = attributes();
+    out.m_created = decode_date_time(m_create_date, m_create_time, m_create_tenths);
+    out.m_modified = decode_date_time(m_write_date, m_write_time, 0);
+    out.m_accessed = decode_date_time(m_access_date, 0, 0);
+    return Status::kOk;
+}
+
+Status FatNode::set_attributes(uint32_t attributes) {
+    if (m_deleted) {
+        return Status::kNotFound;
+    }
+    if (m_parent == nullptr || (attributes & ~kSettableAttributes) != 0) {
+        return Status::kNotSupported;  // the root has no entry to keep them
+    }
+    if (!m_volume.writable()) {
+        return Status::kReadOnly;
+    }
+    io::DeviceGuard guard;
+    if (guard.acquire(m_volume.m_device) != io::Status::kOk) {
+        return Status::kBusy;
+    }
+    uint8_t entry[kEntryBytes] = {};
+    if (const Status status = m_volume.read_entry(m_entry_lba, m_entry_offset, entry);
+        status != Status::kOk) {
+        return status;
+    }
+    if (!live_entry(entry)) {
+        return m_volume.corrupt("directory entry changed under a file", m_first_cluster,
+                                Link::kEnd);
+    }
+    // The directory and volume bits are the entry's kind, not attributes.
+    entry[kOffAttributes] = static_cast<uint8_t>(
+        (entry[kOffAttributes] & (kAttrDirectory | kAttrVolumeId)) | to_fat(attributes));
+    if (const Status status = m_volume.write_entry(m_entry_lba, m_entry_offset, entry);
+        status != Status::kOk) {
+        return status;
+    }
+    take_entry(entry);
+    return m_volume.commit();
 }
 
 // ---- Chains -------------------------------------------------------------------------------
@@ -266,14 +373,16 @@ Status store_entry(FatNode& node) {
         status != Status::kOk) {
         return status;
     }
-    if (entry[0] == kEntryEnd || entry[0] == kEntryDeleted ||
-        is_long_name_entry(entry[kOffAttributes])) {
+    if (!live_entry(entry)) {
         return volume.corrupt("directory entry changed under a file", node.m_first_cluster,
                               Link::kEnd);
     }
+    // The write and access times change; the creation time, the name and
+    // the other attributes are kept as they are.
     uint16_t date = 0;
     uint16_t time = 0;
-    volume.timestamp(date, time);
+    uint8_t tenths = 0;
+    volume.timestamp(date, time, tenths);
     store32(entry, kOffFileSize, node.m_directory ? 0 : node.m_file_size);
     set_entry_first_cluster(entry, node.m_first_cluster);
     store16(entry, kOffWriteTime, time);
@@ -282,8 +391,12 @@ Status store_entry(FatNode& node) {
     if (!node.m_directory) {
         entry[kOffAttributes] = static_cast<uint8_t>(entry[kOffAttributes] | kAttrArchive);
     }
-    node.m_attributes = entry[kOffAttributes];
-    return volume.write_entry(node.m_entry_lba, node.m_entry_offset, entry);
+    if (const Status status = volume.write_entry(node.m_entry_lba, node.m_entry_offset, entry);
+        status != Status::kOk) {
+        return status;
+    }
+    node.take_entry(entry);
+    return Status::kOk;
 }
 
 }  // namespace
@@ -298,6 +411,9 @@ Status FatNode::write(uint64_t offset, lib::StringView data, size_t& count) {
     }
     if (!m_volume.writable()) {
         return Status::kReadOnly;
+    }
+    if ((m_attributes & kAttrReadOnly) != 0) {
+        return Status::kPermissionDenied;  // FAT's read-only attribute (fs/access.hpp)
     }
     if (offset > m_file_size) {
         return Status::kInvalidOffset;
@@ -391,6 +507,9 @@ Status FatNode::truncate(uint64_t length) {
     if (!m_volume.writable()) {
         return Status::kReadOnly;
     }
+    if ((m_attributes & kAttrReadOnly) != 0) {
+        return Status::kPermissionDenied;
+    }
     io::DeviceGuard guard;
     if (guard.acquire(m_volume.m_device) != io::Status::kOk) {
         return Status::kBusy;
@@ -455,6 +574,16 @@ Status FatNode::lookup(lib::StringView name, Node*& out) {
     }
     if (m_deleted) {
         return Status::kNotFound;
+    }
+    // The nodes already made for this directory's entries first (ROADMAP
+    // 9.5): a path walked again needs no directory scan. Every change of
+    // the directory goes through its node and keeps the list current; a
+    // name not among them (or a short alias) is looked up on the disk.
+    for (FatNode* child = m_first_child; child != nullptr; child = child->m_next_sibling) {
+        if (equal_ignore_case(name, child->name())) {
+            out = child;
+            return Status::kOk;
+        }
     }
     Entry entry;
     if (const Status status = m_volume.find(m_first_cluster, name, entry); status != Status::kOk) {
@@ -536,48 +665,19 @@ Status FatNode::create(lib::StringView name, NodeType type, Node*& out) {
         }
     }
 
-    // The short name: the name itself if it is an upper-case 8.3 name (no
-    // long name entries then); the name in upper case if only its case keeps
-    // it from being one ("inner.txt": INNER.TXT, as Windows does) and that
-    // is free; otherwise its basis with the first free numeric tail
-    // ("LONGFI~1.TXT").
     uint8_t short_name[kShortNameBytes] = {};
-    const bool needs_long = !exact_short_name(name, short_name);
-    if (needs_long) {
-        bool found = false;
-        char upper[kMaxName] = {};
-        for (size_t i = 0; i < name.size(); ++i) {
-            upper[i] = to_upper(name[i]);
-        }
-        if (exact_short_name(lib::StringView{upper, name.size()}, short_name)) {
-            bool used = true;
-            if (const Status status = m_volume.short_name_used(m_first_cluster, short_name, used);
-                status != Status::kOk) {
-                return status;
-            }
-            found = !used;
-        }
-        uint8_t basis[kShortNameBytes] = {};
-        short_name_basis(name, basis);
-        for (uint32_t n = 1; n <= 999'999 && !found; ++n) {
-            memcpy(short_name, basis, kShortNameBytes);
-            apply_numeric_tail(short_name, n);
-            bool used = true;
-            if (const Status status = m_volume.short_name_used(m_first_cluster, short_name, used);
-                status != Status::kOk) {
-                return status;
-            }
-            found = !used;
-        }
-        if (!found) {
-            return Status::kNoSpace;
-        }
+    bool needs_long = false;
+    if (const Status status =
+            m_volume.choose_short_name(m_first_cluster, name, kNoSlot, short_name, needs_long);
+        status != Status::kOk) {
+        return status;
     }
     const uint32_t long_entries =
         needs_long ? static_cast<uint32_t>(long_name_entries(name.size())) : 0;
     uint16_t date = 0;
     uint16_t time = 0;
-    m_volume.timestamp(date, time);
+    uint8_t tenths = 0;
+    m_volume.timestamp(date, time, tenths);
 
     // A directory's first cluster, zeroed, with "." and "..".
     const bool directory = type == NodeType::kDirectory;
@@ -592,11 +692,11 @@ Status FatNode::create(lib::StringView name, NodeType type, Node*& out) {
         uint8_t dotdot[kShortNameBytes] = {'.', '.', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '};
         uint8_t entry[kEntryBytes] = {};
         lib::fill_bytes(m_volume.m_transfer, 0, m_volume.m_boot.m_bytes_per_sector);
-        make_short_entry(entry, dot, kAttrDirectory, cluster, date, time);
+        make_short_entry(entry, dot, kAttrDirectory, cluster, date, time, tenths);
         memcpy(m_volume.m_transfer, entry, kEntryBytes);
         // ".." of a directory in the root names cluster 0, as the format asks.
         make_short_entry(entry, dotdot, kAttrDirectory, m_parent == nullptr ? 0 : m_first_cluster,
-                         date, time);
+                         date, time, tenths);
         memcpy(m_volume.m_transfer + kEntryBytes, entry, kEntryBytes);
         if (const Status status = m_volume.write_data(
                 cluster_sector(m_volume.m_boot, cluster), 1,
@@ -610,32 +710,18 @@ Status FatNode::create(lib::StringView name, NodeType type, Node*& out) {
 
     // The slots: long name entries (last part first), then the short entry.
     uint32_t first_slot = 0;
-    Status status = m_volume.free_slots(m_first_cluster, long_entries + 1, first_slot);
-    uint32_t written = 0;
-    const uint8_t checksum =
-        short_name_checksum(lib::Span<const uint8_t>{short_name, kShortNameBytes});
     uint8_t entry[kEntryBytes] = {};
-    for (uint32_t i = 0; status == Status::kOk && i < long_entries; ++i) {
-        store_long_name_entry(entry, name, long_entries - i, i == 0, checksum);
-        status = m_volume.write_slot(m_first_cluster, first_slot + i, entry);
-        if (status == Status::kOk) {
-            ++written;
-        }
-    }
     make_short_entry(entry, short_name, directory ? kAttrDirectory : kAttrArchive, cluster, date,
-                     time);
+                     time, tenths);
+    Status status = m_volume.free_slots(m_first_cluster, long_entries + 1, first_slot);
     if (status == Status::kOk) {
-        status = m_volume.write_slot(m_first_cluster, first_slot + long_entries, entry);
+        status = m_volume.write_entries(m_first_cluster, first_slot, name, long_entries, entry);
     }
     if (status == Status::kOk) {
         status = m_volume.commit();
     }
     directory_changed();
     if (status != Status::kOk) {
-        if (written != 0) {
-            static_cast<void>(m_volume.delete_slots(m_first_cluster, first_slot,
-                                                    first_slot + written - 1));
-        }
         if (cluster != kNoCluster) {
             static_cast<void>(m_volume.free_chain(cluster, 1));
         }
@@ -689,6 +775,9 @@ Status FatNode::remove(lib::StringView name) {
     if (const Status status = m_volume.child_node(*this, entry, node); status != Status::kOk) {
         return status;
     }
+    if ((node->m_attributes & kAttrReadOnly) != 0) {
+        return Status::kPermissionDenied;  // FAT's read-only attribute
+    }
     // A broken chain is not freed: it might run into other files' clusters.
     if (const Status status = node->check_chain(); status != Status::kOk) {
         return status;
@@ -719,6 +808,163 @@ Status FatNode::remove(lib::StringView name) {
         }
     }
     return m_volume.commit();
+}
+
+
+// ---- Rename and move (ROADMAP 9.5) ----------------------------------------------------------
+
+Status FatNode::rename(lib::StringView name, Node& new_parent, lib::StringView new_name) {
+    if (!m_directory) {
+        return Status::kNotDirectory;
+    }
+    if (m_deleted) {
+        return Status::kNotFound;
+    }
+    if (new_parent.file_system() != &m_volume) {
+        return Status::kCrossDevice;
+    }
+    auto& target = static_cast<FatNode&>(new_parent);
+    if (!target.m_directory) {
+        return Status::kNotDirectory;
+    }
+    if (target.m_deleted) {
+        return Status::kNotFound;
+    }
+    if (new_name.size() > kMaxName) {
+        return Status::kNameTooLong;
+    }
+    if (!is_valid_name(new_name) || !is_valid_long_name(new_name, kMaxName)) {
+        return Status::kInvalidName;
+    }
+    if (!m_volume.writable()) {
+        return Status::kReadOnly;
+    }
+    io::DeviceGuard guard;
+    if (guard.acquire(m_volume.m_device) != io::Status::kOk) {
+        return Status::kBusy;
+    }
+    Entry entry;
+    if (const Status status = m_volume.find(m_first_cluster, name, entry); status != Status::kOk) {
+        return status;
+    }
+    FatNode* node = nullptr;
+    if (const Status status = m_volume.child_node(*this, entry, node); status != Status::kOk) {
+        return status;
+    }
+    // A directory never moves into itself or below itself: the target's
+    // ancestors, up to the root, must not include it.
+    for (const FatNode* above = &target; above != nullptr; above = above->m_parent) {
+        if (above == node) {
+            return Status::kInvalidMove;
+        }
+    }
+    // Neither a broken chain nor a broken directory is moved.
+    if (const Status status = node->check_chain(); status != Status::kOk) {
+        return status;
+    }
+    const bool same_directory = &target == this;
+    {
+        Entry existing;
+        const Status status = m_volume.find(target.m_first_cluster, new_name, existing);
+        if (status == Status::kOk) {
+            if (!same_directory || existing.m_slot != entry.m_slot) {
+                return Status::kExists;  // no rename replaces another entry
+            }
+            if (existing.name() == new_name) {
+                return Status::kOk;  // the name it has already
+            }
+            // Otherwise the same entry under another case: renamed below.
+        } else if (status != Status::kNotFound) {
+            return status;
+        }
+    }
+    // A directory moved elsewhere gets a new "..": it must be there first.
+    const bool moves_directory = node->m_directory && !same_directory;
+    const uint64_t dotdot_lba = cluster_sector(m_volume.m_boot, node->m_first_cluster);
+    uint8_t dotdot[kEntryBytes] = {};
+    if (moves_directory) {
+        if (const Status status = m_volume.read_entry(dotdot_lba, kEntryBytes, dotdot);
+            status != Status::kOk) {
+            return status;
+        }
+        if (dotdot[0] != '.' || dotdot[1] != '.' ||
+            !is_dot_entry(lib::Span<const uint8_t>{dotdot, kEntryBytes})) {
+            return m_volume.corrupt("directory without \"..\"", node->m_first_cluster,
+                                    Link::kEnd);
+        }
+    }
+
+    // The new entry: the old short entry's bytes under the new name, so
+    // the attributes, the creation and write times, the first cluster and
+    // the size are kept; long name entries as the new name needs them.
+    uint8_t short_name[kShortNameBytes] = {};
+    bool needs_long = false;
+    if (const Status status = m_volume.choose_short_name(target.m_first_cluster, new_name,
+                                                         same_directory ? entry.m_slot : kNoSlot,
+                                                         short_name, needs_long);
+        status != Status::kOk) {
+        return status;
+    }
+    const uint32_t long_entries =
+        needs_long ? static_cast<uint32_t>(long_name_entries(new_name.size())) : 0;
+    uint8_t short_entry[kEntryBytes] = {};
+    memcpy(short_entry, entry.m_raw, kEntryBytes);
+    memcpy(short_entry, short_name, kShortNameBytes);
+    short_entry[kOffCaseFlags] =
+        static_cast<uint8_t>(short_entry[kOffCaseFlags] & ~(kCaseLowerBase | kCaseLowerExtension));
+    uint32_t first_slot = 0;
+    Status status = m_volume.free_slots(target.m_first_cluster, long_entries + 1, first_slot);
+    if (status == Status::kOk) {
+        // All or nothing: on a failure it has marked what it wrote deleted.
+        status = m_volume.write_entries(target.m_first_cluster, first_slot, new_name, long_entries,
+                                        short_entry);
+    }
+    if (status != Status::kOk) {
+        static_cast<void>(m_volume.commit());  // a directory grown by free_slots() stays grown
+        target.directory_changed();
+        return status;
+    }
+    // Then "..", then the old entry goes. Until then a crash leaves both
+    // entries naming the same clusters (as on other FAT systems); undone on
+    // a failure here.
+    if (moves_directory) {
+        set_entry_first_cluster(dotdot, target.m_parent == nullptr ? 0 : target.m_first_cluster);
+        status = m_volume.write_entry(dotdot_lba, kEntryBytes, dotdot);
+    }
+    if (status == Status::kOk) {
+        status = m_volume.delete_slots(m_first_cluster, entry.m_first_slot, entry.m_slot);
+    }
+    if (status != Status::kOk) {
+        static_cast<void>(m_volume.delete_slots(target.m_first_cluster, first_slot,
+                                                first_slot + long_entries));
+        static_cast<void>(m_volume.commit());
+        directory_changed();
+        target.directory_changed();
+        return status;
+    }
+    status = m_volume.commit();
+
+    // The node follows its entry: open handles keep working.
+    uint64_t lba = 0;
+    uint32_t offset = 0;
+    if (const Status found = m_volume.slot_position(target.m_first_cluster,
+                                                    first_slot + long_entries, lba, offset);
+        found != Status::kOk) {
+        return found;
+    }
+    node->m_slot = first_slot + long_entries;
+    node->m_first_slot = first_slot;
+    node->m_entry_lba = lba;
+    node->m_entry_offset = offset;
+    node->m_name_length = new_name.size();
+    for (size_t i = 0; i < new_name.size(); ++i) {
+        node->m_name[i] = new_name[i];
+    }
+    node->take_entry(short_entry);
+    node->move_to(target);
+    directory_changed();
+    target.directory_changed();
+    return status;
 }
 
 }  // namespace valk::fs::fat32::detail

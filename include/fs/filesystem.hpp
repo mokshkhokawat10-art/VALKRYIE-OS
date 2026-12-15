@@ -44,6 +44,9 @@ public:
 
     // Writes whatever is still cached and flushes the device.
     [[nodiscard]] virtual Status sync() = 0;
+    // sync(), then forgets every cached sector, so that the next access
+    // reads the device again (ROADMAP 9.5).
+    [[nodiscard]] virtual Status invalidate_caches() = 0;
     // Syncs, gives the device back and frees the file system with all its
     // nodes. On kOk the object is gone; on a failure it is still usable.
     [[nodiscard]] virtual Status unmount() = 0;

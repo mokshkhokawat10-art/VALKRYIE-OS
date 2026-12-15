@@ -12,10 +12,14 @@
 //   the device cannot be unregistered while mounted.
 // - Files and directories: 8.3 and long names (ASCII), subdirectories, files
 //   over many clusters, create, read, write, append, truncate, remove (files
-//   and empty directories). Names compare without regard to case.
+//   and empty directories). Names compare without regard to case. Since
+//   ROADMAP 9.5 also rename and move, attributes and timestamps (metadata(),
+//   set_attributes()), and FAT's read-only attribute enforced.
 // - Write-through: when a call returns, its data, the FAT (every copy), the
 //   directory entries and FSInfo are on the device and FLUSH CACHE was sent.
 //   A multi-step change holds the disk's lock (io::DeviceGuard) throughout.
+//   FAT and directory sectors go through a bounded sector cache
+//   (fs/sector_cache.hpp, ROADMAP 9.5); file data does not.
 // - Every cluster number read from the disk is checked before use: a chain
 //   must consist of data clusters, end with an end-of-chain mark and be
 //   exactly as long as its file (a loop never ends, so it is caught); free,
@@ -33,6 +37,7 @@
 #include "fs/fat32_format.hpp"
 #include "fs/filesystem.hpp"
 #include "fs/node.hpp"
+#include "fs/sector_cache.hpp"
 #include "storage/io.hpp"
 #include "storage/registry.hpp"
 
@@ -88,6 +93,7 @@ struct VolumeInfo {
     uint32_t m_fat0 = 0;               // FAT entries 0 and 1 (media, flags)
     uint32_t m_fat1 = 0;
     Stats m_stats;
+    SectorCache::Stats m_cache;        // FAT and directory sectors (ROADMAP 9.5)
 };
 
 // False unless `fs` came from mount().

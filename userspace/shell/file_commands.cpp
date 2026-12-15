@@ -1,10 +1,12 @@
-// The shell's file commands (ROADMAP 5.5): listing, reading, navigating and
-// creating files and directories through the system service API.
+// The shell's file commands (ROADMAP 5.5, 9.4, 9.5): listing, reading,
+// navigating, creating, writing, moving and removing files and directories,
+// and their metadata, through the system service API.
 
 #include <stddef.h>
 #include <stdint.h>
 
 #include "commands.hpp"
+#include "lib/fixed_string.hpp"
 #include "lib/span.hpp"
 #include "lib/string_view.hpp"
 #include "sys/sys.hpp"
@@ -14,25 +16,108 @@ namespace valk::shell {
 namespace {
 
 constexpr size_t kReadChunk = 256;
+// rm -r goes at most this deep.
+constexpr uint32_t kMaxTreeDepth = 16;
+
+using Path = lib::FixedString<sys::kMaxPath>;
+
+// `name` inside the directory `directory`.
+Path join(lib::StringView directory, lib::StringView name) {
+    Path path;
+    path.append(directory);
+    if (directory.empty() || directory[directory.size() - 1] != '/') {
+        path.append("/");
+    }
+    path.append(name);
+    return path;
+}
+
+// The last component of a path ("a/b/" gives "b").
+lib::StringView base_name(lib::StringView path) {
+    size_t end = path.size();
+    while (end > 1 && path[end - 1] == '/') {
+        --end;
+    }
+    size_t start = end;
+    while (start > 0 && path[start - 1] != '/') {
+        --start;
+    }
+    return path.substr(start, end - start);
+}
+
+// "d-r-a": directory, then FAT's read-only, hidden, system and archive bits.
+lib::FixedString<5> attribute_letters(const sys::FileStat& info) {
+    lib::FixedString<5> out;
+    out.append(info.m_type == sys::FileType::kDirectory ? "d" : "-");
+    out.append((info.m_attributes & sys::kAttrReadOnly) != 0 ? "r" : "-");
+    out.append((info.m_attributes & sys::kAttrHidden) != 0 ? "h" : "-");
+    out.append((info.m_attributes & sys::kAttrSystem) != 0 ? "s" : "-");
+    out.append((info.m_attributes & sys::kAttrArchive) != 0 ? "a" : "-");
+    return out;
+}
+
+void print_time(const sys::DateTime& time, bool with_time) {
+    if (time.m_year == 0) {
+        sys::write(with_time ? lib::StringView{"-                  "} : lib::StringView{"-"});
+        return;
+    }
+    if (with_time) {
+        sys::print("%04u-%02u-%02u %02u:%02u:%02u", time.m_year, time.m_month, time.m_day,
+                   time.m_hour, time.m_minute, time.m_second);
+    } else {
+        sys::print("%04u-%02u-%02u", time.m_year, time.m_month, time.m_day);
+    }
+}
+
+void print_name(lib::StringView name, bool directory) {
+    if (directory) {
+        sys::set_color(sys::Color::kLightBlue);
+        sys::print("%s/\n", name);
+        sys::set_color(sys::Color::kLightGray);
+    } else {
+        sys::print("%s\n", name);
+    }
+}
 
 void print_entry(const sys::DirEntry& entry) {
     if (entry.m_type == sys::FileType::kDirectory) {
         sys::print("     <dir>  ");
-        sys::set_color(sys::Color::kLightBlue);
-        sys::print("%s/\n", lib::StringView{entry.m_name});
-        sys::set_color(sys::Color::kLightGray);
     } else {
-        sys::print("%10u  %s\n", entry.m_size, lib::StringView{entry.m_name});
+        sys::print("%10u  ", entry.m_size);
     }
+    print_name(lib::StringView{entry.m_name}, entry.m_type == sys::FileType::kDirectory);
 }
 
-void list(lib::StringView path, bool with_heading) {
+// ls -l: attributes, size, modification time, name (ROADMAP 9.5).
+void print_long(lib::StringView path, lib::StringView name) {
+    sys::FileStat info;
+    if (const sys::Status status = sys::stat(path, info); status != sys::Status::kOk) {
+        report("ls", path, status);
+        return;
+    }
+    const bool directory = info.m_type == sys::FileType::kDirectory;
+    sys::print("%s ", attribute_letters(info).view());
+    if (directory) {
+        sys::print("     <dir> ");
+    } else {
+        sys::print("%10u ", info.m_size);
+    }
+    print_time(info.m_modified, true);
+    sys::print("  ");
+    print_name(name, directory);
+}
+
+void list(lib::StringView path, bool with_heading, bool long_format) {
     sys::FileStat info;
     if (const sys::Status status = sys::stat(path, info); status != sys::Status::kOk) {
         report("ls", path, status);
         return;
     }
     if (info.m_type == sys::FileType::kFile) {
+        if (long_format) {
+            print_long(path, path);
+            return;
+        }
         sys::DirEntry entry;
         sys::copy_string(path, entry.m_name);
         entry.m_type = sys::FileType::kFile;
@@ -52,7 +137,12 @@ void list(lib::StringView path, bool with_heading) {
     sys::DirEntry entry;
     size_t count = 0;
     while (sys::read_dir(handle, count, entry) == sys::Status::kOk) {
-        print_entry(entry);
+        if (long_format) {
+            const lib::StringView name{entry.m_name};
+            print_long(join(path, name).view(), name);
+        } else {
+            print_entry(entry);
+        }
         ++count;
     }
     if (count == 0) {
@@ -89,15 +179,86 @@ void show(lib::StringView path) {
     static_cast<void>(sys::close(handle));
 }
 
+// rm -r: what is inside a directory first, then the directory. Stops at the
+// first failure, which it reports.
+bool remove_tree(lib::StringView path, uint32_t depth) {
+    sys::FileStat info;
+    if (const sys::Status status = sys::stat(path, info); status != sys::Status::kOk) {
+        report("rm", path, status);
+        return false;
+    }
+    if (info.m_type == sys::FileType::kDirectory) {
+        if (depth == 0) {
+            report("rm", "directory tree too deep; nothing more removed");
+            return false;
+        }
+        for (;;) {
+            sys::Handle handle = 0;
+            if (const sys::Status status = sys::open(path, sys::kOpenRead, handle);
+                status != sys::Status::kOk) {
+                report("rm", path, status);
+                return false;
+            }
+            sys::DirEntry entry;
+            const sys::Status listed = sys::read_dir(handle, 0, entry);
+            static_cast<void>(sys::close(handle));
+            if (listed == sys::Status::kNotFound) {
+                break;  // empty now
+            }
+            if (listed != sys::Status::kOk) {
+                report("rm", path, listed);
+                return false;
+            }
+            if (!remove_tree(join(path, lib::StringView{entry.m_name}).view(), depth - 1)) {
+                return false;
+            }
+        }
+    }
+    if (const sys::Status status = sys::remove(path); status != sys::Status::kOk) {
+        report("rm", path, status);
+        return false;
+    }
+    return true;
+}
+
+// mkdir -p: every missing directory of the path, the existing ones kept.
+void make_parents(lib::StringView path) {
+    for (size_t end = 1; end <= path.size(); ++end) {
+        if (end != path.size() && path[end] != '/') {
+            continue;
+        }
+        const lib::StringView prefix = path.substr(0, end);
+        if (prefix[prefix.size() - 1] == '/') {
+            continue;  // "//" or the root
+        }
+        const sys::Status status = sys::make_directory(prefix);
+        if (status != sys::Status::kOk && status != sys::Status::kExists) {
+            report("mkdir", prefix, status);
+            return;
+        }
+    }
+}
+
+// Whether `option` comes first: shifts the arguments past it.
+bool take_option(const Arguments& args, lib::StringView option, size_t& first) {
+    if (args.size() > first && args[first] == option) {
+        ++first;
+        return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 void run_ls(const Arguments& args) {
-    if (args.size() < 2) {
-        list(".", false);
+    size_t first = 1;
+    const bool long_format = take_option(args, "-l", first);
+    if (args.size() <= first) {
+        list(".", false, long_format);
         return;
     }
-    for (size_t i = 1; i < args.size(); ++i) {
-        list(args[i], args.size() > 2);
+    for (size_t i = first; i < args.size(); ++i) {
+        list(args[i], args.size() > first + 1, long_format);
     }
 }
 
@@ -135,12 +296,17 @@ void run_cd(const Arguments& args) {
 }
 
 void run_mkdir(const Arguments& args) {
-    if (args.size() < 2) {
-        report("mkdir", "usage: mkdir <directory>...");
+    size_t first = 1;
+    const bool parents = take_option(args, "-p", first);
+    if (args.size() <= first) {
+        report("mkdir", "usage: mkdir [-p] <directory>...");
         return;
     }
-    for (size_t i = 1; i < args.size(); ++i) {
-        if (const sys::Status status = sys::make_directory(args[i]); status != sys::Status::kOk) {
+    for (size_t i = first; i < args.size(); ++i) {
+        if (parents) {
+            make_parents(args[i]);
+        } else if (const sys::Status status = sys::make_directory(args[i]);
+                   status != sys::Status::kOk) {
             report("mkdir", args[i], status);
         }
     }
@@ -205,12 +371,16 @@ void run_write(const Arguments& args) {
 }
 
 void run_rm(const Arguments& args) {
-    if (args.size() < 2) {
-        report("rm", "usage: rm <path>...");
+    size_t first = 1;
+    const bool recursive = take_option(args, "-r", first);
+    if (args.size() <= first) {
+        report("rm", "usage: rm [-r] <path>...");
         return;
     }
-    for (size_t i = 1; i < args.size(); ++i) {
-        if (const sys::Status status = sys::remove(args[i]); status != sys::Status::kOk) {
+    for (size_t i = first; i < args.size(); ++i) {
+        if (recursive) {
+            static_cast<void>(remove_tree(args[i], kMaxTreeDepth));
+        } else if (const sys::Status status = sys::remove(args[i]); status != sys::Status::kOk) {
             report("rm", args[i], status);
         }
     }
@@ -224,6 +394,138 @@ void run_truncate(const Arguments& args) {
     }
     if (const sys::Status status = sys::truncate(args[1], length); status != sys::Status::kOk) {
         report("truncate", args[1], status);
+    }
+}
+
+// ROADMAP 9.5: moving, metadata, directories, attributes.
+
+void run_mv(const Arguments& args) {
+    if (args.size() != 3) {
+        report("mv", "usage: mv <source> <destination>");
+        return;
+    }
+    const lib::StringView source = args[1];
+    // Into an existing directory under the same name, as in Unix.
+    Path target;
+    sys::FileStat info;
+    if (sys::stat(args[2], info) == sys::Status::kOk && info.m_type == sys::FileType::kDirectory) {
+        target = join(args[2], base_name(source));
+    } else {
+        target.append(args[2]);
+    }
+    if (const sys::Status status = sys::rename(source, target.view()); status != sys::Status::kOk) {
+        report("mv", source, status);
+    }
+}
+
+void run_stat(const Arguments& args) {
+    if (args.size() < 2) {
+        report("stat", "usage: stat <path>...");
+        return;
+    }
+    for (size_t i = 1; i < args.size(); ++i) {
+        sys::FileStat info;
+        if (const sys::Status status = sys::stat(args[i], info); status != sys::Status::kOk) {
+            report("stat", args[i], status);
+            continue;
+        }
+        const bool directory = info.m_type == sys::FileType::kDirectory;
+        sys::print("  File: %s\n  Type: %s, ", args[i], directory ? "directory" : "file");
+        if (directory) {
+            sys::print("%u entries\n", info.m_size);
+        } else {
+            sys::print("%u bytes\n", info.m_size);
+        }
+        sys::print("  Attributes: %s  (r read-only, h hidden, s system, a archive)\n",
+                   attribute_letters(info).view());
+        sys::print("  File system: %s%s, id %u\n", lib::StringView{info.m_fs_type},
+                   info.m_read_only ? " (mounted read-only)" : "", info.m_id);
+        if (!info.m_has_times) {
+            sys::print("  Times: none kept for this entry\n");
+            continue;
+        }
+        sys::print("  Created:  ");
+        print_time(info.m_created, true);
+        sys::print("\n  Modified: ");
+        print_time(info.m_modified, true);
+        sys::print("\n  Accessed: ");
+        print_time(info.m_accessed, false);
+        sys::print("\n");
+    }
+}
+
+void run_rmdir(const Arguments& args) {
+    if (args.size() < 2) {
+        report("rmdir", "usage: rmdir <directory>...");
+        return;
+    }
+    for (size_t i = 1; i < args.size(); ++i) {
+        sys::FileStat info;
+        sys::Status status = sys::stat(args[i], info);
+        if (status == sys::Status::kOk && info.m_type != sys::FileType::kDirectory) {
+            status = sys::Status::kNotDirectory;
+        }
+        if (status == sys::Status::kOk) {
+            status = sys::remove(args[i]);
+        }
+        if (status != sys::Status::kOk) {
+            report("rmdir", args[i], status);
+        }
+    }
+}
+
+void run_attrib(const Arguments& args) {
+    // [+r|-r|+h|-h|+s|-s|+a|-a]... <path>...
+    uint32_t set = 0;
+    uint32_t clear = 0;
+    size_t first = 1;
+    for (; first < args.size(); ++first) {
+        const lib::StringView word = args[first];
+        if (word.size() != 2 || (word[0] != '+' && word[0] != '-')) {
+            break;
+        }
+        uint32_t bit = 0;
+        switch (word[1]) {
+        case 'r':
+            bit = sys::kAttrReadOnly;
+            break;
+        case 'h':
+            bit = sys::kAttrHidden;
+            break;
+        case 's':
+            bit = sys::kAttrSystem;
+            break;
+        case 'a':
+            bit = sys::kAttrArchive;
+            break;
+        default:
+            break;
+        }
+        if (bit == 0) {
+            break;
+        }
+        (word[0] == '+' ? set : clear) |= bit;
+    }
+    if (first >= args.size()) {
+        report("attrib", "usage: attrib [+r|-r|+h|-h|+s|-s|+a|-a]... <path>...");
+        return;
+    }
+    for (size_t i = first; i < args.size(); ++i) {
+        sys::FileStat info;
+        if (const sys::Status status = sys::stat(args[i], info); status != sys::Status::kOk) {
+            report("attrib", args[i], status);
+            continue;
+        }
+        if (set != 0 || clear != 0) {
+            const uint32_t attributes = (info.m_attributes | set) & ~clear;
+            if (const sys::Status status = sys::set_attributes(args[i], attributes);
+                status != sys::Status::kOk) {
+                report("attrib", args[i], status);
+                continue;
+            }
+            static_cast<void>(sys::stat(args[i], info));
+        }
+        sys::print("%s  %s\n", attribute_letters(info).view(), args[i]);
     }
 }
 

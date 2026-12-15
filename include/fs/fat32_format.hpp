@@ -14,6 +14,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "drivers/rtc.hpp"
 #include "lib/span.hpp"
 #include "lib/string_view.hpp"
 
@@ -495,6 +496,29 @@ constexpr void set_entry_first_cluster(lib::Span<uint8_t> entry, uint32_t cluste
 [[nodiscard]] constexpr uint16_t encode_time(uint32_t hour, uint32_t minute, uint32_t second) {
     return static_cast<uint16_t>(((hour & 0x1F) << 11) | ((minute & 0x3F) << 5) |
                                  ((second >> 1) & 0x1F));
+}
+
+// The creation time's tenths field (10 ms units, 0-199): the odd second
+// that encode_time() drops. ROADMAP 9.5.
+[[nodiscard]] constexpr uint8_t encode_tenths(uint32_t second) {
+    return (second & 1) != 0 ? 100 : 0;
+}
+
+// A date, time and tenths as a calendar time; all zero for date 0 (a
+// field never set, as FAT leaves creation times it does not keep).
+[[nodiscard]] constexpr drivers::rtc::DateTime decode_date_time(uint16_t date, uint16_t time,
+                                                                uint8_t tenths) {
+    drivers::rtc::DateTime out;
+    if (date == 0) {
+        return out;
+    }
+    out.m_year = static_cast<uint16_t>(1980 + (date >> 9));
+    out.m_month = static_cast<uint8_t>((date >> 5) & 0x0F);
+    out.m_day = static_cast<uint8_t>(date & 0x1F);
+    out.m_hour = static_cast<uint8_t>(time >> 11);
+    out.m_minute = static_cast<uint8_t>((time >> 5) & 0x3F);
+    out.m_second = static_cast<uint8_t>((time & 0x1F) * 2 + (tenths >= 100 ? 1 : 0));
+    return out;
 }
 
 // ---- Short (8.3) names ----------------------------------------------------------------

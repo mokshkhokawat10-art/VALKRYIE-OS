@@ -1,5 +1,8 @@
-// The file services of include/sys/fs.hpp (ROADMAP 5.1, 5.5, 9.4): handles,
-// the current directory and mounts over the VFS.
+// The file services of include/sys/fs.hpp (ROADMAP 5.1, 5.5, 9.4, 9.5):
+// handles, the current directory, mounts, metadata, rename and sync over the
+// VFS. Writes are checked against the VFS's access rules (fs/access.hpp) when
+// a handle is opened for writing, so a read-only mount or file refuses the
+// open itself.
 //
 // Every call holds the VFS lock (fs::VfsGuard): the VFS and its file systems
 // are not synchronized otherwise. Before ROADMAP 9.4 the calls ran with
@@ -10,6 +13,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "drivers/rtc.hpp"
+#include "fs/access.hpp"
 #include "fs/filesystem.hpp"
 #include "fs/mounts.hpp"
 #include "fs/node.hpp"
@@ -24,6 +29,9 @@ namespace {
 
 static_assert(fs::kMaxName == kMaxName && fs::kMaxPath == kMaxPath,
               "the service API's limits are the VFS's");
+static_assert(kAttrReadOnly == fs::kAttributeReadOnly && kAttrHidden == fs::kAttributeHidden &&
+                  kAttrSystem == fs::kAttributeSystem && kAttrArchive == fs::kAttributeArchive,
+              "the service API's attribute bits are the VFS's");
 
 // Handles 0-2 stay free for standard input, output and error (P2).
 constexpr Handle kFirstHandle = 3;
@@ -42,8 +50,10 @@ constinit OpenFile open_files[kMaxHandles] = {};
 constinit char current[kMaxPath + 1] = "/";
 constinit size_t current_length = 1;
 
-// The last path resolved, normalized. Used under the VFS lock only.
+// The last path resolved, normalized; the second one of a two-path call.
+// Used under the VFS lock only.
 constinit char resolved[kMaxPath + 1] = {};
+constinit char resolved_target[kMaxPath + 1] = {};
 
 [[nodiscard]] Status from_fs(fs::Status status) {
     switch (status) {
@@ -80,6 +90,11 @@ constinit char resolved[kMaxPath + 1] = {};
         return Status::kUnsupported;
     case fs::Status::kFileTooLarge:
         return Status::kTooLarge;
+    case fs::Status::kCrossDevice:
+        return Status::kCrossDevice;
+    case fs::Status::kPermissionDenied:
+        return Status::kPermissionDenied;
+    case fs::Status::kInvalidMove:
     case fs::Status::kInvalidName:
     case fs::Status::kInvalidPath:
     case fs::Status::kInvalidOffset:
@@ -88,12 +103,13 @@ constinit char resolved[kMaxPath + 1] = {};
     return Status::kInvalidArgument;
 }
 
-// `path` against the current directory, normalized into `resolved`.
-[[nodiscard]] Status resolve(lib::StringView path, lib::StringView& out) {
+// `path` against the current directory, normalized into `buffer`.
+[[nodiscard]] Status resolve_into(lib::StringView path, char (&buffer)[kMaxPath + 1],
+                                  lib::StringView& out) {
     size_t length = 0;
-    switch (fs::normalize(lib::StringView{current, current_length}, path, resolved, length)) {
+    switch (fs::normalize(lib::StringView{current, current_length}, path, buffer, length)) {
     case fs::PathStatus::kOk:
-        out = lib::StringView{resolved, length};
+        out = lib::StringView{buffer, length};
         return Status::kOk;
     case fs::PathStatus::kEmpty:
         return Status::kInvalidArgument;
@@ -102,6 +118,35 @@ constinit char resolved[kMaxPath + 1] = {};
         break;
     }
     return Status::kNameTooLong;
+}
+
+// `path` against the current directory, normalized into `resolved`.
+[[nodiscard]] Status resolve(lib::StringView path, lib::StringView& out) {
+    return resolve_into(path, resolved, out);
+}
+
+// The path lookup_path() resolved last.
+[[nodiscard]] lib::StringView last_resolved() {
+    size_t length = 0;
+    while (length < kMaxPath && resolved[length] != '\0') {
+        ++length;
+    }
+    return lib::StringView{resolved, length};
+}
+
+// fs::DateTime (the clock's) as the service API's.
+[[nodiscard]] DateTime to_sys(const fs::DateTime& time) {
+    DateTime out;
+    out.m_year = time.m_year;
+    out.m_month = time.m_month;
+    out.m_day = time.m_day;
+    out.m_hour = time.m_hour;
+    out.m_minute = time.m_minute;
+    out.m_second = time.m_second;
+    if (time.m_year != 0 && drivers::rtc::is_valid(time)) {
+        out.m_weekday = drivers::rtc::weekday(time.m_year, time.m_month, time.m_day);
+    }
+    return out;
 }
 
 [[nodiscard]] Status lookup_path(lib::StringView path, fs::Node*& node) {
@@ -187,6 +232,12 @@ Status open(lib::StringView path, uint32_t flags, Handle& out) {
     if (directory && (flags & (kOpenWrite | kOpenTruncate | kOpenAppend)) != 0) {
         return Status::kIsDirectory;
     }
+    if ((flags & (kOpenWrite | kOpenTruncate | kOpenAppend)) != 0) {
+        if (const fs::Status allowed = fs::access(last_resolved(), *node, fs::Access::kWrite);
+            allowed != fs::Status::kOk) {
+            return from_fs(allowed);
+        }
+    }
     for (size_t i = 0; i < kMaxHandles; ++i) {
         if (open_files[i].m_node != nullptr) {
             continue;
@@ -262,9 +313,24 @@ Status stat(lib::StringView path, FileStat& out) {
     if (const Status status = lookup_path(path, node); status != Status::kOk) {
         return status;
     }
-    out.m_type = to_sys(node->type());
-    out.m_size = node->size();
-    out.m_id = node->id();
+    const lib::StringView absolute = last_resolved();
+    fs::Metadata metadata;
+    if (const fs::Status status = node->metadata(metadata); status != fs::Status::kOk) {
+        return from_fs(status);
+    }
+    out = FileStat{};
+    out.m_type = to_sys(metadata.m_type);
+    out.m_size = metadata.m_size;
+    out.m_id = metadata.m_id;
+    out.m_attributes = metadata.m_attributes;  // the same bits (sys/fs.hpp, fs/node.hpp)
+    out.m_has_times = metadata.m_modified.m_year != 0 || metadata.m_created.m_year != 0;
+    out.m_created = to_sys(metadata.m_created);
+    out.m_modified = to_sys(metadata.m_modified);
+    out.m_accessed = to_sys(metadata.m_accessed);
+    const fs::FileSystem* const holder = fs::file_system_of(absolute);
+    out.m_read_only =
+        fs::policy_of(absolute).m_read_only || (holder != nullptr && holder->read_only());
+    copy_string(holder != nullptr ? holder->type_name() : lib::StringView{"ramfs"}, out.m_fs_type);
     return Status::kOk;
 }
 
@@ -342,6 +408,10 @@ Status truncate(lib::StringView path, uint64_t length) {
     if (node->type() == fs::NodeType::kDirectory) {
         return Status::kIsDirectory;
     }
+    if (const fs::Status allowed = fs::access(last_resolved(), *node, fs::Access::kWrite);
+        allowed != fs::Status::kOk) {
+        return from_fs(allowed);
+    }
     return from_fs(node->truncate(length));
 }
 
@@ -405,6 +475,51 @@ Status mount_info(size_t index, MountInfo& out) {
         out.m_used_bytes = usage.m_total_bytes - usage.m_free_bytes;
     }
     return Status::kOk;
+}
+
+// ---- ROADMAP 9.5 --------------------------------------------------------------------------
+
+Status rename(lib::StringView from, lib::StringView to) {
+    const fs::VfsGuard guard;
+    if (!fs::mounted()) {
+        return Status::kNotReady;
+    }
+    lib::StringView source;
+    lib::StringView target;
+    if (const Status status = resolve(from, source); status != Status::kOk) {
+        return status;
+    }
+    if (const Status status = resolve_into(to, resolved_target, target); status != Status::kOk) {
+        return status;
+    }
+    // The current directory is a path: moving it, or a directory above it,
+    // would leave it naming nothing.
+    if (holds_current(source)) {
+        return Status::kBusy;
+    }
+    return from_fs(fs::rename(source, target));
+}
+
+Status set_attributes(lib::StringView path, uint32_t attributes) {
+    const fs::VfsGuard guard;
+    if (!fs::mounted()) {
+        return Status::kNotReady;
+    }
+    if ((attributes & ~(kAttrReadOnly | kAttrHidden | kAttrSystem | kAttrArchive)) != 0) {
+        return Status::kInvalidArgument;
+    }
+    lib::StringView absolute;
+    if (const Status status = resolve(path, absolute); status != Status::kOk) {
+        return status;
+    }
+    return from_fs(fs::set_attributes(absolute, attributes));
+}
+
+Status sync(uint32_t flags) {
+    if ((flags & ~kSyncInvalidate) != 0) {
+        return Status::kInvalidArgument;
+    }
+    return from_fs(fs::sync_all((flags & kSyncInvalidate) != 0));
 }
 
 }  // namespace valk::sys

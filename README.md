@@ -34,6 +34,7 @@ Version **0.1.0**, the result of a seven-day prototype sprint
 | Phase 9.2: ATA/IDE PIO driver (legacy primary and secondary channels, IDENTIFY DEVICE, LBA28 PIO reads and writes with bounded waits, FLUSH CACHE, read-only disks, a lock per channel; disks registered as `ata0`…), a persistent development disk for QEMU (`make disk`, `make run-disk`), shell commands `lsblk` and `readsec`, demo behind `atademo` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-13. **Demonstrated** 2026-12-13 in QEMU with the Phase 9.2 development ISO and the development disk (below): 48 of 48 checks in each boot with the disk, writes found intact by the next boot, read-only mode and a boot without a disk as expected; `lsblk` and `readsec` used in the shell. Seen only with QEMU's emulated IDE disk as primary master. Not exercised: slave and secondary-channel disks, timeouts, real hardware, the boot and compile-time test suites, UEFI. Design: [ARCHITECTURE.md §7](docs/ARCHITECTURE.md) |
 | Phase 9.3: storage I/O manager (multi-sector and byte-range reads and writes, all arguments checked before any I/O, one sleeping lock per disk shared by its partitions, counters and error records), MBR partition tables (constexpr parser; primary partitions registered as block devices `ata0p1`…, with partition-relative I/O), a partitioned development disk (`make part-disk`, `make run-part-disk`), shell commands `disks`, `partitions`, `diskinfo` and `readsector`, demo behind `iodemo` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-14. **Demonstrated** 2026-12-14 in QEMU with the Phase 9.3 development ISO (below): 93 of 93 and 94 of 94 checks with the partitioned disk; 96 of 96 in both runs with a second disk as primary slave; each of five runs found the previous run's writes; 27 of 29 without a disk, where the two failed checks need a disk. The new shell commands were used. Seen only with QEMU's emulated IDE disks on the primary channel. Not exercised: logical partitions, GPT disks beyond detection, the secondary channel, real hardware, the boot and compile-time test suites, UEFI. Design: [ARCHITECTURE.md §7](docs/ARCHITECTURE.md) |
 | Phase 9.4: FAT32 file system (boot sector and BPB checks, FAT and cluster management with free-cluster tracking and checks against loops and bad or reserved links, 8.3 and long names, subdirectories, files over many clusters: create, read, write, append, truncate, delete), VFS mount points and a VFS lock, mount and unmount with detection (every FAT32 volume mounted on `/mnt/<device>` at boot), shell commands `write`, `rm`, `truncate`, `mount`, `umount` and `df`, a FAT32 development disk made by mtools (`make fat-disk`, `make run-fat-disk`), demo behind `fatdemo` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-14. **Demonstrated** 2026-12-14 in QEMU with the Phase 9.4 development ISO (below): 130 of 130 checks on the fresh disk, then 133 of 133 in each of four more runs, each finding the previous run's files; nothing mounted without a disk; the new shell commands used; mtools on the host read back what the kernel wrote; the 8.6 and 9.3 demonstrations still pass. Seen only with QEMU's emulated IDE disk as primary master. Not exercised: other sector and cluster sizes, a volume reaching 4 GiB files or full directories, failing devices, the boot and compile-time test suites, UEFI. Design: [ARCHITECTURE.md §8](docs/ARCHITECTURE.md) |
+| Phase 9.5: FAT32 file system services: metadata (attributes, creation, modification and access times; `stat`, `ls -l`), rename and move of files and directories (`mv`), access control (read-only and read-write mount policies, FAT's read-only attribute, `attrib`; no invented Unix permissions), directory management (lookup through cached entries, `rmdir`, `rm -r`, `mkdir -p`), a bounded sector cache with explicit invalidation (`sync`, `sync -i`), service calls `rename`, `set_attributes`, `sync` and a richer `stat` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-15. **Demonstrated in one QEMU session only** (one boot, 2026-12-14) with the Phase 9.5 development image on a copy of the FAT32 disk: the new commands and the refusals listed below; mtools read the result back. **Implemented but not demonstrated**: listed below, among them `rm -r` of a directory with contents, renames in the ramfs, of open files and in case only, and cache replacement. Not run: the boot and compile-time test suites, UEFI. Design: [ARCHITECTURE.md §8](docs/ARCHITECTURE.md) |
 
 "Not run" and "not verified" are literal: the boot test suite (`make test`), a
 UEFI boot and the systematic checks of Days 3–8 are in the verification backlog
@@ -191,6 +192,88 @@ boots "VALKRYIE OS (ELF demo)" (`elfdemo`) by default. Three boots in QEMU
   shell kept running (`uptime`, `ps`, `ls /bin`).
 
 Evidence: [docs/ROADMAP.md](docs/ROADMAP.md), task 8.6.
+
+### FAT32 file system services (Phase 9.5 development image, after 0.1.0)
+
+Phase 9.5 extends the Phase 9.4 FAT32 file system into a more complete
+storage service. The block layer, the ATA driver and the storage I/O manager
+are unchanged.
+
+- **Metadata.** `stat` and `ls -l` show a file's size, attributes and
+  creation, modification and access times, as FAT keeps them; ramfs keeps no
+  times. Writes and truncation update the modification time and keep the
+  creation time and attributes. Rename keeps everything.
+- **Rename and move** (`mv`, `sys::rename()`). Files and directories can be
+  renamed in place, moved between directories of one volume, or both. A moved
+  directory's `..` is updated, long names are written again for the new
+  name, and open files stay open.
+  - Refused: a directory moved into itself, a move between two file systems
+    (nothing is copied), an existing target, a mount point, and the current
+    directory.
+- **Access control** (`include/fs/access.hpp`). One rule, asked by every
+  changing VFS call: a read-only mount refuses every change, and FAT's
+  read-only attribute refuses writes, truncation and removal (but not
+  renaming). There are no owners, groups or Unix permission bits: FAT has
+  none, and VALKRYIE does not pretend otherwise. `attrib` shows and changes
+  the read-only, hidden, system and archive attributes.
+- **Directories.** Lookups ask the directory's cached entries before they scan
+  the disk. `rmdir` removes empty directories only, `rm -r` removes a tree,
+  and `mkdir -p` creates the missing parents.
+- **Sector cache** (`include/fs/sector_cache.hpp`). 32 KiB per mounted volume,
+  least-recently-used replacement. It holds the FAT (written back on commit,
+  to both FAT copies) and the directories (written through). File data
+  bypasses it, and every data write invalidates the cached sectors it covers.
+  `sync` writes every volume out; `sync -i` also drops the caches.
+
+The list above is what is implemented. What was seen working is narrower.
+
+**Demonstrated**, in one QEMU session (a single boot on 2026-12-14, BIOS,
+`qemu64`) on a copy of the FAT32 development disk. The shell showed:
+
+- `ls -l` and `stat` on the files mtools wrote, with their times;
+- `mkdir -p`, `write`, then `mv` of the new file into a subdirectory under a
+  long name, with the same creation time afterwards;
+- a directory moved up a level, another renamed;
+- `mv` of a directory into itself refused (`invalid argument`), and of a ramfs
+  file onto the FAT32 volume refused (`cannot move between file systems`);
+- `attrib +r`: then `write -a` and `rm` were refused (`permission denied`),
+  `mv` worked, and `attrib` still showed the bit;
+- a read-only mount refusing `write` and `mv` (`read-only file system`), with
+  `stat` reporting it;
+- `rmdir` refusing a non-empty directory and a file, then `rm -r` and
+  `rmdir` each removing a directory that was empty by then;
+- `sync -i` logging each volume's cache counters (on the first volume 532
+  hits, 11 misses).
+
+mtools then read the disk on the host: the renamed directory and the moved
+file with their long names, the read-only and archive attributes, the file's
+contents, identical FAT copies, a free-cluster count that agrees with
+FSInfo's, and unchanged sectors outside the volumes. Screendumps and logs are
+in `build/dev/phase9.5/`. The final development ISO there
+(`valkryie-phase9.5-dev.iso`, local only, not a release) was built after the
+session and was not booted itself; its kernel differs from the demonstrated
+one (`session-image/`) in debug information only.
+
+**Implemented, not demonstrated:**
+
+- `rm -r` of a directory that still has contents;
+- renaming inside the in-memory root, renaming an open file, a case-only
+  rename;
+- the refusals for an existing target, a mount point and the current
+  directory;
+- the content of a moved directory's `..` entry (written, not inspected);
+- a later write to an existing file keeping its creation time;
+- truncating a read-only file, clearing an attribute, the hidden and system
+  attributes, and creating, removing or changing attributes on a read-only
+  mount;
+- cache replacement (the session used at most 11 of 64 slots) and `sync`
+  without `-i`;
+- a second boot that finds the changes again (only mtools on the host read
+  them back).
+
+No test suite was run.
+
+Evidence: [docs/ROADMAP.md](docs/ROADMAP.md), task 9.5; [CHANGELOG.md](CHANGELOG.md).
 
 ### FAT32 file system demonstration (Phase 9.4 development image, after 0.1.0)
 
@@ -499,9 +582,9 @@ Evidence: [docs/ROADMAP.md](docs/ROADMAP.md), task 9.1.
 | Memory | Bitmap frame allocator (RAM below 4 GiB), kernel page tables with a 4 GiB direct map and per-section permissions (NX, W^X), kernel heap |
 | Threads | Kernel threads, preemptive round-robin scheduler (10 ms), sleeping, wait queues with timeouts |
 | Drivers | Serial COM1 (kernel log), VGA text, linear framebuffer, PS/2 keyboard and mouse, CMOS RTC, reboot and power off, ATA/IDE disks (polled PIO, LBA28; Phase 9.2) |
-| Files | VFS with an in-memory filesystem, filled at boot from an initrd (USTAR); mount points, and FAT32 volumes on disk partitions mounted on `/mnt/<device>` at boot (Phase 9.4) |
-| Storage | Block device interface with checked sector requests, a device registry, RAM disks, volumes for future disk file systems (Phase 9.1); ATA/IDE disks as block devices `ata0`…, found at boot (Phase 9.2); a storage I/O manager (multi-sector and byte-range transfers, a lock per disk) and MBR primary partitions as block devices `ata0p1`… (Phase 9.3); FAT32 on a partition or a whole disk: 8.3 and long names, subdirectories, files over many clusters, create, read, write, append, truncate, remove, mount and unmount, read-only mounts (Phase 9.4) |
-| Shell | Line editing and history; `help`, `clear`, `echo`, `version`, `meminfo`, `uptime`, `date`, `cpuinfo`, `ps`, `programs`, `run`, `sleep`, `ls`, `cat`, `pwd`, `cd`, `mkdir`, `touch`, `write`, `rm`, `truncate`, `mount`, `umount`, `df`, `lsblk`, `readsec`, `disks`, `partitions`, `diskinfo`, `readsector`, `reboot`, `shutdown` |
+| Files | VFS with an in-memory filesystem, filled at boot from an initrd (USTAR); mount points, and FAT32 volumes on disk partitions mounted on `/mnt/<device>` at boot (Phase 9.4); metadata, rename and move, read-only mount policies and attributes, a sector cache (Phase 9.5) |
+| Storage | Block device interface with checked sector requests, a device registry, RAM disks, volumes for future disk file systems (Phase 9.1); ATA/IDE disks as block devices `ata0`…, found at boot (Phase 9.2); a storage I/O manager (multi-sector and byte-range transfers, a lock per disk) and MBR primary partitions as block devices `ata0p1`… (Phase 9.3); FAT32 on a partition or a whole disk: 8.3 and long names, subdirectories, files over many clusters, create, read, write, append, truncate, remove, mount and unmount, read-only mounts (Phase 9.4); timestamps and attributes, rename and move, a bounded sector cache (Phase 9.5) |
+| Shell | Line editing and history; `help`, `clear`, `echo`, `version`, `meminfo`, `uptime`, `date`, `cpuinfo`, `ps`, `programs`, `run`, `sleep`, `ls`, `cat`, `pwd`, `cd`, `mkdir`, `touch`, `write`, `rm [-r]`, `truncate`, `mv`, `stat`, `attrib`, `rmdir`, `mkdir -p`, `ls -l`, `mount`, `umount`, `df`, `sync`, `lsblk`, `readsec`, `disks`, `partitions`, `diskinfo`, `readsector`, `reboot`, `shutdown` |
 | Desktop | Double-buffered compositor with dirty rectangles; window manager (move, resize, minimize, maximize, close, focus, Alt+Tab); wallpaper, icons, taskbar with clock and CPU/RAM use, start menu; resizable terminal window with a blinking cursor; System Monitor and About applications |
 
 The shell and the applications use only a system service API
@@ -601,7 +684,8 @@ header, and there only through the file system.
   not verified. Of Phase 8, only the ring 3 (8.4), system call (8.5A),
   user library (8.5B) and ELF loader (8.6) demonstration paths have been
   exercised, and of Phase 9 the block device (9.1), ATA disk (9.2),
-  storage I/O and partition (9.3) and FAT32 (9.4) demonstrations (see Status).
+  storage I/O and partition (9.3) and FAT32 (9.4) demonstrations, and one
+  shell session of the FAT32 services (9.5) (see Status).
 - Seen in the Phase 8 demonstrations, not fixed: log lines from
   two threads can interleave in the middle of a line, and the shell redraws its
   input line and output at its first prompt's row, over messages printed after
@@ -647,15 +731,29 @@ header, and there only through the file system.
   - FAT32 only: FAT12, FAT16 and exFAT volumes are recognized as "not FAT32"
     and not mounted. The sector size must be the device's.
   - Names are ASCII. A long name with other characters, or over 63 characters
-    (the VFS limit), shows as its 8.3 short name. No renaming and no moving.
+    (the VFS limit), shows as its 8.3 short name.
+  - Rename and move (Phase 9.5) work within one volume only: no copy between
+    file systems, and no rename replaces an existing entry. A crash between
+    writing the new entry and deleting the old one leaves both (as with other
+    FAT implementations). `mv` of a path onto itself reports success even if
+    the path does not exist.
+  - `rm -r` does not stop at mount points: `rm -r /mnt` would delete the
+    first mounted volume's files before it fails on the mount point itself.
   - A file's cluster chain must be exactly as long as its size. Anything else,
     including the lost clusters a crash can leave, is reported as corrupt, and
     such a file is neither read nor freed. There is no fsck and no journal.
-  - Write-through, with no block cache: every change ends with the FAT, FSInfo
-    and a FLUSH CACHE, so a long series of small writes is slow over PIO.
-  - Directories list in on-disk order, not sorted. Timestamps are written, but
-    no command shows them. Attributes other than directory and archive are
-    kept but not used. The "dirty volume" flag in FAT[1] is not maintained.
+  - Every change still ends with the FAT, FSInfo and a FLUSH CACHE. The
+    sector cache (Phase 9.5) holds metadata only (32 KiB per volume); file
+    data is never cached, so many small writes remain slow over PIO. The cache
+    belongs to the file system, not the disk: raw sector writes to a mounted
+    volume are not seen until `sync -i`.
+  - Directories list in on-disk order, not sorted. Times have FAT's
+    resolution: 2 seconds for modification, 10 ms for creation, a day for
+    access. Reading does not update the access date. The "dirty volume" flag
+    in FAT[1] is not maintained.
+  - Permissions are FAT's read-only attribute and the mount's policy, nothing
+    more: no users, owners or mode bits. The hidden and system attributes are
+    kept and shown but change nothing.
   - The node cache grows with every file visited until unmount.
   - The file services are one global table of 16 handles and one current
     directory, shared by all callers. No system call reaches files.
@@ -699,6 +797,7 @@ VALKRYIE/
 │                    make-fat-disk.sh
 ├── tests/           compile-time tests, QEMU boot tests
 ├── docs/            ARCHITECTURE, ROADMAP, ENVIRONMENT, RELEASE, DEMO
+├── CHANGELOG.md
 ├── Makefile
 └── CLAUDE.md        engineering rules for Claude Code
 ```
@@ -711,6 +810,7 @@ VALKRYIE/
 - [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md): tools and versions.
 - [docs/RELEASE.md](docs/RELEASE.md): release build and image layout.
 - [docs/DEMO.md](docs/DEMO.md): demonstration script.
+- [CHANGELOG.md](CHANGELOG.md): notable changes, newest first.
 
 ## Future objectives
 

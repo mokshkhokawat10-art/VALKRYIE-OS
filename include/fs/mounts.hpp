@@ -66,6 +66,11 @@ inline constexpr uint32_t kMountCreatePath = 1u << 1;
 [[nodiscard]] bool device_mount_point(lib::StringView device, char (&path)[kMaxPath + 1],
                                       size_t& length);
 
+// Writes out every mounted file system (FileSystem::sync()); with
+// `invalidate`, also drops their caches (FileSystem::invalidate_caches()).
+// The first failure is returned, after the others were tried. ROADMAP 9.5.
+[[nodiscard]] Status sync_all(bool invalidate);
+
 // At boot, after the partition scan and the root file system: creates
 // /mnt and mounts every FAT32 volume of a registered device on
 // /mnt/<device>, logging each one. Returns how many it mounted.
