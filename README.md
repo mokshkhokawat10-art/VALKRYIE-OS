@@ -17,6 +17,17 @@ full-screen text shell.
 Version **0.1.0**, the result of a seven-day prototype sprint
 ([docs/ROADMAP.md](docs/ROADMAP.md)), on branch `x86_64-migration`.
 
+Where the project stands on 2026-12-16. None of these states means "tested":
+
+| State | What it covers |
+|---|---|
+| **Implemented**: written, builds with zero warnings, committed | Day 1 to Phase 9.6 and the stabilization pass after it, except the tasks under "Not started" |
+| **Demonstrated in QEMU**: seen working, on BIOS only | The boot to the desktop with the shell and the System Monitor (0.1.0); ring 3, system calls, the user library, the ELF loader (8.4–8.6); RAM disks, ATA disks, storage I/O and partitions, FAT32 and its services, files from ring 3 (9.1–9.6); five of the ten stabilization fixes, in part or whole |
+| **Implemented, not yet demonstrated** | **UEFI boot**; the VGA text console as a fallback when GRUB grants no framebuffer; most window operations of the desktop; the failure paths listed per phase in the roadmap's backlogs; real hardware. The boot tests and the full compile-only checks have not been run on the current kernel |
+| **Not started** | Roadmap tasks 1.8 (editor configuration), 2.8 and 4.7 (host unit tests), all P1; Phase 9.7 and later, which have no scope yet |
+
+By stage:
+
 | Stage | State |
 |---|---|
 | Day 1: first bootable 32-bit kernel; x86_64 migration (X.1) | Done and tested |
@@ -25,7 +36,7 @@ Version **0.1.0**, the result of a seven-day prototype sprint
 | Release image 0.1.0 | Generated 2026-12-12 from `1a85eed`, built for BIOS and UEFI (both El Torito boot entries present). **Booted on BIOS** in QEMU 2026-12-12 into the graphical desktop, where the shell and the System Monitor were explored interactively. **UEFI boot not demonstrated yet**. Not published |
 | Phase 8.1: process control block and process manager | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-12. Exercised only as far as the ring 3 demonstration goes (it creates and runs two processes); not verified otherwise |
 | Phase 8.2: private process address spaces, CR3 switching | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-12. Exercised by the ring 3 demonstration: each program ran on its own PML4; not verified otherwise |
-| Phase 8.3: process lifecycle (exit, terminate, wait, zombies, orphans, cleanup) | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-12. Exercised: ending a process with an exit code (the `exit` call and a fault). Not exercised: `terminate()`, `wait()`, zombies, orphans |
+| Phase 8.3: process lifecycle (exit, terminate, wait, zombies, orphans, cleanup) | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-12. Exercised: ending a process with an exit code (the `exit` call and a fault). Not exercised then: `terminate()` (since exercised by the 9.6 demonstration), `wait()`, zombies, orphans |
 | Phase 8.4: ring 3 foundation (TSS RSP0, user context, `iretq` entry, user faults, `int 0x80` gate with `exit`, demo behind `ring3demo`) | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-12. **Ring 3 demonstration exercised** 2026-12-12 in QEMU with the Phase 8.4 development ISO (below). Not exercised: timer preemption in ring 3, `terminate()`, other user faults |
 | Phase 8.5A: kernel system-call infrastructure (dispatcher; `exit`, `write`, `getpid`, `yield`, `uptime`, `get_process_info`; checked user-memory copies; `SYSCALL`/`SYSRET` beside `int 0x80`) | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-13. **Demonstrated** 2026-12-13 in QEMU with the Phase 8.5A development ISO (below): eight ring-3 programs used every call through `SYSCALL` and `int 0x80`, and unknown numbers and invalid pointers were refused. Not exercised: the boot and compile-time test suites, `SYSCALL` on a CPU without it, multi-threaded `exit`. Design: [ARCHITECTURE.md §9](docs/ARCHITECTURE.md) |
 | Phase 8.5B: user-space system-call library (C++ wrappers, `Result`/`Error`, process information, `print`/`println`, start-up and exit runtime, separate user build) and eight C++ applications, demo behind `userlibdemo` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-13. **Demonstrated** 2026-12-13 in QEMU with the Phase 8.5B development ISO (below): all eight applications ended as expected, every call through the library. Not exercised: the boot and compile-time test suites, the library's rarer error paths, UEFI. Design: [ARCHITECTURE.md §9](docs/ARCHITECTURE.md) |
@@ -36,6 +47,7 @@ Version **0.1.0**, the result of a seven-day prototype sprint
 | Phase 9.4: FAT32 file system (boot sector and BPB checks, FAT and cluster management with free-cluster tracking and checks against loops and bad or reserved links, 8.3 and long names, subdirectories, files over many clusters: create, read, write, append, truncate, delete), VFS mount points and a VFS lock, mount and unmount with detection (every FAT32 volume mounted on `/mnt/<device>` at boot), shell commands `write`, `rm`, `truncate`, `mount`, `umount` and `df`, a FAT32 development disk made by mtools (`make fat-disk`, `make run-fat-disk`), demo behind `fatdemo` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-14. **Demonstrated** 2026-12-14 in QEMU with the Phase 9.4 development ISO (below): 130 of 130 checks on the fresh disk, then 133 of 133 in each of four more runs, each finding the previous run's files; nothing mounted without a disk; the new shell commands used; mtools on the host read back what the kernel wrote; the 8.6 and 9.3 demonstrations still pass. Seen only with QEMU's emulated IDE disk as primary master. Not exercised: other sector and cluster sizes, a volume reaching 4 GiB files or full directories, failing devices, the boot and compile-time test suites, UEFI. Design: [ARCHITECTURE.md §8](docs/ARCHITECTURE.md) |
 | Phase 9.5: FAT32 file system services: metadata (attributes, creation, modification and access times; `stat`, `ls -l`), rename and move of files and directories (`mv`), access control (read-only and read-write mount policies, FAT's read-only attribute, `attrib`; no invented Unix permissions), directory management (lookup through cached entries, `rmdir`, `rm -r`, `mkdir -p`), a bounded sector cache with explicit invalidation (`sync`, `sync -i`), service calls `rename`, `set_attributes`, `sync` and a richer `stat` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-15. **Demonstrated in one QEMU session only** (one boot, 2026-12-14) with the Phase 9.5 development image on a copy of the FAT32 disk: the new commands and the refusals listed below; mtools read the result back. **Implemented but not demonstrated**: listed below, among them `rm -r` of a directory with contents, renames in the ramfs, of open files and in case only, and cache replacement. Not run: the boot and compile-time test suites, UEFI. Design: [ARCHITECTURE.md §8](docs/ARCHITECTURE.md) |
 | Phase 9.6: file system reliability (recursive removal stops at mount points, moving a missing path reports it, directory moves undone or stopped safely when the disk refuses a write) and user-space file access: system calls `open`, `read`, `write`, `close` and `stat`, file descriptors per process, closed when the process ends, and the user library's wrappers; demo behind `filedemo` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-15. **Demonstrated** 2026-12-15 in QEMU (BIOS) on copies of the FAT32 disk: 7 of 7 checks in each of two boots, the shell fixes, and directory moves with injected disk errors (below). Not run: the boot and compile-time test suites, UEFI. Design: [ARCHITECTURE.md §6, §8, §9](docs/ARCHITECTURE.md) |
+| Stabilization pass before Phase 9.7: FAT32 error handling, ramfs, file services, shell, outdated test expectations | Implemented 2026-12-16; builds with zero warnings. **Demonstrated in part** 2026-12-16 in one QEMU boot (BIOS) with injected disk errors (below). The updated boot tests have not been run; UEFI not demonstrated |
 
 "Not run" and "not verified" are literal: the boot test suite (`make test`), a
 UEFI boot and the systematic checks of Days 3–8 are in the verification backlog
@@ -193,6 +205,43 @@ boots "VALKRYIE OS (ELF demo)" (`elfdemo`) by default. Three boots in QEMU
   shell kept running (`uptime`, `ps`, `ls /bin`).
 
 Evidence: [docs/ROADMAP.md](docs/ROADMAP.md), task 8.6.
+
+### Stabilization pass (2026-12-16, after Phase 9.6)
+
+A review of the file system, storage I/O, memory, process and system-call code
+before Phase 9.7, with no new features. The device drivers (ATA included) and the
+desktop were not part of it. It found ten defects, all by reading the code, and
+fixed them:
+
+- **FAT32:** a truncation or a write that the disk refuses half-way no longer
+  leaves the file in memory at odds with its clusters on the disk; an entry
+  write reported as failed is read back before anything is undone; a cluster
+  that could not be linked is freed again; a directory cut short by a read
+  error is counted again; a completely full directory is accepted.
+- **ramfs:** removing a file frees its contents.
+- **File services:** the current directory is recognized under another spelling
+  (case or 8.3 alias), so it cannot be removed, moved or unmounted that way.
+- **Shell:** `ls` reports a directory it cannot read instead of calling it
+  empty, and a path that grows too long is refused instead of cut short.
+
+The compile-time tests and the boot tests still expected addresses and log lines
+from before the direct map (3.2) and the framebuffer console (3.4). They now
+expect today's.
+
+**Seen in one boot** (BIOS, `qemu64`, text console, a copy of the FAT32 disk on
+which QEMU refused two chosen writes and every read of one sector):
+
+- A `write` over a 3040-byte file failed with an I/O error and left the file as
+  it was; appending to it and truncating it then worked.
+- The first write to an empty file failed and left it empty; the next succeeded.
+- `ls` of the unreadable directory said `I/O error`.
+- `rmdir` and `mv` of the current directory under another case were refused.
+- Ordinary commands on the ramfs and the FAT32 volume worked, and a checker on
+  the host found the volume consistent afterwards.
+
+**Not demonstrated:** the other fixes and branches, listed in
+[docs/ROADMAP.md](docs/ROADMAP.md). The old kernel was not booted to reproduce
+the defects. `make test` and the full `make check-*` targets were not run.
 
 ### User-space file access (Phase 9.6 development image, after 0.1.0)
 
@@ -647,8 +696,8 @@ Evidence: [docs/ROADMAP.md](docs/ROADMAP.md), task 9.1.
 | Desktop | Double-buffered compositor with dirty rectangles; window manager (move, resize, minimize, maximize, close, focus, Alt+Tab); wallpaper, icons, taskbar with clock and CPU/RAM use, start menu; resizable terminal window with a blinking cursor; System Monitor and About applications |
 
 The shell and the applications use only a system service API
-(`include/sys/`) shaped like future system calls, though everything runs in ring 0
-for now ([docs/ARCHITECTURE.md §9](docs/ARCHITECTURE.md)).
+(`include/sys/`) shaped like system calls, though they still run in ring 0
+([docs/ARCHITECTURE.md §9](docs/ARCHITECTURE.md)).
 
 ## Boot requirements
 
@@ -746,8 +795,8 @@ a few files of their own on `/mnt/ata0p1`.
   user library (8.5B) and ELF loader (8.6) demonstration paths have been
   exercised, and of Phase 9 the block device (9.1), ATA disk (9.2),
   storage I/O and partition (9.3), FAT32 (9.4) and user file (9.6)
-  demonstrations, and shell sessions of the FAT32 services (9.5, 9.6) (see
-  Status).
+  demonstrations, and shell sessions of the FAT32 services (9.5, 9.6, the
+  stabilization pass) (see Status).
 - Seen in the Phase 8 demonstrations, not fixed: log lines from
   two threads can interleave in the middle of a line, and the shell redraws its
   input line and output at its first prompt's row, over messages printed after
@@ -821,6 +870,12 @@ a few files of their own on `/mnt/ata0p1`.
     more: no users, owners or mode bits. The hidden and system attributes are
     kept and shown but change nothing.
   - The node cache grows with every file visited until unmount.
+  - A mount point inside a FAT32 volume is recognized only under the spelling it
+    was mounted with. Another case or the 8.3 alias of the name reaches the
+    directory underneath.
+  - If the disk refuses a write and also its undoing, a file can keep clusters
+    beyond its size. Its next write uses them, but after a remount the file
+    counts as corrupt (see the cluster chain rule above).
   - 16 open files per process (Phase 9.6). The current directory is still one
     for the kernel's services, the shell's.
 - RAM and framebuffers above 4 GiB are not used; the kernel is fixed at 1 MiB
@@ -880,10 +935,10 @@ VALKRYIE/
 
 ## Future objectives
 
-Ring-3 processes with system calls and an ELF loader, per-process address spaces,
-persistent storage beyond FAT32 (a file system check, a block cache; AHCI and
-VirtIO drivers after PCI enumeration), more system calls (directories, starting
-programs), APIC and SMP, and eventually networking.
+None of these has been started: the shell and the applications in ring 3, more
+system calls (directories, starting programs), storage beyond today's FAT32 (a file
+system check, a block cache; AHCI and VirtIO drivers after PCI enumeration), APIC
+and SMP, and eventually networking.
 
 ## License
 

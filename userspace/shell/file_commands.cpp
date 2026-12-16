@@ -21,15 +21,21 @@ constexpr uint32_t kMaxTreeDepth = 16;
 
 using Path = lib::FixedString<sys::kMaxPath>;
 
-// `name` inside the directory `directory`.
-Path join(lib::StringView directory, lib::StringView name) {
-    Path path;
-    path.append(directory);
-    if (directory.empty() || directory[directory.size() - 1] != '/') {
-        path.append("/");
+// `name` inside the directory `directory`. False if that is longer than a path
+// may be: a FixedString cuts what does not fit, and a path cut short would name
+// something else.
+[[nodiscard]] bool join(lib::StringView directory, lib::StringView name, Path& out) {
+    const bool separator = directory.empty() || directory[directory.size() - 1] != '/';
+    if (directory.size() + (separator ? 1 : 0) + name.size() > sys::kMaxPath) {
+        return false;
     }
-    path.append(name);
-    return path;
+    out.clear();
+    out.append(directory);
+    if (separator) {
+        out.append("/");
+    }
+    out.append(name);
+    return true;
 }
 
 // The last component of a path ("a/b/" gives "b").
@@ -136,16 +142,25 @@ void list(lib::StringView path, bool with_heading, bool long_format) {
     }
     sys::DirEntry entry;
     size_t count = 0;
-    while (sys::read_dir(handle, count, entry) == sys::Status::kOk) {
+    sys::Status listed = sys::read_dir(handle, count, entry);
+    while (listed == sys::Status::kOk) {
         if (long_format) {
             const lib::StringView name{entry.m_name};
-            print_long(join(path, name).view(), name);
+            Path full;
+            if (join(path, name, full)) {
+                print_long(full.view(), name);
+            } else {
+                report("ls", name, sys::Status::kNameTooLong);
+            }
         } else {
             print_entry(entry);
         }
         ++count;
+        listed = sys::read_dir(handle, count, entry);
     }
-    if (count == 0) {
+    if (listed != sys::Status::kNotFound) {
+        report("ls", path, listed);  // an error, not the end of the directory
+    } else if (count == 0) {
         sys::print("(empty)\n");
     }
     static_cast<void>(sys::close(handle));
@@ -214,7 +229,13 @@ bool remove_tree(lib::StringView path, uint32_t depth) {
                 report("rm", path, listed);
                 return false;
             }
-            if (!remove_tree(join(path, lib::StringView{entry.m_name}).view(), depth - 1)) {
+            const lib::StringView name{entry.m_name};
+            Path inside;
+            if (!join(path, name, inside)) {
+                report("rm", name, sys::Status::kNameTooLong);
+                return false;
+            }
+            if (!remove_tree(inside.view(), depth - 1)) {
                 return false;
             }
         }
@@ -411,14 +432,17 @@ void run_mv(const Arguments& args) {
     }
     const lib::StringView source = args[1];
     // Into an existing directory under the same name, as in Unix.
-    Path target;
+    lib::StringView target = args[2];
+    Path inside;
     sys::FileStat info;
-    if (sys::stat(args[2], info) == sys::Status::kOk && info.m_type == sys::FileType::kDirectory) {
-        target = join(args[2], base_name(source));
-    } else {
-        target.append(args[2]);
+    if (sys::stat(target, info) == sys::Status::kOk && info.m_type == sys::FileType::kDirectory) {
+        if (!join(target, base_name(source), inside)) {
+            report("mv", target, sys::Status::kNameTooLong);
+            return;
+        }
+        target = inside.view();
     }
-    if (const sys::Status status = sys::rename(source, target.view()); status != sys::Status::kOk) {
+    if (const sys::Status status = sys::rename(source, target); status != sys::Status::kOk) {
         report("mv", source, status);
     }
 }

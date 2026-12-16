@@ -352,6 +352,10 @@ Status Volume::allocate_chain(uint32_t previous, uint32_t count, bool zero, uint
         status = set_fat_entry(candidate, kEndOfChain);
         if (status == Status::kOk && tail != kNoCluster) {
             status = set_fat_entry(tail, candidate);
+            if (status != Status::kOk) {
+                // Not linked, so not among the clusters given back below.
+                static_cast<void>(set_fat_entry(candidate, kFreeCluster));
+            }
         }
         if (status != Status::kOk) {
             break;
@@ -504,7 +508,18 @@ Status Volume::write_entry(uint64_t lba, uint32_t offset, const uint8_t (&entry)
         return status;
     }
     memcpy(sector + offset, entry, kEntryBytes);
-    return m_cache.write_through(lba);
+    const Status status = m_cache.write_through(lba);
+    if (status != Status::kOk) {
+        // Reported as failed, but stored or not? The disk decides, as in
+        // delete_slots() (the cache has dropped the sector): callers that undo
+        // a change must not undo one that happened.
+        uint8_t stored[kEntryBytes] = {};
+        if (read_entry(lba, offset, stored) == Status::kOk &&
+            memcmp(stored, entry, kEntryBytes) == 0) {
+            return Status::kOk;
+        }
+    }
+    return status;
 }
 
 Status Volume::write_slot(uint32_t directory, uint32_t slot, lib::Span<const uint8_t> entry) {
@@ -617,9 +632,6 @@ Status Volume::scan(uint32_t directory, ScanPosition& position, Entry& out) {
 
     for (;;) {
         const uint32_t slot = position.m_slot;
-        if (slot >= kMaxDirectoryEntries) {
-            return corrupt("directory beyond 65536 entries", cluster, Link::kNext);
-        }
         const uint32_t index = slot >> entries_shift;
         while (cluster_index < index) {
             uint32_t next = 0;
@@ -637,6 +649,11 @@ Status Volume::scan(uint32_t directory, ScanPosition& position, Entry& out) {
             }
             cluster = next;
             ++cluster_index;
+        }
+        // After the chain's end was looked for: a directory may have exactly
+        // kMaxDirectoryEntries slots and no end mark.
+        if (slot >= kMaxDirectoryEntries) {
+            return corrupt("directory beyond 65536 entries", cluster, Link::kNext);
         }
         const uint32_t within = (slot << 5) & (m_boot.cluster_bytes() - 1);
         const uint64_t lba = cluster_sector(m_boot, cluster) + (within >> m_boot.m_sector_shift);

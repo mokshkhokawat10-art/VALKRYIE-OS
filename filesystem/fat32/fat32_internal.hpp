@@ -260,6 +260,8 @@ public:
                                      const uint8_t (&bytes)[kEntryBytes]);
     // The short entry at (lba, offset), read into `out`.
     [[nodiscard]] Status read_entry(uint64_t lba, uint32_t offset, uint8_t (&out)[kEntryBytes]);
+    // Writes it through to the disk. A write the device reports as failed is
+    // read back: kOk if the disk holds `entry` all the same.
     [[nodiscard]] Status write_entry(uint64_t lba, uint32_t offset,
                                      const uint8_t (&entry)[kEntryBytes]);
     // Whether the directory has no entry but "." and "..".

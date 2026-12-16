@@ -171,14 +171,35 @@ constinit char resolved_target[kMaxPath + 1] = {};
     return type == fs::NodeType::kDirectory ? FileType::kDirectory : FileType::kFile;
 }
 
-// Whether the normalized `path` is the current directory or above it.
+// Whether the normalized `path` is the current directory or above it: as text,
+// then as nodes, because FAT32 names ignore case and have short aliases, so a
+// path spelled otherwise can name the same directory.
 [[nodiscard]] bool holds_current(lib::StringView path) {
     if (path.size() == 1) {
         return true;
     }
     const lib::StringView here{current, current_length};
-    return here.size() >= path.size() && here.substr(0, path.size()) == path &&
-           (here.size() == path.size() || here[path.size()] == '/');
+    if (here.size() >= path.size() && here.substr(0, path.size()) == path &&
+        (here.size() == path.size() || here[path.size()] == '/')) {
+        return true;
+    }
+    fs::Node* node = nullptr;
+    if (fs::lookup(path, node) != fs::Status::kOk || node->type() != fs::NodeType::kDirectory) {
+        return false;
+    }
+    for (size_t end = 1; end <= here.size(); ++end) {
+        if (end != here.size() && here[end] != '/') {
+            continue;
+        }
+        fs::Node* above = nullptr;
+        if (fs::lookup(here.substr(0, end), above) != fs::Status::kOk) {
+            return false;
+        }
+        if (above == node) {
+            return true;
+        }
+    }
+    return false;
 }
 
 }  // namespace

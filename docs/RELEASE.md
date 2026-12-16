@@ -12,7 +12,7 @@ How a release image is made (ROADMAP 7.3), and the current release.
 | Kernel | `valkryie.elf`, SHA-256 `ab47837f66944b74726a746e6771a63c780651ca8c249b38bc1c704e3e785d3e` |
 | Firmware | BIOS and UEFI. The El Torito catalog (`xorriso -report_el_torito plain`) lists entry 1, BIOS, `/boot/grub/i386-pc/eltorito.img`, and entry 2, UEFI, `/efi.img` |
 | Tools | x86_64-elf-g++ 15.2.0, NASM 2.16.01, grub-mkrescue 2.12-1ubuntu7.3, xorriso 1.5.6, GNU tar 1.35 (from `BUILDINFO.txt`) |
-| Status | Generated, **not booted yet** on BIOS or UEFI; the boot tests have not been run; a second build to confirm reproducibility has not been made |
+| Status | Generated. Booted on BIOS in QEMU, 2026-12-12 (ROADMAP, Day 7); **UEFI boot not demonstrated**; the boot tests have not been run; a second build to confirm reproducibility has not been made |
 
 ## Development images (not releases)
 

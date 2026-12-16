@@ -135,9 +135,9 @@ void begin_exit(Process& process, ExitReason reason, int32_t exit_code) {
 // space is not loaded: none of its threads is left to run on it, and the
 // caller (the idle thread, a parent in wait() or collect(), spawn()) runs on
 // its own. Shared kernel mappings are not touched: destroy() frees only the
-// user half, and only the frames the space owns.
-// The user half is empty while there is no ring 3, so this is short enough
-// with interrupts off.
+// user half, and only the frames the space owns: a program's image (at most
+// exec::kMaxImagePages pages), its stack and their page tables. It runs with
+// interrupts off.
 void release(Process& process) {
     VALK_ASSERT(process.m_pid != kKernelPid, "proc: process 0 cannot be released");
     VALK_ASSERT(process.m_threads.total() == 0, "proc: a process released with threads");

@@ -27,37 +27,43 @@
 #         (make check-i686, check-x86_64) run before this script, and make test
 #         stops if they fail.
 #   1.5   The kernel defines the C runtime memory functions, and mem.cpp calls
-#         nothing; the serial log holds exactly the boot lines, in order, with
-#         CR LF (under -cpu qemu64 and qemu32); without a serial port the UART
-#         init fails and the boot still ends with status 33; a wrong magic goes
-#         through panic(), whose message ends the log, status 35; without the
-#         debug-exit device panic() halts the CPU with interrupts off.
-#   1.6   No driver translates addresses; the VGA driver gets the buffer at
-#         phys_to_virt(0xB8000), the address the log prints; after a normal boot
-#         the VGA text buffer holds exactly the serial log lines (banner and boot
-#         log), the rest of the screen is blank, the colours are the banner's,
-#         and the hardware cursor is on and follows the text; with the cursor
-#         set to the last row through GDB, the text scrolls up with its colours;
-#         without a serial port the screen still shows the banner and boot log;
-#         a wrong magic panics before the display is initialized. The serial log
-#         tests of 1.5 now expect the banner and the VGA line too. VGA memory is
-#         read through GDB, the CRTC cursor registers through the QEMU monitor's
-#         port I/O commands (`monitor o`, `monitor i`); a normal boot also saves
-#         a screenshot, build/test/<model>/vga-screen.png, for review.
+#         nothing; the serial log holds the boot log's lines, in order, with
+#         CR LF (since Days 2-9 every subsystem adds its own, most with addresses
+#         or sizes, so each one's line is required and others may stand between:
+#         check_boot_log); without a serial port the UART init fails and the boot
+#         still ends with status 33; a wrong magic goes through panic(), whose
+#         report (headline, place, registers: 2.4) ends the log, status 35;
+#         without the debug-exit device panic() halts the CPU with interrupts off.
+#   1.6   No driver translates addresses; a wrong magic panics before the
+#         display is initialized. On the VGA text console, which the kernel uses
+#         only when GRUB grants no framebuffer (3.4, 3.6): the VGA driver gets the
+#         buffer at phys_to_virt(0xB8000), the address the log prints; up to the
+#         memory map's summary, the VGA text buffer holds exactly the serial log
+#         lines, the rest of the screen is blank, the colours are the banner's
+#         and the warning's, and the hardware cursor is on and follows the text;
+#         with the cursor set to the last row through GDB, the text scrolls up
+#         with its colours; without a serial port the screen still shows the
+#         banner and the log. With a framebuffer these are reported as not
+#         applicable, never as passed. VGA memory is read through GDB, the CRTC
+#         cursor registers through the QEMU monitor's port I/O commands
+#         (`monitor o`, `monitor i`); the first of them also saves a screenshot,
+#         build/test/<model>/vga-screen.png, for review.
 #   1.7   The kernel and grub.cfg inside the ISO are byte-identical to the built
 #         kernel and boot/grub.cfg; the boot tests run under every model in
 #         TEST_CPUS (long mode present under qemu64, absent under qemu32); with
 #         `make run`'s configuration (the Makefile's QEMU_FLAGS: serial on stdio,
-#         no debug-exit device) stdout carries exactly the boot log, QEMU writes
-#         nothing to stderr, and a second after the last line QMP reports the VM
-#         as running (a triple fault would stop it without ending QEMU).
+#         no debug-exit device) stdout carries the boot log up to the shell's
+#         greeting, QEMU writes nothing to stderr, and a second after that line
+#         QMP reports the VM as running (a triple fault would stop it without
+#         ending QEMU).
 #   X.1   The kernel is an ELF64 executable whose entry _start is below 4 GiB;
 #         every segment is at its physical address (the bootstrap) or at
 #         physical + 0xFFFFFFFF80000000 (the kernel), all below 1 GiB, none
 #         writable and executable; the boot page tables and the boot stack lie
 #         in .boot.bss; the no-red-zone libgcc is linked. Under qemu64: at
 #         long_mode_entry the CPU is in long mode (CR0.PG, CR4.PAE, EFER.LME and
-#         LMA, CR3 = boot_pml4, 64-bit CS), exactly the 0-1 GiB identity and the
+#         LMA, CR3 = boot_pml4, 64-bit CS), exactly the 0-1 GiB identity, the
+#         0-4 GiB direct map at 0xFFFF800000000000 (3.2) and the
 #         0xFFFFFFFF80000000 alias are mapped, the code at kmain's link address
 #         equals the ELF, and EDI/ESI hold GRUB's EAX/EBX (X.1's halt in long
 #         mode is gone since X.2). Under qemu32: the bootstrap reports that
@@ -90,7 +96,9 @@ readonly KERNEL_LOAD_ADDR=0x100000
 # Bash arithmetic is 64-bit two's complement: the higher-half addresses are
 # negative, and sums and differences wrap modulo 2^64 like the CPU's.
 readonly KERNEL_VIRT_BASE=0xFFFFFFFF80000000   # linker/kernel.ld, boot/boot.inc
-readonly BOOT_MAP_LIMIT=0x40000000     # the boot mapping covers physical 0-1 GiB
+readonly BOOT_MAP_LIMIT=0x40000000     # the identity and kernel maps cover physical 0-1 GiB
+readonly DIRECT_MAP_BASE=0xFFFF800000000000    # boot/boot.inc, include/memory/phys_map.hpp
+readonly DIRECT_MAP_GIB=4              # boot/boot.inc: one boot page directory per GiB
 readonly PAGE_SIZE=4096
 readonly BOOT_STACK_SIZE=4096          # boot/entry32.asm
 readonly QEMU_RAM_MIB=256
@@ -105,12 +113,29 @@ readonly COM1_PORT=0x3f8
 
 # Serial log lines (extended regular expressions, kernel/core/kmain.cpp).
 readonly LOG_SERIAL_READY='serial: COM1 ready \(16550, 115200 8N1\)'
-readonly LOG_SERIAL_MISSING='serial: no UART at COM1, logging to VGA only'
-readonly LOG_VGA_READY='vga: 80x25 text, buffer at phys 0x000B8000, virt 0xFFFFFFFF800B8000'
+readonly LOG_SERIAL_MISSING='serial: no UART at COM1, logging to the screen only'
+# The console (3.4, 3.6): on the framebuffer GRUB granted, or on VGA text.
+readonly LOG_FB_READY='fb: [0-9]+x[0-9]+, 32 bpp, pitch [0-9]+, at phys 0x[0-9A-F]{8}, virt 0xFFFF8000[0-9A-F]{8}; console [0-9]+x[0-9]+'
+readonly LOG_FB_MISSING='WARN: fb: .*, console on VGA text'
+readonly LOG_VGA_READY='vga: 80x25 text, buffer at phys 0x000B8000, virt 0xFFFF8000000B8000'
 readonly LOG_MAGIC_OK='boot: Multiboot2 magic 0x36D76289 ok, boot info at 0x[0-9A-F]{8}'
 readonly LOG_MAGIC_WRONG='boot: Multiboot2 magic 0x00000000 is wrong, expected 0x36D76289'
 readonly LOG_COMPLETE='kmain: initialization complete'
 readonly LOG_PANIC_MAGIC='PANIC: wrong Multiboot2 magic'
+# The rest of panic()'s report (2.4): the call, eight register lines, the end.
+readonly LOG_REG='[0-9A-F]{16}'
+readonly -a LOG_PANIC_REPORT=(
+    '  at [^ ]*kmain\.cpp:[0-9]+, in .+'
+    "  RIP=$LOG_REG  RSP=$LOG_REG  RBP=$LOG_REG"
+    "  RAX=$LOG_REG  RBX=$LOG_REG  RCX=$LOG_REG"
+    "  RDX=$LOG_REG  RSI=$LOG_REG  RDI=$LOG_REG"
+    "  R8 =$LOG_REG  R9 =$LOG_REG  R10=$LOG_REG"
+    "  R11=$LOG_REG  R12=$LOG_REG  R13=$LOG_REG"
+    "  R14=$LOG_REG  R15=$LOG_REG  RFLAGS=$LOG_REG"
+    "  CR0=$LOG_REG  CR2=$LOG_REG  CR3=$LOG_REG"
+    "  CR4=$LOG_REG  CS=[0-9A-F]{4} SS=[0-9A-F]{4} DS=[0-9A-F]{4} ES=[0-9A-F]{4} FS=[0-9A-F]{4} GS=[0-9A-F]{4}"
+    '  System halted\.'
+)
 # X.1: the bootstrap's error without long mode.
 readonly LOG_NO_LONG_MODE='PANIC: this CPU has no long mode; VALKRYIE needs an x86_64 CPU'
 # The banner: 78-column rules, the title with the CPU mode right-aligned to
@@ -123,8 +148,35 @@ readonly -a LOG_BANNER=(
     "$LOG_BANNER_RULE"
     ''
 )
-# Set by set_cpu_model for the CPU model under test: its CPUID line, and every
-# line of a normal boot, on serial and VGA.
+# One line of each subsystem that kmain starts after the CPU line, in its order
+# (kernel/core/kmain.cpp, steps 5-13). Only the parts that do not depend on the
+# build, the machine's memory or the date are spelled out.
+readonly -a LOG_SUBSYSTEMS=(
+    'gdt: kernel GDT and TSS loaded, code 0x08, data 0x10, TSS 0x28'
+    'idt: 256 interrupt gates loaded, exceptions 0-31 report and halt, #DF on IST1'
+    'irq: 8259 PICs remapped to vectors 32-47, all lines masked'
+    'pmm: [0-9]+ MiB available, .*'
+    'vmm: kernel page tables at 0x[0-9A-F]+, .*, identity map removed'
+    'vmm: kernel stack 0xFFFFFFFF8[0-9A-F]{7}-0xFFFFFFFF8[0-9A-F]{7}, guard page at 0xFFFFFFFF8[0-9A-F]{7} unmapped'
+    'heap: at 0xFFFFC00000000000, .*'
+    'timer: PIT channel 0 on IRQ0, .*'
+    'kbd: PS/2 keyboard on IRQ1, .*'
+    'storage: block device registry ready, [0-9]+ slots'
+    'partitions: [0-9]+ disks scanned'
+    'vfs: ramfs mounted on /; initrd "initrd" .*'
+    'fs: [0-9]+ devices probed, .*'
+    'rtc: .* \(CMOS clock\)'
+    'proc: process table, [0-9]+ slots; .*'
+    'sched: round-robin, [0-9]+ ms quantum; services ready'
+    'user: ring 3 ready; [0-9]+ system calls through INT 0x80.*'
+)
+# The last line of a boot without the debug-exit device that the tests wait for.
+readonly LOG_SHELL_READY="VALKRYIE OS 0\\.1\\.0 shell\\. Type 'help' for the list of commands\\."
+# The lines up to the memory map's summary on the VGA text console, where the
+# 1.6 tests look at the screen: later ones would scroll them away.
+readonly -a LOG_VGA_HEAD=("$LOG_FB_MISSING" "$LOG_VGA_READY" "$LOG_MAGIC_OK")
+# Set by set_cpu_model for the CPU model under test: its CPUID line, and the
+# required lines of a normal boot on serial, in order.
 LOG_CPU_LINE=""
 LOG_NORMAL_BOOT=()
 
@@ -132,10 +184,11 @@ LOG_NORMAL_BOOT=()
 readonly KNOWN_CPUS="qemu64 qemu32"
 
 # VGA text mode (drivers/vga/vga_text.cpp, include/drivers/vga_text.hpp).
-readonly VGA_BUFFER=0xb8000          # physical; GDB dumps it through the identity map
+readonly VGA_BUFFER=0xb8000          # physical; GDB dumps it through the identity map, before
+                                     # vmm::init() removes that map (4.5)
 readonly VGA_BUFFER_END=0xb8fa0      # 80 x 25 cells of 2 bytes
-# The address kmain gives the driver: phys_to_virt(0xB8000), in the higher half.
-printf -v VGA_BUFFER_VIRT '0x%x' $(( KERNEL_VIRT_BASE + VGA_BUFFER ))
+# The address kmain gives the driver: phys_to_virt(0xB8000), in the direct map.
+printf -v VGA_BUFFER_VIRT '0x%x' $(( DIRECT_MAP_BASE + VGA_BUFFER ))
 readonly VGA_BUFFER_VIRT
 readonly VGA_COLUMNS=80
 readonly VGA_ROWS=25
@@ -146,6 +199,7 @@ readonly ATTR_GRAY=07                # light grey on black: log text, blank cell
 readonly ATTR_RULE=0b                # light cyan on black
 readonly ATTR_NAME=0f                # white on black
 readonly ATTR_ERROR=0c               # light red on black: the bootstrap's error (X.1)
+readonly ATTR_WARN=0e                # yellow on black: a WARN line (2.1)
 
 failures=0
 tests_run=0
@@ -195,8 +249,9 @@ set_cpu_model() {
     TEST_CPU=$1
     case $1 in
         qemu64) CPU_LONG_MODE=1; LOG_CPU_LINE='cpu: long mode present'
-                LOG_NORMAL_BOOT=("${LOG_BANNER[@]}" "$LOG_SERIAL_READY" "$LOG_VGA_READY"
-                                 "$LOG_MAGIC_OK" "$LOG_CPU_LINE" "$LOG_COMPLETE") ;;
+                LOG_NORMAL_BOOT=("${LOG_BANNER[@]}" "$LOG_SERIAL_READY"
+                                 "($LOG_FB_READY|$LOG_VGA_READY)" "$LOG_MAGIC_OK"
+                                 "$LOG_CPU_LINE" "${LOG_SUBSYSTEMS[@]}" "$LOG_COMPLETE") ;;
         qemu32) CPU_LONG_MODE=0; LOG_CPU_LINE=''
                 LOG_NORMAL_BOOT=("$LOG_NO_LONG_MODE") ;;
     esac
@@ -382,7 +437,49 @@ check_serial_log() {
     done
 }
 
+# Checks the serial log <file> of a boot that other lines may join, such as the
+# memory map's regions or the disks found: the first <pattern> (as in
+# check_serial_log) is the first line, every other one matches a line after the
+# previous one's, no line is a panic, and every line but an unfinished last one
+# ends in CR LF. Prints the first problem and returns 1.
+# Usage: check_boot_log <file> <pattern>...
+check_boot_log() {
+    local file=$1; shift
+    if [ ! -s "$file" ]; then echo "no serial output ($file)"; return 1; fi
+    local -a lines
+    mapfile -t lines < "$file"
+    local i line
+    for i in "${!lines[@]}"; do
+        line=${lines[i]}
+        if [[ $line != *$'\r' ]] && (( i + 1 < ${#lines[@]} )); then
+            echo "line $((i + 1)) does not end in CR LF"; return 1
+        fi
+        line=${line%$'\r'}
+        if [[ $line == PANIC:* ]]; then echo "line $((i + 1)) is '$line'"; return 1; fi
+        if (( $# > 0 )) && [[ $line =~ ^${1}$ ]]; then
+            shift
+        elif (( i == 0 )); then
+            echo "line 1 is '$line', expected /$1/"; return 1
+        fi
+    done
+    if (( $# > 0 )); then echo "no line matches /$1/ after the lines before it"; return 1; fi
+}
+
 # ---- Helpers: VGA ------------------------------------------------------------
+
+# Whether kmain put the console on VGA text in the boot that test_serial_boot_log
+# made, because GRUB granted no framebuffer (ROADMAP 3.6).
+console_on_vga_text() {
+    tr -d '\r' < "$BOOT_DIR/serial-log.serial" 2>/dev/null | grep -qE "^$LOG_VGA_READY\$"
+}
+
+# The attributes that a WARN line on row <row> of VGA dump <file> must have, as a
+# spec for check_vga_attrs: its text in yellow.
+warn_row_spec() {
+    local length
+    length="$(vga_text_rows "$1" | awk -v r="$2" 'NR == r + 1 { print length($0) }')"
+    echo "$2:0:$(( ${length:-1} - 1 )):$ATTR_WARN"
+}
 
 # Sets vga_cmds to GDB commands that save the VGA text buffer to <file> and print
 # the CRTC cursor registers through the QEMU monitor's port I/O commands, one
@@ -473,15 +570,15 @@ check_vga_rows() {
     done
 }
 
-# The VGA rows from 0 equal the lines of the serial log <serial> (CR LF removed),
-# in order. Prints the first difference and returns 1.
+# The VGA rows from 0 equal the first <count> lines of the serial log <serial>
+# (CR LF removed), in order. Prints the first difference and returns 1.
 check_vga_matches_serial() {
-    local vga=$1 serial=$2
+    local vga=$1 serial=$2 count=$3
     if [ ! -s "$serial" ]; then echo "no serial output ($serial)"; return 1; fi
     local -a rows lines
     mapfile -t rows < <(vga_text_rows "$vga")
-    mapfile -t lines < <(tr -d '\r' < "$serial")
-    if (( ${#lines[@]} > VGA_ROWS )); then echo "${#lines[@]} serial lines do not fit the screen"; return 1; fi
+    mapfile -t -n "$count" lines < <(tr -d '\r' < "$serial")
+    if (( ${#lines[@]} != count )); then echo "${#lines[@]} serial lines, expected at least $count"; return 1; fi
     local i
     for i in "${!lines[@]}"; do
         if [ "${rows[i]}" != "${lines[i]}" ]; then
@@ -565,16 +662,17 @@ test_load_segments() {
     fi
 }
 
-# X.1: the four boot page tables and the boot stack are used before paging, so
-# they lie in .boot.bss (NOBITS, virtual = physical, below 1 GiB). The section
+# X.1: the boot page tables (the PML4, three PDPTs and a page directory for each
+# GiB of the direct map, 3.2) and the boot stack are used before paging, so they
+# lie in .boot.bss (NOBITS, virtual = physical, below 1 GiB). The section
 # must lie inside a LOAD segment at virtual = physical: GRUB keeps the boot
 # information and modules out of loaded segments only, so a section outside
 # them could be overwritten by GRUB's data, or overwrite it. Each table is one
 # 4 KiB page; the stack is 4 KiB with its top 16-byte aligned, and overlaps no
 # table.
 test_boot_bss_layout() {
-    local name="Boot page tables and stack: in .boot.bss (NOBITS, below 1 GiB, inside a LOAD segment at virtual = physical); 4 distinct 4 KiB-aligned tables; a 4 KiB stack, top 16-byte aligned, apart from the tables"
-    local addr off size type sym a bottom top problems="" distinct covered=no vaddr paddr memsz
+    local name="Boot page tables and stack: in .boot.bss (NOBITS, below 1 GiB, inside a LOAD segment at virtual = physical); $((4 + DIRECT_MAP_GIB)) distinct 4 KiB-aligned tables; a 4 KiB stack, top 16-byte aligned, apart from the tables"
+    local addr off size type sym a i bottom top problems="" distinct covered=no vaddr paddr memsz
     local -a tables=()
     read -r addr off size type <<< "$(section_info .boot.bss)"
     if [ -z "${addr:-}" ]; then fail "$name" "no .boot.bss section"; return; fi
@@ -588,12 +686,19 @@ test_boot_bss_layout() {
     if [ "$covered" != yes ]; then
         fail "$name" ".boot.bss $addr+$size is not inside a LOAD segment at virtual = physical"; return
     fi
-    for sym in boot_pml4 boot_pdpt_low boot_pdpt_high boot_pd; do
+    for sym in boot_pml4 boot_pdpt_low boot_pdpt_high boot_pdpt_direct boot_pd; do
         a="$(symbol_addr "$sym")"
         if [ -z "$a" ]; then problems+=" no $sym;"; continue; fi
-        (( a % PAGE_SIZE == 0 )) || problems+=" $sym $a is not 4 KiB-aligned;"
-        (( a >= addr && a + PAGE_SIZE <= addr + size )) || problems+=" $sym $a is outside .boot.bss;"
         tables+=("$a")
+        if [ "$sym" = boot_pd ]; then    # the page directories are contiguous
+            for (( i = 1; i < DIRECT_MAP_GIB; i++ )); do
+                tables+=("$(printf '0x%x' $(( a + i * PAGE_SIZE )))")
+            done
+        fi
+    done
+    for a in "${tables[@]}"; do
+        (( a % PAGE_SIZE == 0 )) || problems+=" table $a is not 4 KiB-aligned;"
+        (( a >= addr && a + PAGE_SIZE <= addr + size )) || problems+=" table $a is outside .boot.bss;"
     done
     distinct=$(printf '%s\n' "${tables[@]}" | sort -u | wc -l)
     (( distinct == ${#tables[@]} )) || problems+=" two tables share an address;"
@@ -987,17 +1092,21 @@ test_runtime_memory_functions() {
     if [ -n "$problems" ]; then fail "$name" "$problems"; else pass "$name"; fi
 }
 
-# A normal boot: the serial log holds exactly the boot log lines, in order, each
-# ending in CR LF, and QEMU exits with status 33. From ROADMAP 1.6 the banner and
-# the VGA line come first; the CPU line depends on the CPU model.
+# A normal boot: the serial log holds the banner and a line of every subsystem,
+# in order, each ending in CR LF, without a panic; it ends with "initialization
+# complete", and QEMU exits with status 33. The CPU line depends on the CPU
+# model, the console's line on whether GRUB granted a framebuffer.
 test_serial_boot_log() {
-    local name="Serial log: banner, COM1 ready, VGA ready, magic ok, '$LOG_CPU_LINE', init complete (CR LF), status 33"
-    local log="$BOOT_DIR/serial-log" problem
+    local name="Serial log: banner, COM1 ready, console, magic ok, '$LOG_CPU_LINE', ${#LOG_SUBSYSTEMS[@]} subsystem lines in order, init complete as the last line (CR LF), status 33"
+    local log="$BOOT_DIR/serial-log" problem last
     run_qemu "$log" -device "$DEBUG_EXIT_DEVICE"
+    last="$(tail -n 1 "$log.serial" 2>/dev/null | tr -d '\r')"
     if (( qemu_status != EXIT_STATUS_SUCCESS )); then
         fail "$name" "QEMU exit status $qemu_status (see $log.qemu, $log.serial)"
-    elif ! problem="$(check_serial_log "$log.serial" "${LOG_NORMAL_BOOT[@]}")"; then
+    elif ! problem="$(check_boot_log "$log.serial" "${LOG_NORMAL_BOOT[@]}")"; then
         fail "$name" "$problem"
+    elif ! [[ $last =~ ^${LOG_COMPLETE}$ ]]; then
+        fail "$name" "the last line is '$last'"
     else
         pass "$name"
     fi
@@ -1045,9 +1154,9 @@ test_boot_without_serial() {
 }
 
 # Wrong magic (EAX zeroed at _start through GDB): kmain calls panic(). The serial
-# log ends with the panic message, and QEMU exits with status 35.
+# log ends with the panic report (2.4), and QEMU exits with status 35.
 test_bad_magic_panics() {
-    local name="Wrong magic: kmain calls panic(), the serial log ends with the panic message, status 35"
+    local name="Wrong magic: kmain calls panic(), the serial log ends with the panic report, status 35"
     local start panic log="$BOOT_DIR/bad-magic-panic" problem
     start="$(symbol_addr _start)"
     panic="$(function_addr valk::core::panic)"
@@ -1079,7 +1188,7 @@ test_bad_magic_panics() {
     elif [ "$qemu_status" != "$EXIT_STATUS_FAILURE" ]; then
         fail "$name" "QEMU status '$qemu_status' (see $log.gdb, $log.qemu)"
     elif ! problem="$(check_serial_log "$log.serial" "$LOG_SERIAL_READY" "$LOG_MAGIC_WRONG" \
-                      "$LOG_PANIC_MAGIC")"; then
+                      "$LOG_PANIC_MAGIC" "${LOG_PANIC_REPORT[@]}")"; then
         fail "$name" "$problem"
     else
         pass "$name (called from $caller)"
@@ -1089,7 +1198,8 @@ test_bad_magic_panics() {
 # Without the isa-debug-exit device, as in `make run`, panic() must halt: wrong
 # magic, then GDB detaches and the machine runs on its own for 2 seconds. QEMU
 # must still be running, and a second GDB session must find the CPU stopped
-# right after a hlt instruction inside panic(), with interrupts disabled.
+# right after a hlt instruction inside panic_with_registers(), where panic()
+# ends (2.4), with interrupts disabled.
 test_panic_halts_without_device() {
     local name="panic() without the device: the CPU halts inside panic() with IF = 0, QEMU keeps running"
     local start panic log="$BOOT_DIR/panic-halt"
@@ -1153,20 +1263,25 @@ test_drivers_do_not_translate() {
     fi
 }
 
-# One normal boot, stopped where kmain calls qemu_debug_exit, after the last log
-# line. Reports four results: the buffer address the driver got, the screen
-# text, the colours and the hardware cursor. Also saves a screenshot, <log>.png,
-# for review.
+# The next three need the console on VGA text (console_on_vga_text). They look at
+# the screen where kmain calls boot::log_summary(), after the magic line: the
+# banner is still on it, and the identity map, through which GDB reads the
+# buffer, still exists.
+
+# One normal boot, stopped there. Reports four results: the buffer address the
+# driver got, the screen text, the colours and the hardware cursor. Also saves a
+# screenshot, <log>.png, for review.
 test_vga_boot_screen() {
     local n_addr="VGA address: TextDisplay::init gets phys_to_virt(0xB8000) = $VGA_BUFFER_VIRT, the virt address the vga: line logs"
-    local n_text="VGA text: firmware text cleared; the rows hold exactly the serial log lines (banner, boot log), the rest is blank"
-    local n_attr="VGA colours: banner rules light cyan (0x0B), the name white (0x0F), every other cell light grey on black (0x07)"
+    local n_text="VGA text: firmware text cleared; the rows hold exactly the serial log lines (banner, log up to the magic), the rest is blank"
+    local n_attr="VGA colours: banner rules light cyan (0x0B), the name white (0x0F), the framebuffer warning yellow (0x0E), every other cell light grey on black (0x07)"
     local n_cursor="VGA hardware cursor: on, scan lines 14-15, at column 0 of the row after the last line"
-    local init exit_fn log="$BOOT_DIR/vga-screen"
+    local -a head=("${LOG_BANNER[@]}" "$LOG_SERIAL_READY" "${LOG_VGA_HEAD[@]}")
+    local init stop log="$BOOT_DIR/vga-screen"
     init="$(function_addr valk::drivers::vga::TextDisplay::init)"
-    exit_fn="$(function_addr valk::drivers::qemu_debug_exit)"
-    if [ -z "$init" ] || [ -z "$exit_fn" ]; then
-        local why="missing symbol (TextDisplay::init, qemu_debug_exit)"
+    stop="$(function_addr valk::boot::log_summary)"
+    if [ -z "$init" ] || [ -z "$stop" ]; then
+        local why="missing symbol (TextDisplay::init, boot::log_summary)"
         fail "$n_addr" "$why"; fail "$n_text" "$why"; fail "$n_attr" "$why"; fail "$n_cursor" "$why"; return
     fi
 
@@ -1180,7 +1295,7 @@ test_vga_boot_screen() {
         'continue' \
         'printf "VGAINIT buffer=0x%lx\n", $rsi' \
         'delete' \
-        "hbreak *$exit_fn" \
+        "hbreak *$stop" \
         'continue' \
         "${vga_cmds[@]}" \
         "monitor screendump $PWD/$log.png -f png" \
@@ -1189,7 +1304,7 @@ test_vga_boot_screen() {
     local gdb_status=$?
     finish_qemu 10
 
-    local buffer virt problem lines=${#LOG_NORMAL_BOOT[@]} shot="no screenshot"
+    local buffer virt problem lines=${#head[@]} shot="no screenshot"
     [ -s "$log.png" ] && shot="screenshot $log.png"
     buffer="$(tagged_value "$log.gdb" VGAINIT buffer)"
     virt="$(tr -d '\r' < "$log.serial" 2>/dev/null | sed -n 's/^vga: .* virt \(0x[0-9A-F]*\)$/\1/p')"
@@ -1204,18 +1319,19 @@ test_vga_boot_screen() {
         pass "$n_addr (buffer $buffer)"
     fi
 
-    if ! problem="$(check_serial_log "$log.serial" "${LOG_NORMAL_BOOT[@]}")"; then
+    if ! problem="$(check_boot_log "$log.serial" "${LOG_NORMAL_BOOT[@]}")"; then
         fail "$n_text" "serial: $problem"
-    elif ! problem="$(check_vga_rows "$log.vga" 0 "${LOG_NORMAL_BOOT[@]}")"; then
+    elif ! problem="$(check_vga_rows "$log.vga" 0 "${head[@]}")"; then
         fail "$n_text" "$problem"
-    elif ! problem="$(check_vga_matches_serial "$log.vga" "$log.serial")"; then
+    elif ! problem="$(check_vga_matches_serial "$log.vga" "$log.serial" "$lines")"; then
         fail "$n_text" "$problem"
     else
         pass "$n_text ($lines rows; $shot)"
     fi
 
     if ! problem="$(check_vga_attrs "$log.vga" "$ATTR_GRAY" \
-                    "0:0:77:$ATTR_RULE" "1:2:12:$ATTR_NAME" "3:0:77:$ATTR_RULE")"; then
+                    "0:0:77:$ATTR_RULE" "1:2:12:$ATTR_NAME" "3:0:77:$ATTR_RULE" \
+                    "$(warn_row_spec "$log.vga" 6)")"; then
         fail "$n_attr" "$problem"
     else
         pass "$n_attr"
@@ -1230,19 +1346,20 @@ test_vga_boot_screen() {
 
 # Scrolling on the real text buffer: right after the display is initialized,
 # GDB moves the cursor to the last row (through `this` at the first
-# TextDisplay::write). Every boot log line is then written on row 24 and
-# scrolls up: the lines end on the rows just above row 24 with their colours,
+# TextDisplay::write). Every log line is then written on row 24 and scrolls up:
+# at the stop the lines are on the rows just above row 24 with their colours,
 # the rows above them and row 24 are blank, and the cursor stays on row 24.
 test_vga_scrolling() {
-    local lines=${#LOG_NORMAL_BOOT[@]}
+    local -a head=("${LOG_BANNER[@]}" "$LOG_SERIAL_READY" "${LOG_VGA_HEAD[@]}")
+    local lines=${#head[@]}
     local top=$((VGA_ROWS - 1 - lines))
     local name="VGA scrolling: cursor set to row 24 after init; the $lines lines scroll up to rows $top-$((VGA_ROWS - 2)) with their colours, the other rows blank, cursor on row 24"
-    local init write exit_fn log="$BOOT_DIR/vga-scroll"
+    local init write stop log="$BOOT_DIR/vga-scroll"
     init="$(function_addr valk::drivers::vga::TextDisplay::init)"
     write="$(function_addr valk::drivers::vga::TextDisplay::write)"
-    exit_fn="$(function_addr valk::drivers::qemu_debug_exit)"
-    if [ -z "$init" ] || [ -z "$write" ] || [ -z "$exit_fn" ]; then
-        fail "$name" "missing symbol (TextDisplay::init, TextDisplay::write, qemu_debug_exit)"; return
+    stop="$(function_addr valk::boot::log_summary)"
+    if [ -z "$init" ] || [ -z "$write" ] || [ -z "$stop" ]; then
+        fail "$name" "missing symbol (TextDisplay::init, TextDisplay::write, boot::log_summary)"; return
     fi
 
     rm -f "$log.vga"
@@ -1258,7 +1375,7 @@ test_vga_scrolling() {
         "set var \$vga->m_grid.m_row = $((VGA_ROWS - 1))" \
         'printf "ROWSET row=0x%x\n", $vga->m_grid.m_row' \
         'delete' \
-        "hbreak *$exit_fn" \
+        "hbreak *$stop" \
         'continue' \
         "${vga_cmds[@]}" \
         'delete' \
@@ -1272,10 +1389,11 @@ test_vga_scrolling() {
         fail "$name" "the cursor row was not set (GDB status $gdb_status; see $log.gdb)"
     elif [ "$qemu_status" != "$EXIT_STATUS_SUCCESS" ]; then
         fail "$name" "QEMU status '$qemu_status' (see $log.gdb, $log.qemu)"
-    elif ! problem="$(check_vga_rows "$log.vga" "$top" "${LOG_NORMAL_BOOT[@]}")"; then
+    elif ! problem="$(check_vga_rows "$log.vga" "$top" "${head[@]}")"; then
         fail "$name" "$problem"
     elif ! problem="$(check_vga_attrs "$log.vga" "$ATTR_GRAY" "$top:0:77:$ATTR_RULE" \
-                      "$((top + 1)):2:12:$ATTR_NAME" "$((top + 3)):0:77:$ATTR_RULE")"; then
+                      "$((top + 1)):2:12:$ATTR_NAME" "$((top + 3)):0:77:$ATTR_RULE" \
+                      "$(warn_row_spec "$log.vga" $((top + 6)))")"; then
         fail "$name" "$problem"
     elif ! problem="$(check_vga_cursor "$log.gdb" $((VGA_ROWS - 1)) 0)"; then
         fail "$name" "$problem"
@@ -1285,18 +1403,18 @@ test_vga_scrolling() {
 }
 
 # No serial port on the machine (-serial none): the screen still shows the
-# banner and the boot log, with the line that says serial is missing.
+# banner and the log, with the line that says serial is missing.
 test_vga_without_serial() {
-    local name="No serial port: the VGA screen shows the banner, 'serial: no UART at COM1' and the boot log; status 33"
-    local exit_fn log="$BOOT_DIR/vga-no-serial" problem
-    exit_fn="$(function_addr valk::drivers::qemu_debug_exit)"
-    if [ -z "$exit_fn" ]; then fail "$name" "no valk::drivers::qemu_debug_exit symbol"; return; fi
+    local name="No serial port: the VGA screen shows the banner, 'serial: no UART at COM1' and the log; status 33"
+    local stop log="$BOOT_DIR/vga-no-serial" problem
+    stop="$(function_addr valk::boot::log_summary)"
+    if [ -z "$stop" ]; then fail "$name" "no valk::boot::log_summary symbol"; return; fi
 
     rm -f "$log.vga"
     set_vga_gdb_commands "$log.vga"
     start_qemu_paused "$log" --no-serial -device "$DEBUG_EXIT_DEVICE"
     run_gdb "$log" \
-        "hbreak *$exit_fn" \
+        "hbreak *$stop" \
         'continue' \
         "${vga_cmds[@]}" \
         'delete' \
@@ -1309,7 +1427,7 @@ test_vga_without_serial() {
     elif [ "$qemu_status" != "$EXIT_STATUS_SUCCESS" ]; then
         fail "$name" "QEMU status '$qemu_status' (see $log.gdb, $log.qemu)"
     elif ! problem="$(check_vga_rows "$log.vga" 0 "${LOG_BANNER[@]}" "$LOG_SERIAL_MISSING" \
-                      "$LOG_VGA_READY" "$LOG_MAGIC_OK" "$LOG_CPU_LINE" "$LOG_COMPLETE")"; then
+                      "${LOG_VGA_HEAD[@]}")"; then
         fail "$name" "$problem"
     else
         pass "$name"
@@ -1397,13 +1515,17 @@ test_iso_contents() {
 # `make run`'s configuration: the ISO booted with the Makefile's QEMU_FLAGS
 # (serial on stdio, -no-reboot -no-shutdown, no debug-exit device), plus the CPU
 # model, -display none and a QMP socket that only observes. stdout must carry
-# exactly the boot log, QEMU must write nothing to stderr, and a second after
-# the last line the VM must still be running. Checking that the QEMU process is
+# the boot log, which goes on to the shell's greeting (under a CPU without long
+# mode: exactly the bootstrap's error), QEMU must write nothing to stderr, and a
+# second after that line the VM must still be running. Checking that the QEMU process is
 # alive is not enough: under -no-reboot -no-shutdown a triple fault stops the VM
 # (QMP status "shutdown") and QEMU keeps running (found by a planted triple
 # fault in ROADMAP 1.7), so the test asks QMP for the run state.
 test_make_run_config() {
-    local name="make run configuration (QEMU_FLAGS, -display none): exactly the boot log on stdio, nothing on stderr, VM still running (QMP) 1 s after the last line"
+    local -a expected=("${LOG_NORMAL_BOOT[@]}")
+    local check=check_serial_log
+    if (( CPU_LONG_MODE )); then expected+=("$LOG_SHELL_READY"); check=check_boot_log; fi
+    local name="make run configuration (QEMU_FLAGS, -display none): the boot log on stdio, nothing on stderr, VM still running (QMP) 1 s after '${expected[-1]}'"
     local log="$BOOT_DIR/make-run" i alive=no vm_status="" err_bytes problem
     rm -f "$log.serial" "$log.qemu"
     # $QEMU_FLAGS is unquoted on purpose: it holds a list of options. This test
@@ -1414,7 +1536,7 @@ test_make_run_config() {
     qemu_pid=$!
     # Waits for the last line of the expected boot log of the CPU model.
     for (( i = 0; i < BOOT_TIMEOUT * 10; i++ )); do
-        grep -qE "^${LOG_NORMAL_BOOT[-1]}" "$log.serial" 2>/dev/null && break
+        grep -qE "^${expected[-1]}" "$log.serial" 2>/dev/null && break
         kill -0 "$qemu_pid" 2>/dev/null || break
         sleep 0.1
     done
@@ -1431,7 +1553,7 @@ test_make_run_config() {
         fail "$name" "QEMU ended with status $qemu_status (see $log.serial, $log.qemu)"
     elif [ "$vm_status" != running ]; then
         fail "$name" "QMP reports VM status '${vm_status:-no answer}', expected 'running' (a triple fault reads 'shutdown')"
-    elif ! problem="$(check_serial_log "$log.serial" "${LOG_NORMAL_BOOT[@]}")"; then
+    elif ! problem="$("$check" "$log.serial" "${expected[@]}")"; then
         fail "$name" "$problem"
     elif (( err_bytes > 0 )); then
         fail "$name" "QEMU wrote to stderr: $(head -c "$err_bytes" "$log.qemu" | head -c 200 | tr '\n' ' ')"
@@ -1453,7 +1575,7 @@ dump_reg() {
 # state, the boot mapping, and the registers that carry the Multiboot2 values.
 test_long_mode_switch() {
     local n_cpu="Long-mode switch: at long_mode_entry CR0.PE and PG, CR4.PAE, EFER.LME and LMA set, CR3 = boot_pml4, CS = 0x08 in 64-bit mode (L = 1, D = 0)"
-    local n_map="Boot mapping: exactly 0-1 GiB identity and 0xFFFFFFFF80000000-0xFFFFFFFFC0000000 alias, writable (info mem); the bytes at kmain's link address equal the ELF"
+    local n_map="Boot mapping: exactly the 0-1 GiB identity, the 0-4 GiB direct map at 0xFFFF800000000000 and the 0xFFFFFFFF80000000-0xFFFFFFFFC0000000 alias, writable (info mem); the bytes at kmain's link address equal the ELF"
     local n_regs="Handoff: at long_mode_entry EDI = GRUB's EAX (Multiboot2 magic) and ESI = GRUB's EBX (boot info)"
     local start entry pml4 kmain expected log="$BOOT_DIR/long-mode-switch"
     start="$(symbol_addr _start)"; entry="$(symbol_addr long_mode_entry)"
@@ -1518,7 +1640,7 @@ test_long_mode_switch() {
 
     # Mapping: `info mem` lines are "<start>-<end> <size> <flags>".
     local ranges alias
-    local want_ranges="0000000000000000-0000000040000000:-rw ffffffff80000000-ffffffffc0000000:-rw"
+    local want_ranges="0000000000000000-0000000040000000:-rw ffff800000000000-ffff800100000000:-rw ffffffff80000000-ffffffffc0000000:-rw"
     ranges="$(grep -E '^[0-9a-f]{16}-[0-9a-f]{16} ' "$log.gdb" | awk '{ print $1 ":" $3 }' | xargs)"
     alias="$(grep -m1 '^ALIAS ' "$log.gdb")"; alias="${alias#ALIAS }"
     if [ "$ranges" != "$want_ranges" ]; then fail "$n_map" "info mem: '$ranges', expected '$want_ranges'"
@@ -1677,6 +1799,15 @@ test_bad_magic_before_vga|1|kmain checks the magic before it touches the display
 EOF
 }
 
+# The 1.6 tests of the VGA text screen, when the console is on the framebuffer
+# (ROADMAP 3.4): the kernel never initializes the VGA text display then.
+report_vga_tests_not_applicable() {
+    local why="GRUB granted a framebuffer, so the console is not on VGA text"
+    not_applicable test_vga_boot_screen 4 "$why"
+    not_applicable test_vga_scrolling 1 "$why"
+    not_applicable test_vga_without_serial 1 "$why"
+}
+
 # ---- Run ---------------------------------------------------------------------
 
 check_cpu_models
@@ -1726,10 +1857,14 @@ for cpu in $TEST_CPUS; do
         test_boot_without_serial
         test_bad_magic_panics
         test_panic_halts_without_device
-        # 1.6
-        test_vga_boot_screen
-        test_vga_scrolling
-        test_vga_without_serial
+        # 1.6; which console the kernel chose is in test_serial_boot_log's log
+        if console_on_vga_text; then
+            test_vga_boot_screen
+            test_vga_scrolling
+            test_vga_without_serial
+        else
+            report_vga_tests_not_applicable
+        fi
         test_bad_magic_before_vga
     else
         # X.1

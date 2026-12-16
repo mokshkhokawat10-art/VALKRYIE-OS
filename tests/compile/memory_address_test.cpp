@@ -114,10 +114,10 @@ constexpr bool rejects(uint64_t base, uint64_t length) {
     return !t.m_ok && t.m_virt == kUntouched;
 }
 
-// The mapping each mode must use (ARCHITECTURE.md §4, §12). x86_64 (the kernel
-// since ROADMAP X.2): physical 0-1 GiB at the kernel's link base, the higher-half
-// part of the boot mapping (boot/entry32.asm, linker/kernel.ld). i686 (Day 1's
-// paging-off kernel, compiled by check-i686 only): the identity below 4 GiB.
+// The mapping each mode must use (ARCHITECTURE.md §4, §12): physical 0-4 GiB in
+// both. x86_64 (the kernel): the direct map at 0xFFFF800000000000, since ROADMAP
+// 3.2 (boot/entry32.asm, then the VMM's own tables). i686 (Day 1's paging-off
+// kernel, compiled by check-i686 only): the identity.
 // The expected addresses are uintptr_t, like the values they are compared with;
 // on i686 the 64-bit constants sit only in the branch of ?: that is not taken.
 // Every case after this block is written against the constants and holds in
@@ -125,23 +125,23 @@ constexpr bool rejects(uint64_t base, uint64_t length) {
 constexpr bool kX86_64 = sizeof(void*) == 8;
 constexpr uint64_t kOneGiB = uint64_t{1} << 30;
 constexpr uintptr_t kExpectedOffset =
-    kX86_64 ? static_cast<uintptr_t>(0xFFFF'FFFF'8000'0000) : uintptr_t{0};
-constexpr uint64_t kExpectedLimit = kX86_64 ? kOneGiB : kFourGiB;
+    kX86_64 ? static_cast<uintptr_t>(0xFFFF'8000'0000'0000) : uintptr_t{0};
 static_assert(kPhysMapOffset == kExpectedOffset);
-static_assert(kPhysMapLimit == kExpectedLimit);
+static_assert(kPhysMapLimit == kFourGiB);
 
 // The last mapped byte's virtual address does not wrap past the top of the
-// address space (x86_64: 0xFFFFFFFFBFFFFFFF).
+// address space (x86_64: 0xFFFF8000FFFFFFFF; i686: 0xFFFFFFFF).
 static_assert(kPhysMapLimit - 1 <= UINTPTR_MAX - kPhysMapOffset);
 
 // The VGA text buffer translates to the address the boot log's vga: line prints.
 constexpr uintptr_t kVgaVirt =
-    kX86_64 ? static_cast<uintptr_t>(0xFFFF'FFFF'800B'8000) : uintptr_t{0xB8000};
+    kX86_64 ? static_cast<uintptr_t>(0xFFFF'8000'000B'8000) : uintptr_t{0xB8000};
 static_assert(translate(0xB8000, 4000).m_ok && translate(0xB8000, 4000).m_virt == kVgaVirt);
 
-// The 1 GiB boundary: outside the x86_64 boot mapping, inside Day 1's identity.
-static_assert(kX86_64 ? rejects(kOneGiB, 0x1000) : maps(kOneGiB, 0x1000));
-static_assert(kX86_64 ? rejects(kOneGiB - 0x1000, 0x1001) : maps(kOneGiB - 0x1000, 0x1001));
+// 1 GiB, where X.2's boot mapping ended, is inside the map: framebuffers and
+// other MMIO lie above it (QEMU's VGA at 0xFD000000, 1024x768x32).
+static_assert(maps(kOneGiB, 0x1000) && maps(kOneGiB - 0x1000, 0x1001));
+static_assert(maps(0xFD00'0000, 1024 * 768 * 4));
 
 // Accepted ranges.
 static_assert(maps(1, 1));                            // lowest translatable address

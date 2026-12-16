@@ -1795,6 +1795,11 @@ flowchart TB
     `create()` and `make_directories()` cross mount points. Since 9.5 each
     mount point carries a policy (`fs::MountPolicy`: read-only or
     read-write); the root ramfs is read-write.
+
+    Known limitation: mount points are compared with a path as text. FAT32
+    ignores case and has 8.3 aliases, so a mount point on a FAT32 directory is
+    found only under the spelling it was mounted with. Another spelling reaches
+    the directory underneath.
   - **Access control (9.5).** `include/fs/access.hpp`: `check_access(policy,
     access, attributes)` is the one rule every changing VFS call asks before it
     reaches a file system: `create` and `make_directories` (`kCreate`),
@@ -1866,7 +1871,9 @@ flowchart TB
   root ramfs). The file services refuse to remove an open file or the current
   directory (or one above it), and to unmount a file system with an open
   handle, with the current directory inside it, or with another mount inside
-  it (`kBusy`). New service statuses: `kNoSpace`, `kNotEmpty`, `kReadOnly`,
+  it (`kBusy`). The current directory is compared as text and then node by
+  node, since another spelling can name the same FAT32 directory. New service
+  statuses: `kNoSpace`, `kNotEmpty`, `kReadOnly`,
   `kBusy`, `kCorrupt`, `kTooLarge`. 9.5 adds `rename(from, to)` (refused for
   the current directory and those above it, which would leave it naming
   nothing), `set_attributes(path, attributes)`, `sync(flags)` (every mounted
@@ -1878,8 +1885,9 @@ flowchart TB
 - **ramfs (5.5).** `filesystem/ramfs.cpp`. Directories keep their children
   sorted by name. A file's data is one heap buffer that doubles as it grows (64
   bytes at least). Since 9.4 `remove()` unlinks an entry, a file or an empty
-  directory. The node itself is never freed, so a pointer someone still holds
-  stays valid. Since 9.5 `rename()` moves the node itself to its new name and
+  directory, and a removed file's contents are freed. The node itself is never
+  freed, so a pointer someone still holds stays valid (an empty file). Since
+  9.5 `rename()` moves the node itself to its new name and
   directory. ramfs keeps no times and no attributes.
 - **initrd (5.5).** `make iso` packs `initrd/` into `build/initrd.tar` with GNU tar
   (USTAR, sorted names, owner 0, mtime 0, so the bytes depend on the files only),
@@ -1951,7 +1959,8 @@ flowchart TB
     - A file's chain must have exactly as many clusters as its size needs,
       then an end mark. A loop never ends, so it is caught after that many
       steps.
-    - A directory's chain must end within the 65536-entry limit (2 MiB).
+    - A directory's chain must end within the 65536-entry limit (2 MiB), which
+      it may fill completely.
     - A node checks its chain once, on first use. A broken chain is
       `kCorrupt`, and its data is then neither read, written nor freed, so a
       cross-linked chain cannot free another file's clusters.
@@ -2013,9 +2022,14 @@ flowchart TB
     FAT written back, FSInfo's free count and next-free hint, then FLUSH
     CACHE. When a call returns, its changes are on the disk.
     - A write stores data, then the FAT, then the directory entry (size,
-      first cluster, time, archive bit). If anything fails before the entry,
-      the clusters it added are freed again.
-    - Truncation stores the smaller size first, then frees the clusters.
+      first cluster, time, archive bit). If anything fails, the clusters it
+      added are freed again, but only once the entry on the disk reads back as
+      the old one and the old last cluster ends the chain. Otherwise they stay
+      in the file's chain, and its next write uses them: a chain too long (after
+      a remount the file counts as corrupt), never a cluster in two files.
+    - Truncation finds the place to cut first, then stores the smaller size,
+      then frees the clusters. If the size cannot be stored, the file stays as
+      it was.
     - Removal deletes the entries first, then frees the clusters.
     - A directory that had to grow for a new entry has its FAT on the disk
       before the entry is written into the new cluster (9.6).
@@ -2030,6 +2044,9 @@ flowchart TB
       short entry's sector, removes the file; if it is reported as failed, the
       sector is read again and the disk decides. Long name entries that a later
       store could not mark mean nothing without their short entry.
+    - *An entry written in place* (size, first cluster, times, attributes) that
+      is reported as failed is read again too: if the disk holds it, the write
+      counts as done, so nothing undoes a change that happened.
     - *A move* writes, in this order: the FAT, if the target directory grew;
       the new entry; a moved directory's `..`; the old entry's deletion, the
       commit point. An error before it is undone: the old entry is confirmed on
@@ -2093,9 +2110,11 @@ flowchart TB
   sessions on 2026-12-14 and 2026-12-15 demonstrated metadata, rename and move,
   the mount policy and the read-only attribute, recursive removal and its
   refusal at mounts, open files of several processes, and directory moves with
-  errors injected at three different sectors and during the undoing. Slot
-  replacement, ramfs renames, renames of open files and failures in other
-  places have not been seen running: ROADMAP.md, tasks 9.5 and 9.6.
+  errors injected at three different sectors and during the undoing. One more
+  on 2026-12-16 showed a truncation and a first write whose entry the disk
+  refused, and a directory that cannot be read. Slot replacement, ramfs
+  renames, renames of open files and failures in other places have not been
+  seen running: ROADMAP.md, tasks 9.5 and 9.6 and the stabilization pass.
 - **Mount layer (ROADMAP 9.4).** `include/fs/mounts.hpp`, `filesystem/mounts.cpp`.
   It joins the storage registry, the FAT32 driver and the VFS, so the VFS never
   sees devices and the driver never sees paths.
@@ -2843,7 +2862,7 @@ top of it (§9).
 | Level | What | How |
 |---|---|---|
 | Host unit tests | Pure logic: bitmap allocator, formatting, ring buffer, tokenizer, USTAR parser | `tests/unit/`, built with host `g++`; the code under test has no hardware access |
-| Boot tests | Kernel reaches milestones | QEMU `-display none -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04`. The kernel prints markers and exits with a status code; a script checks both. QEMU's default CPU model is `qemu64`; the long-mode tests also boot under `-cpu qemu32` (ROADMAP 1.4b), and the whole suite runs under both from ROADMAP 1.7. VGA text memory is read through GDB, the CRTC cursor registers through the QEMU monitor's port I/O commands (`monitor o`, `monitor i`), and a normal boot saves a screenshot with `monitor screendump` (ROADMAP 1.6). The test of `make run`'s QEMU configuration reads the VM run state through QMP (ROADMAP 1.7). Under `-cpu qemu32` the kernel stops in the bootstrap, before `kmain` (ROADMAP X.1): the boot tests that need `kmain` print `N/A` there, counted apart from passes and failures in the summary line |
+| Boot tests | Kernel reaches milestones | QEMU `-display none -serial stdio -device isa-debug-exit,iobase=0xf4,iosize=0x04`. The kernel prints markers and exits with a status code; a script checks both. QEMU's default CPU model is `qemu64`; the long-mode tests also boot under `-cpu qemu32` (ROADMAP 1.4b), and the whole suite runs under both from ROADMAP 1.7. VGA text memory is read through GDB, the CRTC cursor registers through the QEMU monitor's port I/O commands (`monitor o`, `monitor i`), and a normal boot saves a screenshot with `monitor screendump` (ROADMAP 1.6). The test of `make run`'s QEMU configuration reads the VM run state through QMP (ROADMAP 1.7). Under `-cpu qemu32` the kernel stops in the bootstrap, before `kmain` (ROADMAP X.1): the boot tests that need `kmain` print `N/A` there, counted apart from passes and failures in the summary line. So do the VGA text tests when GRUB grants a framebuffer. The log of a normal boot must hold one line of each subsystem, in order; other lines may stand between them. The expectations were brought up to date on 2026-12-16; the boot tests have not been run since X.1 |
 | Compile-time tests | Pure `constexpr` logic: address types, `phys_to_virt()` edge cases, the VGA screen logic, the formatter and its format-string check, the console's control characters | `tests/compile/*.cpp`, `static_assert` only; compiled with the 32-bit flags (`make check-i686`) and the x86_64 flags (`make check-x86_64`), never linked |
 | Portability checks | Headers and compile-time tests stay valid in both modes; until X.1, also the 32-bit kernel's C++ for x86_64 | `make check-x86_64` compiles every kernel C++ source to an object with the x86_64 flags, plus every header in `include/` on its own and the compile-time tests (compile only, `-Werror`); `make check-i686` compiles the headers and the compile-time tests with the 32-bit flags. Part of `make test`, where boot tests also check that the objects are ELF64 and that a pointer stored in a `uint32_t` is rejected |
 | Manual | Display, keyboard and mouse behaviour | `make run`; results are recorded in ROADMAP.md with evidence |

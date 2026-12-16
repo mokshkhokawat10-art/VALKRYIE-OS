@@ -19,7 +19,7 @@ namespace {
 
 constexpr elf::Limits kLimits{kSegmentBase, kSegmentLimit, kMaxImagePages};
 
-// How much of a file one VFS read copies, with interrupts off.
+// How much of a file one VFS read copies, under the VFS lock.
 constexpr size_t kReadChunk = 4096;
 
 // The page permissions of a segment: always user and readable; NX unless

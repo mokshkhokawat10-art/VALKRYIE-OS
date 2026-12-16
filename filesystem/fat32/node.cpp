@@ -97,11 +97,14 @@ uint64_t FatNode::size() const {
         ScanPosition position;
         Entry entry;
         uint64_t count = 0;
-        while (m_volume.scan(m_first_cluster, position, entry) == Status::kOk) {
+        Status status = m_volume.scan(m_first_cluster, position, entry);
+        while (status == Status::kOk) {
             ++count;
+            status = m_volume.scan(m_first_cluster, position, entry);
         }
         m_entry_count = count;
-        m_entry_count_valid = true;
+        // Cut short by an error: counted again the next time.
+        m_entry_count_valid = status == Status::kNotFound;
     }
     return m_entry_count;
 }
@@ -427,6 +430,7 @@ Status FatNode::write(uint64_t offset, lib::StringView data, size_t& count) {
     }
     const uint32_t need = clusters_for(m_volume.m_boot, end);
     const uint32_t had = m_chain_length;
+    const uint32_t old_first = m_first_cluster;
     const uint32_t old_last = m_last_cluster;
     const uint32_t old_size = m_file_size;
     // The clusters first, all of them: a full volume refuses the write
@@ -468,20 +472,28 @@ Status FatNode::write(uint64_t offset, lib::StringView data, size_t& count) {
             return status;
         }
     }
-    // Undo the growth, so that the chain matches the size again.
+    // Undo the growth, so that the chain matches the size again. The new
+    // clusters are given back only when nothing names them any more: the entry
+    // on the disk is the old one, and the old last cluster ends the chain.
+    // Otherwise they stay in the file's chain, where its next write uses them:
+    // a chain too long, never two files in one cluster.
     m_file_size = old_size;
     if (need > had) {
-        if (had == 0) {
-            static_cast<void>(m_volume.free_chain(added_first, need - had));
-            m_first_cluster = kNoCluster;
-        } else {
-            static_cast<void>(m_volume.set_fat_entry(old_last, kEndOfChain));
+        uint8_t entry[kEntryBytes] = {};
+        bool cut = m_volume.read_entry(m_entry_lba, m_entry_offset, entry) == Status::kOk &&
+                   entry_first_cluster(entry) == old_first &&
+                   load32(entry, kOffFileSize) == old_size;
+        if (cut && had != 0) {
+            cut = m_volume.set_fat_entry(old_last, kEndOfChain) == Status::kOk;
+        }
+        if (cut) {
+            m_first_cluster = old_first;
+            m_chain_length = had;
+            m_last_cluster = old_last;
+            m_cursor_index = 0;
+            m_cursor_cluster = old_first;
             static_cast<void>(m_volume.free_chain(added_first, need - had));
         }
-        m_chain_length = had;
-        m_last_cluster = old_last;
-        m_cursor_index = 0;
-        m_cursor_cluster = m_first_cluster;
         static_cast<void>(m_volume.commit());
     }
     return status;
@@ -510,52 +522,56 @@ Status FatNode::truncate(uint64_t length) {
     if (const Status status = check_chain(); status != Status::kOk) {
         return status;
     }
+    const uint32_t old_first = m_first_cluster;
+    const uint32_t old_size = m_file_size;
+    const uint32_t old_length = m_chain_length;
     const uint32_t keep = clusters_for(m_volume.m_boot, length);
+    const bool shrinks = keep < old_length;
+    // Where the chain is cut, found while an error still changes nothing.
+    uint32_t last = kNoCluster;       // the last cluster kept
+    uint32_t dropped = old_first;     // the first one given back
+    if (shrinks && keep != 0) {
+        if (const Status status = cluster_at(keep - 1, last); status != Status::kOk) {
+            return status;
+        }
+        Link link = Link::kEnd;
+        if (const Status status = m_volume.next_link(last, dropped, link); status != Status::kOk) {
+            return status;
+        }
+        if (link != Link::kNext) {
+            return m_volume.corrupt("chain ended early while truncating", last, link);
+        }
+    }
     // The entry first (the smaller size), then the clusters it no longer
     // covers: a failure in between leaves the chain longer than the file
     // (lost clusters, reported as corrupt), never a size beyond the chain.
-    const uint32_t old_first = m_first_cluster;
     m_file_size = static_cast<uint32_t>(length);
     if (keep == 0) {
         m_first_cluster = kNoCluster;
     }
     if (const Status status = store_entry(*this); status != Status::kOk) {
+        // The node keeps describing the chain, which is still whole.
+        m_file_size = old_size;
+        m_first_cluster = old_first;
         return status;
     }
-    if (keep < m_chain_length) {
-        if (keep == 0) {
-            if (const Status status = m_volume.free_chain(old_first, m_chain_length);
-                status != Status::kOk) {
-                return status;
-            }
-            m_last_cluster = kNoCluster;
-        } else {
-            uint32_t last = kNoCluster;
-            if (const Status status = cluster_at(keep - 1, last); status != Status::kOk) {
-                return status;
-            }
-            uint32_t next = 0;
-            Link link = Link::kEnd;
-            if (const Status status = m_volume.next_link(last, next, link); status != Status::kOk) {
-                return status;
-            }
-            if (link != Link::kNext) {
-                return m_volume.corrupt("chain ended early while truncating", last, link);
-            }
+    if (shrinks) {
+        if (keep != 0) {
             if (const Status status = m_volume.set_fat_entry(last, kEndOfChain);
                 status != Status::kOk) {
                 return status;
             }
-            if (const Status status = m_volume.free_chain(next, m_chain_length - keep);
-                status != Status::kOk) {
-                return status;
-            }
-            m_last_cluster = last;
         }
+        // The chain ends here now, whatever becomes of the clusters behind it.
         m_chain_length = keep;
+        m_last_cluster = last;
+        m_cursor_index = 0;
+        m_cursor_cluster = m_first_cluster;
+        if (const Status status = m_volume.free_chain(dropped, old_length - keep);
+            status != Status::kOk) {
+            return status;
+        }
     }
-    m_cursor_index = 0;
-    m_cursor_cluster = m_first_cluster;
     return m_volume.commit();
 }
 

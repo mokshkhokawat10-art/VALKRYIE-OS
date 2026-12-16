@@ -107,10 +107,15 @@ public:
         return Status::kNotDirectory;
     }
 
-    // The bytes a removed file no longer counts (ROADMAP 9.4).
+    // A removed file: out of the counters (ROADMAP 9.4), its contents freed.
+    // The node stays, as an empty file (RamDirectory::remove()).
     void forget() {
         totals.m_bytes -= m_size;
         --totals.m_files;
+        heap::kfree(m_data);
+        m_data = nullptr;
+        m_size = 0;
+        m_capacity = 0;
     }
 
 private:

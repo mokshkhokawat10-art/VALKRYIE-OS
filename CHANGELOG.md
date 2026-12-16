@@ -12,6 +12,55 @@ migration.
 
 ## Unreleased (branch `x86_64-migration`, after 0.1.0)
 
+### Stabilization pass before Phase 9.7 (2026-12-16)
+
+No new features. All defects were found by reading the code.
+
+#### Fixed
+
+- **FAT32, possible damage to a volume after a disk error:**
+  - A truncation whose directory entry could not be written left the file in
+    memory with the new size and, when emptied, without its first cluster. It now
+    stays as it was.
+  - Undoing a failed write freed clusters that the disk might still name. They
+    are now freed only when the disk shows that nothing does.
+  - A directory entry whose write is reported as failed is read back before
+    anything is undone.
+  - A cluster that was allocated but could not be linked is freed again.
+- FAT32: a directory's entry count is not kept when a read error cut it short,
+  and a directory with all 65536 slots in use is no longer called corrupt.
+- ramfs: removing a file frees its contents, which were leaked before.
+- The current directory cannot be removed, moved or unmounted under another
+  spelling of its name (case or 8.3 alias).
+- Shell: `ls` reports a directory that cannot be read, instead of showing it as
+  shorter or empty. `ls -l`, `rm -r` and `mv` refuse a path that gets too long
+  instead of using one cut short.
+
+#### Changed
+
+- Test expectations brought up to date with the direct map, the framebuffer
+  console and today's boot log: `tests/compile/memory_address_test.cpp`,
+  `tests/compile/vga_text_test.cpp`, `tests/boot/boot_test.sh`.
+
+#### Demonstrated
+
+In one QEMU boot (BIOS, `qemu64`) on a copy of the FAT32 disk, with chosen sectors
+refused: the failed truncation and the failed first write of an empty file, each
+followed by successful use of the same file; `ls` of an unreadable directory; the
+current directory in another case; ordinary commands on both file systems. A checker
+on the host found the volume consistent afterwards.
+
+#### Implemented, not demonstrated
+
+- The remaining fixes and their other branches (ROADMAP, stabilization pass).
+- UEFI. `make test` and the full `make check-*` targets were not run; only the two
+  changed compile-time tests were compiled, in both modes.
+
+#### Known limitation
+
+- A mount point inside a FAT32 volume is recognized only under the spelling it was
+  mounted with.
+
 ### Phase 9.6 — Reliability and user-space file access (2026-12-15)
 
 #### Fixed (the three known issues of 9.5)
