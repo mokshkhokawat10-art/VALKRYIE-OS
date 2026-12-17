@@ -22,9 +22,10 @@ Where the project stands on 2026-12-16. None of these states means "tested":
 | State | What it covers |
 |---|---|
 | **Implemented**: written, builds with zero warnings, committed | Day 1 to Phase 9.6 and the stabilization pass after it, except the tasks under "Not started" |
-| **Demonstrated in QEMU**: seen working, on BIOS only | The boot to the desktop with the shell and the System Monitor (0.1.0); ring 3, system calls, the user library, the ELF loader (8.4–8.6); RAM disks, ATA disks, storage I/O and partitions, FAT32 and its services, files from ring 3 (9.1–9.6); five of the ten stabilization fixes, in part or whole |
+| **Demonstrated in QEMU**: seen working, on BIOS only | The boot to the desktop with the shell and the System Monitor (0.1.0); ring 3, system calls, the user library, the ELF loader (8.4–8.6); RAM disks, ATA disks, storage I/O and partitions, FAT32 and its services, files from ring 3 (9.1–9.6); interactive user programs (9.7); five of the ten stabilization fixes, in part or whole |
 | **Implemented, not yet demonstrated** | **UEFI boot**; the VGA text console as a fallback when GRUB grants no framebuffer; most window operations of the desktop; the failure paths listed per phase in the roadmap's backlogs; real hardware. The boot tests and the full compile-only checks have not been run on the current kernel |
-| **Not started** | Roadmap tasks 1.8 (editor configuration), 2.8 and 4.7 (host unit tests), all P1; Phase 9.7 and later, which have no scope yet |
+| **Not started** | Roadmap tasks 1.8 (editor configuration), 2.8 and 4.7 (host unit tests), all P1; Phase 9.8 and later, which have no approved scope |
+| **Implemented and committed** | Phase 9.7, interactive user programs: all eight tasks |
 
 By stage:
 
@@ -48,6 +49,7 @@ By stage:
 | Phase 9.5: FAT32 file system services: metadata (attributes, creation, modification and access times; `stat`, `ls -l`), rename and move of files and directories (`mv`), access control (read-only and read-write mount policies, FAT's read-only attribute, `attrib`; no invented Unix permissions), directory management (lookup through cached entries, `rmdir`, `rm -r`, `mkdir -p`), a bounded sector cache with explicit invalidation (`sync`, `sync -i`), service calls `rename`, `set_attributes`, `sync` and a richer `stat` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-15. **Demonstrated in one QEMU session only** (one boot, 2026-12-14) with the Phase 9.5 development image on a copy of the FAT32 disk: the new commands and the refusals listed below; mtools read the result back. **Implemented but not demonstrated**: listed below, among them `rm -r` of a directory with contents, renames in the ramfs, of open files and in case only, and cache replacement. Not run: the boot and compile-time test suites, UEFI. Design: [ARCHITECTURE.md §8](docs/ARCHITECTURE.md) |
 | Phase 9.6: file system reliability (recursive removal stops at mount points, moving a missing path reports it, directory moves undone or stopped safely when the disk refuses a write) and user-space file access: system calls `open`, `read`, `write`, `close` and `stat`, file descriptors per process, closed when the process ends, and the user library's wrappers; demo behind `filedemo` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-15. **Demonstrated** 2026-12-15 in QEMU (BIOS) on copies of the FAT32 disk: 7 of 7 checks in each of two boots, the shell fixes, and directory moves with injected disk errors (below). Not run: the boot and compile-time test suites, UEFI. Design: [ARCHITECTURE.md §6, §8, §9](docs/ARCHITECTURE.md) |
 | Stabilization pass before Phase 9.7: FAT32 error handling, ramfs, file services, shell, outdated test expectations | Implemented 2026-12-16; builds with zero warnings. **Demonstrated in part** 2026-12-16 in one QEMU boot (BIOS) with injected disk errors (below). The updated boot tests have not been run; UEFI not demonstrated |
+| Phase 9.7: interactive user programs: the shell runs ELF programs from `/bin` or a disk by name, with arguments; programs read the keyboard, start, wait for and end other programs; Ctrl+C ends the program in the foreground; exit statuses are shown; system calls `spawn`, `wait`, `terminate` and `read_key`, keyboard input through `read`, the user library's wrappers; six programs (`args`, `guess`, `keys`, `spin`, `launcher`, `spawntest`) | Implemented 2026-12-16, after 0.1.0; builds with zero warnings; **committed 2026-12-17**. **Demonstrated** 2026-12-16 in QEMU (BIOS) in the text console and on the desktop (below). Not run: the boot and compile-time test suites, UEFI. Design: [ARCHITECTURE.md §6, §7, §9](docs/ARCHITECTURE.md) |
 
 "Not run" and "not verified" are literal: the boot test suite (`make test`), a
 UEFI boot and the systematic checks of Days 3–8 are in the verification backlog
@@ -205,6 +207,80 @@ boots "VALKRYIE OS (ELF demo)" (`elfdemo`) by default. Three boots in QEMU
   shell kept running (`uptime`, `ps`, `ls /bin`).
 
 Evidence: [docs/ROADMAP.md](docs/ROADMAP.md), task 8.6.
+
+### Interactive user programs (Phase 9.7, 2026-12-16, after 0.1.0)
+
+Type the name of a program in `/bin`, with arguments, at the shell's prompt:
+
+```
+valkryie:/> args one "two words"
+args: argc is 3
+args:   arg(0) = "/bin/args"
+args:   arg(1) = "one"
+args:   arg(2) = "two words"
+args: exited with code 2
+valkryie:/> spin
+spin: process 8 computes until it is stopped
+^C
+spin: interrupted by Ctrl+C, exit code 130
+```
+
+A program in the foreground has the keyboard until it ends; Ctrl+C ends it and the
+programs it has started. `run -b <program>` starts one in the background, `ps` shows the
+PIDs, `kill <pid>` ends a program, and a path such as `/mnt/ata0p1/args` runs a file
+from a disk. The programs to try:
+
+| Program | Shows |
+|---|---|
+| `args [text]...` | the arguments it was given; exits with their number |
+| `guess [limit]` | a number game: line input |
+| `keys [seconds]` | each key press as a program gets it |
+| `spin [seconds]` | a busy loop that never calls the kernel, for Ctrl+C |
+| `launcher` | a command prompt in ring 3 that starts other programs, `&` for the background |
+| `spawntest` | checks the calls and their refusals by itself |
+
+`hello`, `sysinfo`, `procdemo` and `perms` (ends with a page fault, on purpose) of
+Phase 8.6 run from the shell too. In a program:
+
+```cpp
+#include "user/ulib.hpp"
+using namespace valk;
+
+int main() {
+    ulib::print("Program to run: ");
+    char buffer[64];
+    lib::StringView line;
+    const ulib::Result<bool> read = ulib::read_line(buffer, line);
+    if (read.ok() && read.value() && line == "args") {
+        const char* const arguments[] = {"from", "ring 3"};
+        const ulib::Result<ulib::ExitStatus> status = ulib::run("/bin/args", arguments);
+        if (status.ok()) {
+            ulib::println("it exited with code %d", status.value().m_code);
+        }
+    }
+    return ulib::argc() - 1;
+}
+```
+
+The development ISO `build/dev/phase9.7/valkryie-phase9.7-dev.iso` is local only, not a
+release. **Demonstrated** in QEMU (BIOS, `qemu64`, 256 MiB), in the text console and on
+the desktop, with keys sent by a script:
+
+- programs from `/bin` and from a copy of the FAT32 disk, with up to 15 arguments;
+  exit codes, a crash and an interruption shown by the shell;
+- unknown names, a text file, a directory and damaged ELF files refused with a message;
+- line input with Backspace, Ctrl+D and typing ahead; single keys with Shift and Ctrl,
+  arrows and function keys;
+- Ctrl+C on a busy loop, on a program inside `launcher`, on a launcher inside a
+  launcher, on a launcher with two programs in the background, and at twelve moments of
+  a program that was starting and ending others: each time the shell came back and
+  no process was left;
+- 53 programs at once and the next one refused, 100 more one after another, heap blocks
+  equal before and after;
+- the desktop, the System Monitor, and the demonstrations of 8.4 to 8.6 and 9.6.
+
+**Implemented, not demonstrated**: listed in [docs/ROADMAP.md](docs/ROADMAP.md), section
+9.7, among them running out of memory while a program starts, a full key queue, and UEFI.
 
 ### Stabilization pass (2026-12-16, after Phase 9.6)
 
@@ -692,10 +768,11 @@ Evidence: [docs/ROADMAP.md](docs/ROADMAP.md), task 9.1.
 | Drivers | Serial COM1 (kernel log), VGA text, linear framebuffer, PS/2 keyboard and mouse, CMOS RTC, reboot and power off, ATA/IDE disks (polled PIO, LBA28; Phase 9.2) |
 | Files | VFS with an in-memory filesystem, filled at boot from an initrd (USTAR); mount points, and FAT32 volumes on disk partitions mounted on `/mnt/<device>` at boot (Phase 9.4); metadata, rename and move, read-only mount policies and attributes, a sector cache (Phase 9.5); system calls on files and descriptors per process for ring-3 programs (Phase 9.6) |
 | Storage | Block device interface with checked sector requests, a device registry, RAM disks, volumes for future disk file systems (Phase 9.1); ATA/IDE disks as block devices `ata0`…, found at boot (Phase 9.2); a storage I/O manager (multi-sector and byte-range transfers, a lock per disk) and MBR primary partitions as block devices `ata0p1`… (Phase 9.3); FAT32 on a partition or a whole disk: 8.3 and long names, subdirectories, files over many clusters, create, read, write, append, truncate, remove, mount and unmount, read-only mounts (Phase 9.4); timestamps and attributes, rename and move, a bounded sector cache (Phase 9.5) |
-| Shell | Line editing and history; `help`, `clear`, `echo`, `version`, `meminfo`, `uptime`, `date`, `cpuinfo`, `ps`, `programs`, `run`, `sleep`, `ls`, `cat`, `pwd`, `cd`, `mkdir`, `touch`, `write`, `rm [-r]`, `truncate`, `mv`, `stat`, `attrib`, `rmdir`, `mkdir -p`, `ls -l`, `mount`, `umount`, `df`, `sync`, `lsblk`, `readsec`, `disks`, `partitions`, `diskinfo`, `readsector`, `reboot`, `shutdown` |
+| Shell | Line editing and history; `help`, `clear`, `echo`, `version`, `meminfo`, `uptime`, `date`, `cpuinfo`, `ps`, `programs`, `run [-b]`, `kill`, `sleep`, `ls`, `cat`, `pwd`, `cd`, `mkdir`, `touch`, `write`, `rm [-r]`, `truncate`, `mv`, `stat`, `attrib`, `rmdir`, `mkdir -p`, `ls -l`, `mount`, `umount`, `df`, `sync`, `lsblk`, `readsec`, `disks`, `partitions`, `diskinfo`, `readsector`, `reboot`, `shutdown` |
+| Programs | Static ELF64 executables in ring 3 (Phase 8.6), each a process with its own address space; started from the shell by name with arguments, or by other programs; keyboard input, Ctrl+C, background programs, exit statuses (Phase 9.7); 14 system calls and a C++ library |
 | Desktop | Double-buffered compositor with dirty rectangles; window manager (move, resize, minimize, maximize, close, focus, Alt+Tab); wallpaper, icons, taskbar with clock and CPU/RAM use, start menu; resizable terminal window with a blinking cursor; System Monitor and About applications |
 
-The shell and the applications use only a system service API
+The shell and the desktop applications use only a system service API
 (`include/sys/`) shaped like system calls, though they still run in ring 0
 ([docs/ARCHITECTURE.md §9](docs/ARCHITECTURE.md)).
 
@@ -761,8 +838,8 @@ Or boot a release image directly:
 The GRUB menu is hidden; hold Shift or Esc while GRUB starts for **"VALKRYIE OS
 (text console)"**, which skips the desktop. On the desktop, Ctrl+Esc opens the start
 menu, Alt+Tab switches windows and Alt+F4 closes an application window; in the
-shell, `help` lists the commands and `run monitor` opens the System Monitor. A guided
-tour: [docs/DEMO.md](docs/DEMO.md).
+shell, `help` lists the commands, `run monitor` opens the System Monitor and `programs`
+lists the programs you can start by name. A guided tour: [docs/DEMO.md](docs/DEMO.md).
 
 With `make run-disk` the shell's `lsblk` and `readsec` reach the development
 disk. The menu entry **"VALKRYIE OS (ATA disk demo)"** runs the Phase 9.2
@@ -795,25 +872,28 @@ a few files of their own on `/mnt/ata0p1`.
   user library (8.5B) and ELF loader (8.6) demonstration paths have been
   exercised, and of Phase 9 the block device (9.1), ATA disk (9.2),
   storage I/O and partition (9.3), FAT32 (9.4) and user file (9.6)
-  demonstrations, and shell sessions of the FAT32 services (9.5, 9.6, the
-  stabilization pass) (see Status).
+  demonstrations, shell sessions of the FAT32 services (9.5, 9.6, the
+  stabilization pass) and those of the user programs (9.7) (see Status).
 - Seen in the Phase 8 demonstrations, not fixed: log lines from
   two threads can interleave in the middle of a line, and the shell redraws its
   input line and output at its first prompt's row, over messages printed after
   that prompt, which then vanish from the terminal window (the serial log keeps
   them).
-- The shell and the applications run in **ring 0** as kernel threads. Since
-  Phase 8.1 (after 0.1.0) each is a kernel process with, since 8.2, a private
-  address space. Phase 8.4 adds the ring-3 foundation, used so far only by two
-  demonstration programs (the GRUB entry "VALKRYIE OS (ring 3 demo)").
-  Phase 8.5A adds six system calls through `int 0x80` and `SYSCALL`, 8.5B a
-  C++ library over them, 8.6 an ELF loader, and 9.6 four calls on files. Ring-3
-  programs exist so far only as demonstrations (the GRUB entries "VALKRYIE OS
-  (system call demo)", "VALKRYIE OS (user library demo)", "VALKRYIE OS (ELF
-  demo)" and "VALKRYIE OS (user file demo)"); only the
-  kernel starts them: no shell command or system call starts a program.
-  A flat 8.5B application has no writable globals; an ELF program has them.
-  Neither reads arguments, and there is no heap and no keyboard input yet.
+- The shell and the desktop applications run in **ring 0** as kernel threads, each
+  in a kernel process of its own. The programs in `/bin` run in ring 3.
+- User programs (Phase 9.7):
+  - No pipes, redirection or inherited files: programs interact through
+    arguments, exit codes and files.
+  - No signals: a program cannot catch Ctrl+C or clean up before it ends.
+  - No job control: a program cannot move between foreground and background.
+  - A program that ends by itself, or through `kill`, leaves those it started
+    running; Ctrl+C ends them with it.
+  - What a background program prints can land in the line being typed.
+  - At most 15 arguments and 2 KiB of text; 56 processes before programs are refused.
+    One thread per program, no heap, no environment. No user accounts: any program
+    may run any file.
+  - Only the kernel's shell has `kill` for every program; a program can end only
+    its own children. Flat 8.5B applications have no arguments.
 - File system calls (Phase 9.6): paths must be absolute (a program has no
   current directory); at most 4096 bytes per `read` or `write`; no seek, no
   directory listing, and no call that removes, renames or creates a directory.
@@ -935,8 +1015,8 @@ VALKRYIE/
 
 ## Future objectives
 
-None of these has been started: the shell and the applications in ring 3, more
-system calls (directories, starting programs), storage beyond today's FAT32 (a file
+None of these has been started: the shell and the desktop applications in ring 3, more
+system calls (directories, a current directory), storage beyond today's FAT32 (a file
 system check, a block cache; AHCI and VirtIO drivers after PCI enumeration), APIC
 and SMP, and eventually networking.
 

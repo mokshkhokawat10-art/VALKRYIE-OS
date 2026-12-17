@@ -25,6 +25,18 @@ void Terminal::begin_line(lib::StringView text) {
     m_line.clear();
     m_history.stop_browsing();
     prompt();
+    m_for_program = false;
+    m_end_of_input = false;
+    m_editing = true;
+}
+
+void Terminal::begin_input() {
+    m_prompt_size = 0;
+    m_line.clear();
+    m_history.stop_browsing();
+    prompt();  // an empty one: only notes where the line starts
+    m_for_program = true;
+    m_end_of_input = false;
     m_editing = true;
 }
 
@@ -33,10 +45,7 @@ bool Terminal::handle_key(const KeyEvent& event) {
         return false;
     }
     if (event.has(drivers::kModifierCtrl)) {
-        if (event.m_key == Key::kCharacter) {
-            handle_control(event.m_character);
-        }
-        return false;
+        return event.m_key == Key::kCharacter && handle_control(event.m_character);
     }
     switch (event.m_key) {
     case Key::kCharacter:
@@ -67,14 +76,14 @@ bool Terminal::handle_key(const KeyEvent& event) {
         break;
     case Key::kUp: {
         lib::StringView recalled;
-        if (m_history.older(m_line.text(), recalled)) {
+        if (!m_for_program && m_history.older(m_line.text(), recalled)) {
             replace_line(recalled);
         }
         break;
     }
     case Key::kDown: {
         lib::StringView recalled;
-        if (m_history.newer(recalled)) {
+        if (!m_for_program && m_history.newer(recalled)) {
             replace_line(recalled);
         }
         break;
@@ -85,7 +94,8 @@ bool Terminal::handle_key(const KeyEvent& event) {
     return false;
 }
 
-void Terminal::handle_control(char c) {
+// True if it finished the line.
+bool Terminal::handle_control(char c) {
     switch (c) {
     case 'a':
     case 'A':
@@ -104,6 +114,15 @@ void Terminal::handle_control(char c) {
     case 'C':
         cancel();
         break;
+    case 'd':
+    case 'D':
+        if (m_for_program && m_line.empty()) {
+            m_console->write("\n");
+            m_end_of_input = true;
+            m_editing = false;
+            return true;
+        }
+        break;
     case 'l':
     case 'L':
         redraw_screen();
@@ -111,6 +130,7 @@ void Terminal::handle_control(char c) {
     default:
         break;
     }
+    return false;
 }
 
 // The prompt in its colour; the line starts where it ends.
@@ -127,7 +147,9 @@ void Terminal::prompt() {
 void Terminal::submit() {
     place_cursor(m_line.size());
     m_console->write("\n");
-    m_history.add(m_line.text());
+    if (!m_for_program) {
+        m_history.add(m_line.text());
+    }
     m_editing = false;
 }
 

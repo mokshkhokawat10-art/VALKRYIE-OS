@@ -41,6 +41,10 @@ enum class Status : int32_t {
     // ROADMAP 9.5: rename, move and access control.
     kCrossDevice = -19,     // a move between two file systems
     kPermissionDenied = -20,  // the entry's own attributes forbid it
+    // ROADMAP 9.7: programs.
+    kNotExecutable = -21,     // not an ELF executable this kernel can run
+    kTooManyProcesses = -22,  // no process slot left for a program
+    kNotForeground = -23,     // the keyboard is another program's, or the shell's
 };
 
 [[nodiscard]] constexpr lib::StringView status_name(Status status) {
@@ -87,6 +91,12 @@ enum class Status : int32_t {
         return "cannot move between file systems";
     case Status::kPermissionDenied:
         return "permission denied";
+    case Status::kNotExecutable:
+        return "not an executable program";
+    case Status::kTooManyProcesses:
+        return "too many processes";
+    case Status::kNotForeground:
+        return "not in the foreground";
     }
     return "unknown error";
 }

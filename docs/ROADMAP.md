@@ -24,9 +24,9 @@ As of 2026-12-16:
 | State | Scope |
 |---|---|
 | Implemented | Day 1 to 9.6 and the stabilization pass, except 1.8, 2.8 and 4.7 |
-| Demonstrated in QEMU (BIOS only) | Day 1 and X.1 (their boot tests passed at the time); the desktop, shell and System Monitor (0.1.0); 8.4–8.6; 9.1–9.6; parts of the stabilization pass |
+| Demonstrated in QEMU (BIOS only) | Day 1 and X.1 (their boot tests passed at the time); the desktop, shell and System Monitor (0.1.0); 8.4–8.6; 9.1–9.7; parts of the stabilization pass |
 | Implemented, not yet demonstrated | UEFI boot (7.3, 7.6); the VGA text fallback (3.6); the items of the verification backlogs |
-| Not started | 1.8, 2.8, 4.7 (P1); 9.7 and later (no scope yet) |
+| Not started | 1.8, 2.8, 4.7 (P1); 9.8 and later (no approved scope) |
 
 | Phase | Scope | Status |
 |---|---|---|
@@ -40,7 +40,7 @@ As of 2026-12-16:
 | Day 6 | Graphical environment and desktop | In progress, on branch `x86_64-migration`: 6.1–6.7 implemented 2026-12-12, committed 2026-12-12 (`9038201`); booted within release 0.1.0 (BIOS, see Day 7) into the graphical desktop, not tested |
 | Day 7 | Integration, release, docs, UEFI | In progress, on branch `x86_64-migration`: 7.1–7.6 implemented or written 2026-12-12 (plan revised: implementation only), committed 2026-12-12 (`1a85eed`). Release image 0.1.0 generated 2026-12-12, BIOS + UEFI; **booted on BIOS** in QEMU 2026-12-12 into the graphical desktop, the shell and the System Monitor explored interactively (reported by you); **UEFI boot not demonstrated** (7.3, 7.6). No tests run. Verification backlog in the Day 7 section |
 | Phase 8 | Processes | In progress, on branch `x86_64-migration`: 8.1 (process control block and process manager), 8.2 (private address spaces, CR3 switching), 8.3 (process lifecycle) and 8.4 (ring 3 foundation) implemented 2026-12-12; build with zero warnings; committed 2026-12-12 in one commit for 8.1–8.4. The ring 3 demonstration was exercised 2026-12-12 in QEMU with the Phase 8.4 development ISO: `ring3-exit` ran in ring 3 and exited with code 55; `ring3-fault` took a user-mode page fault on kernel memory and ended with exit code 142; the kernel and the shell went on (8.4 row). 8.5A (kernel system-call infrastructure: dispatcher, six calls, checked user-memory copies, `SYSCALL`/`SYSRET` beside `int 0x80`) implemented 2026-12-12; its eight ring-3 demonstration programs added 2026-12-13; build with zero warnings; **demonstrated** 2026-12-13 in QEMU with the Phase 8.5A development ISO: all eight programs ended as expected, through both `SYSCALL` and `int 0x80`, in two boots (8.5A row); committed 2026-12-13 (see the changelog). 8.5B (user-space system-call library: C++ wrappers over the 8.5A ABI, `Result`/`Error`, process information, console output, a minimal runtime, a separate user build; eight applications in C++) implemented 2026-12-13; build with zero warnings; **demonstrated** 2026-12-13 in QEMU with the Phase 8.5B development ISO: all eight applications ended as expected, every call through the library's `SYSCALL` (8.5B row); committed 2026-12-13 (see the changelog). 8.6 (ELF64 executable loader: static ET_EXEC files from the VFS into their own address spaces, per-segment permissions, zero-filled .bss, a System V initial stack below a guard gap, `exec::spawn_elf()`; four ELF programs in the initrd's `/bin`) implemented 2026-12-13; build with zero warnings; **demonstrated** 2026-12-13 in QEMU with the Phase 8.6 development ISO: 31 of 31 checks passed in each of three boots (8.6 row); committed 2026-12-13 (see the changelog). The rest of Phase 8 is not verified (backlogs in the Phase 8 section) |
-| Phase 9 | Persistent storage | In progress, on branch `x86_64-migration`: 9.1 (block device subsystem: a generic `BlockDevice` interface whose public calls check every request, a device registry with stable ids and names, a RAM-backed device and its factory, the `fs::Volume` boundary for future file systems) implemented 2026-12-13; build with zero warnings; **demonstrated** 2026-12-13 in QEMU with the Phase 9.1 development ISO: 69 of 69 checks passed in each of two boots (9.1 row); committed 2026-12-13 (see the changelog). 9.2 (ATA/IDE PIO driver: both legacy channels, master and slave, IDENTIFY DEVICE, LBA28 PIO reads and writes with bounded waits, FLUSH CACHE, read-only disks, a sleeping lock per channel, registration as `ata0`…; a persistent raw development disk for QEMU; `lsblk` and `readsec` in the shell) implemented 2026-12-13; build with zero warnings; **demonstrated** 2026-12-13 in QEMU with the Phase 9.2 development ISO and the development disk as primary IDE master: 48 of 48 checks in each boot with the disk, the writes of each boot found intact by the next, 35 of 35 with the disk read-only (`ataro`, on a copy), absent drives handled without a disk attached (9.2 row); committed 2026-12-13 (see the changelog). 9.3 (storage I/O manager: multi-sector and byte-range transfers with every argument checked first, one sleeping lock per disk shared by its partitions, counters and error records; MBR partition tables, primary partitions registered as block devices `ata0p1`… with partition-relative I/O; shell commands `disks`, `partitions`, `diskinfo`, `readsector`; a partitioned development disk) implemented 2026-12-13; full rebuild with zero warnings; **demonstrated** 2026-12-14 in QEMU with the Phase 9.3 development ISO: 93 of 93 and 94 of 94 checks with the partitioned disk, 96 of 96 in both two-disk runs, each of five runs found the previous run's writes, 27 of 29 without a disk (the two failed checks need a disk) (9.3 row); committed 2026-12-14 (see the changelog). 9.4 (FAT32: boot sector and BPB, FAT and cluster management with free-cluster tracking and chain checks against loops and bad or reserved values, 8.3 and long names, subdirectories, files over many clusters with create, read, write, append, truncate and delete; VFS mount points and a VFS lock, mount, unmount and detection; every FAT32 volume mounted on `/mnt/<device>` at boot; shell `mount`, `umount`, `df`, `write`, `rm`, `truncate`; a FAT32 development disk made by mtools) implemented 2026-12-14; full rebuild with zero warnings; **demonstrated** 2026-12-14 in QEMU with the Phase 9.4 development ISO: 130 of 130 checks on the fresh disk, then 133 of 133 in each of four further runs, each finding the previous run's files; no disk handled; the new shell commands used; mtools read back what the kernel wrote; the 8.6 and 9.3 demonstrations still pass on this kernel (9.4 row); committed 2026-12-14 (see the changelog). 9.5 (FAT32 services: metadata with attributes and timestamps, rename and move of files and directories with cycle checks, an access-control abstraction with read-only and read-write mount policies and FAT's read-only attribute, lookups through cached directory entries, `rmdir`/`rm -r`/`mkdir -p`, a bounded 32 KiB sector cache per volume with explicit invalidation; service calls `rename`, `set_attributes`, `sync`, a richer `stat`; shell `mv`, `stat`, `attrib`, `rmdir`, `sync`, `ls -l`) implemented 2026-12-14; builds with zero warnings; **demonstrated** 2026-12-14 in one QEMU shell session with the Phase 9.5 development image on a copy of the FAT32 disk, mtools reading the result back (9.5 row); the paths that session did not reach are implemented only (9.5 backlog); no test suite run; committed 2026-12-15 (see the changelog). 9.6 (reliability: recursive removal stops at mount points, a missing source is reported, directory moves undone or the volume stopped when the disk refuses a write; user-space file access: system calls `open`, `read`, `write`, `close`, `stat`, descriptor tables per process with clean-up when it ends, termination deferred inside file operations, user library wrappers) implemented 2026-12-15; builds with zero warnings; **demonstrated** 2026-12-15 in QEMU on copies of the FAT32 disk: 7 of 7 checks in each of two boots, the shell fixes, and moves with injected disk errors (9.6 row); no test suite run; committed 2026-12-15 (see the changelog). A stabilization pass followed on 2026-12-16: ten defects fixed, outdated test expectations updated; builds with zero warnings; **demonstrated in part** in one QEMU boot (the section after 9.6); no test suite run. 9.7 and later not started |
+| Phase 9 | Persistent storage; interactive user programs (9.7) | In progress, on branch `x86_64-migration`: 9.1 (block device subsystem: a generic `BlockDevice` interface whose public calls check every request, a device registry with stable ids and names, a RAM-backed device and its factory, the `fs::Volume` boundary for future file systems) implemented 2026-12-13; build with zero warnings; **demonstrated** 2026-12-13 in QEMU with the Phase 9.1 development ISO: 69 of 69 checks passed in each of two boots (9.1 row); committed 2026-12-13 (see the changelog). 9.2 (ATA/IDE PIO driver: both legacy channels, master and slave, IDENTIFY DEVICE, LBA28 PIO reads and writes with bounded waits, FLUSH CACHE, read-only disks, a sleeping lock per channel, registration as `ata0`…; a persistent raw development disk for QEMU; `lsblk` and `readsec` in the shell) implemented 2026-12-13; build with zero warnings; **demonstrated** 2026-12-13 in QEMU with the Phase 9.2 development ISO and the development disk as primary IDE master: 48 of 48 checks in each boot with the disk, the writes of each boot found intact by the next, 35 of 35 with the disk read-only (`ataro`, on a copy), absent drives handled without a disk attached (9.2 row); committed 2026-12-13 (see the changelog). 9.3 (storage I/O manager: multi-sector and byte-range transfers with every argument checked first, one sleeping lock per disk shared by its partitions, counters and error records; MBR partition tables, primary partitions registered as block devices `ata0p1`… with partition-relative I/O; shell commands `disks`, `partitions`, `diskinfo`, `readsector`; a partitioned development disk) implemented 2026-12-13; full rebuild with zero warnings; **demonstrated** 2026-12-14 in QEMU with the Phase 9.3 development ISO: 93 of 93 and 94 of 94 checks with the partitioned disk, 96 of 96 in both two-disk runs, each of five runs found the previous run's writes, 27 of 29 without a disk (the two failed checks need a disk) (9.3 row); committed 2026-12-14 (see the changelog). 9.4 (FAT32: boot sector and BPB, FAT and cluster management with free-cluster tracking and chain checks against loops and bad or reserved values, 8.3 and long names, subdirectories, files over many clusters with create, read, write, append, truncate and delete; VFS mount points and a VFS lock, mount, unmount and detection; every FAT32 volume mounted on `/mnt/<device>` at boot; shell `mount`, `umount`, `df`, `write`, `rm`, `truncate`; a FAT32 development disk made by mtools) implemented 2026-12-14; full rebuild with zero warnings; **demonstrated** 2026-12-14 in QEMU with the Phase 9.4 development ISO: 130 of 130 checks on the fresh disk, then 133 of 133 in each of four further runs, each finding the previous run's files; no disk handled; the new shell commands used; mtools read back what the kernel wrote; the 8.6 and 9.3 demonstrations still pass on this kernel (9.4 row); committed 2026-12-14 (see the changelog). 9.5 (FAT32 services: metadata with attributes and timestamps, rename and move of files and directories with cycle checks, an access-control abstraction with read-only and read-write mount policies and FAT's read-only attribute, lookups through cached directory entries, `rmdir`/`rm -r`/`mkdir -p`, a bounded 32 KiB sector cache per volume with explicit invalidation; service calls `rename`, `set_attributes`, `sync`, a richer `stat`; shell `mv`, `stat`, `attrib`, `rmdir`, `sync`, `ls -l`) implemented 2026-12-14; builds with zero warnings; **demonstrated** 2026-12-14 in one QEMU shell session with the Phase 9.5 development image on a copy of the FAT32 disk, mtools reading the result back (9.5 row); the paths that session did not reach are implemented only (9.5 backlog); no test suite run; committed 2026-12-15 (see the changelog). 9.6 (reliability: recursive removal stops at mount points, a missing source is reported, directory moves undone or the volume stopped when the disk refuses a write; user-space file access: system calls `open`, `read`, `write`, `close`, `stat`, descriptor tables per process with clean-up when it ends, termination deferred inside file operations, user library wrappers) implemented 2026-12-15; builds with zero warnings; **demonstrated** 2026-12-15 in QEMU on copies of the FAT32 disk: 7 of 7 checks in each of two boots, the shell fixes, and moves with injected disk errors (9.6 row); no test suite run; committed 2026-12-15 (see the changelog). A stabilization pass followed on 2026-12-16: ten defects fixed, outdated test expectations updated; builds with zero warnings; **demonstrated in part** in one QEMU boot (the section after 9.6); no test suite run. 9.7 (interactive user programs: child processes, arguments, foreground programs, keyboard input in ring 3, Ctrl+C, programs from the shell, user library) implemented 2026-12-16; builds with zero warnings; **demonstrated** 2026-12-16 in QEMU in the text console and on the desktop (the 9.7 section); no test suite run; committed 2026-12-17 |
 
 > **Dependency fix.** In the original plan the keyboard (Day 3) comes before
 > interrupt handling (Day 4), but an IRQ-driven keyboard needs the IDT and the remapped
@@ -326,7 +326,7 @@ Limitations (8.6): static ET_EXEC executables only: no PIE (ET_DYN), no dynamic 
 
 ---
 
-## Phase 9 — Persistent storage
+## Phase 9 — Persistent storage and interactive user programs
 
 > **Scope.** Phase 9 comes one task per brief, like Phase 8. The 9.1 brief
 > (2026-12-13: implementation, development ISO, QEMU demonstration, commit)
@@ -604,6 +604,101 @@ it was mounted with: another case, or the 8.3 alias, reaches the directory
 underneath, also in `rm -r`'s check for mounts. Comparing nodes instead would change
 the VFS's lookup, which is more than a maintenance fix.
 
+### 9.7 — Interactive user programs (2026-12-16)
+
+> **Scope.** Ring-3 programs that a user can interact with and that can start other
+> programs. It reuses the 8.3 process lifecycle, the 8.6 loader, the 9.6 system calls
+> and the kernel's line editor. The task list below is the one of the implementation
+> brief; it replaces the nine-task list of the first plan. No test suites; QEMU
+> demonstrations on copies of the disk images; no commit until asked. Not in 9.7:
+> pipes, redirection, signals, a `sleep` call (nothing needed one), a current directory
+> or directory listing in ring 3.
+
+Status of every row: implemented 2026-12-16, `make` with zero warnings,
+committed 2026-12-17. "Demonstrated" refers to the sessions below the table.
+
+| ID | Task | Implementation | Demonstrated |
+|---|---|---|---|
+| 9.7.1 | Process lifecycle and children | Reaper thread frees ended threads however busy the CPU is; 8 process slots kept from ring-3 programs; a process that is ending cannot start another; `sched::TerminationHold`; system calls `spawn`, `wait` and `terminate` | Yes |
+| 9.7.2 | Program arguments | `exec::spawn_elf()` takes up to 15 arguments and 2 KiB; System V initial stack; `crt0_elf.asm`; older programs unchanged | Yes |
+| 9.7.3 | Foreground processes | A chain of PIDs in the process manager; its end owns the keyboard; a program leaves it before its parent learns of its end | Yes |
+| 9.7.4 | Keyboard input in ring 3 | One path for keys in both console modes (`input` thread without the desktop); `read` on descriptor 0 (an edited line), `read_key` with a timeout | Yes |
+| 9.7.5 | Ctrl+C | Ends the foreground program and all programs it started, exit code 130; never the shell or the kernel | Yes |
+| 9.7.6 | Program lookup and shell | Unknown words looked up in `/bin`, paths run directly, exit status shown; `run [-b]`, `kill`, PIDs in `ps`, `/bin` in `programs` | Yes |
+| 9.7.7 | User library | `argc`, `arg`, `read_line`, `read_key`, `poll_key`, `spawn`, `run`, `wait`, `try_wait`, `terminate`, `ExitStatus`, new `Error` values | Yes |
+| 9.7.8 | Integration and documentation | Programs `args`, `guess`, `keys`, `spin`, `launcher`, `spawntest`; development ISO; README, ARCHITECTURE §3, §6, §7, §9, this section, CHANGELOG | Yes |
+
+**Decisions.** Design and reasons are in ARCHITECTURE.md §6, §7 and §9. In short: one
+`spawn` call instead of `fork` and `exec`; a program may wait for and end only its own
+children; Ctrl+C ends a program at once and cannot be caught; `kill` and a normal exit
+leave the programs it started running, Ctrl+C does not.
+
+**9.7.1, the reaper.** Until now the idle thread freed ended threads, and it runs only
+when no thread is ready. While any thread kept the CPU busy, no process became a zombie, so
+`proc::wait()` did not return. `sched::run_idle()` now starts the `reaper`, a thread of
+process 0 that sleeps until a thread ends. Because it can run while another thread is
+preempted, `open_files::is_in_use()` now scans with interrupts off; the other modules it
+uses already changed their state that way. Without memory for the reaper, the idle
+thread does the work as before. Seen with a throwaway demonstration, not in the
+repository: one kernel process spins while another calls `wait()` on a child that ends at
+once. Before the change: still blocked after 3000 ms. After it: returned after 30 ms;
+then 200 of 200 children collected while the spinner ran, free frames and heap blocks the
+same before and after.
+
+**Demonstrated** 2026-12-16 in QEMU 8.2 (BIOS, `qemu64`, 256 MiB, headless), keys sent by
+scripts in `build/dev/phase9.7/scripts` (not in the repository), all on the final build:
+
+- *Text console, shell.* Programs by name with quoted arguments, with 15 and refused with
+  16; a missing name, a text file and a page fault (exit code 142) reported; `guess` with
+  Backspace, Ctrl+D and a line longer than its buffer; `keys` with letters, Shift, Ctrl,
+  arrow, function keys and a timeout; Ctrl+C on a program that never calls the kernel;
+  `run -b`, after which Ctrl+C at the prompt leaves the background program alone; a
+  background program refused the keyboard; `kill`, refused for PIDs 0 and 1 and an unknown one.
+- *Text console, `launcher`.* Children in the foreground and the background from ring 3;
+  Ctrl+C on a child, on a launcher inside a launcher, and on a launcher with two
+  background programs, all gone afterwards; typing ahead to a program and the shell.
+- *`spawntest`.* Its own checks of results and refusals (bad paths, pointers and
+  arguments, an unknown flag, PIDs that are not its children) passed; 53 children at once and the next refused; 100 more one after
+  another; twelve Ctrl+C at different moments while it ran, after which `ps` showed no
+  program left. Heap use was 43 blocks and 219 KiB before and after each session.
+- *Desktop*, with a copy of the FAT32 disk: programs run from `/mnt/ata0p1` by absolute
+  and relative path; three damaged ELF files and a directory refused; `guess`, `keys`, Ctrl+C and `launcher`
+  in the terminal window; the System Monitor beside a busy background program.
+- *Earlier phases.* The demonstrations of 8.4, 8.5A, 8.5B (every program ended as
+  expected), 8.6 (31 of 31) and 9.6 (7 of 7, on a disk copy), each followed by a shell that answers.
+
+**Implemented, not demonstrated (verification backlog).**
+- The test suites and the `check-*` targets; UEFI; real hardware.
+- `spawn` without enough memory at each step; a reaper or an `input` thread that cannot be
+  created; a machine without a keyboard.
+- Bad buffers and sizes given to `read_key`, to `read` on descriptor 0, and a wrong record size
+  or flag given to `wait`: checked in the code, never passed by a program.
+- A Ctrl+C inside a `spawn` call: whether one of the twelve hit that moment is not known.
+- A full queue of 128 keys; a program that reads while another window has the focus, or
+  while its window is resized.
+- A volume unmounted while a process with files on it ends.
+- A program's `terminate()` on a child inside a file operation (9.6 showed that only from
+  the kernel).
+
+**Known limitations.**
+- What a background program prints lands in the line being typed, and redrawing that line
+  can overwrite it (the display defect known since 8.4; the serial log is complete).
+- No signals, job control, pipes, redirection, environment or inherited descriptors; one thread per
+  program; no user accounts, so any program may run any file.
+- The keyboard goes to one program in one terminal; there are no several terminals.
+- Seen in the System Monitor, whose code 9.7 did not touch: the labels "last 60
+  seconds" and "Up ..." overlap. Not fixed.
+
+**Known impact.** One more kernel thread for good (the reaper), and a second in the text
+console (`input`). Ring-3 programs are refused from 56 processes on. `read` on descriptor 0
+gives −21 instead of −2 to a program without the keyboard.
+
+**Proposed for 9.8 (no approved scope).** Programs that work with the file system and with
+each other: a current directory per process, inherited by children and accepted in paths;
+system calls to list, create, remove and rename; descriptors passed to a child, and on
+them output redirection and pipes; the background output defect. Before it, run the boot
+and compile-time tests once, since none has run since X.1.
+
 ---
 
 ## Feature classification
@@ -637,6 +732,7 @@ listed so the architecture leaves room for them, not as commitments.
 
 ## Changelog
 
+- 2026-12-16 — 9.7 implemented on branch `x86_64-migration` (committed 2026-12-17), with the task list of the implementation brief. Ended threads freed by a reaper thread; foreground programs with Ctrl+C; arguments for ELF programs; system calls `spawn`, `wait`, `terminate`, `read_key` and keyboard input through `read`; shell commands `run [-b]`, `kill` and programs by name; user library and six programs. `make` with zero warnings; demonstrated in QEMU (the 9.7 section); no test suite run.
 - 2026-12-16 — Stabilization pass before 9.7 on branch `x86_64-migration`, local only (`chore: stabilize kernel and filesystem integration`). No new features.
   - Fixed: S1–S10 in the table after 9.6: error handling in the FAT32 driver (`node.cpp`, `volume.cpp`), file contents leaked by the ramfs, the current directory under another spelling (`file_service.cpp`), read errors and overlong paths in the shell (`file_commands.cpp`).
   - Tests: expectations brought up to date in `memory_address_test.cpp`, `vga_text_test.cpp` (both compiled in both modes) and `boot_test.sh` (not run).

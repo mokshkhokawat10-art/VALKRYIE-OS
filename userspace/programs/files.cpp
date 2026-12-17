@@ -231,7 +231,8 @@ void be_refused() {
     refused(ulib::close(file), Error::kBadDescriptor, "close() a second time");
     refused(ulib::close(1000), Error::kBadDescriptor, "close(1000)");
     refused(ulib::close((uint64_t{1} << 32) + 3), Error::kBadDescriptor, "close(2^32 + 3)");
-    refused(ulib::read(0, g_back, 1), Error::kInvalidArgument, "read() from channel 0");
+    refused(ulib::read(0, g_back, 1), Error::kNotForeground,
+            "read() of the keyboard from the background");
     refused(ulib::close(syscall::kChannelConsole), Error::kInvalidArgument,
             "close() of the console");
     // All descriptors open, then one more.

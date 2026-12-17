@@ -26,6 +26,10 @@ constexpr Handler kHandlers[] = {
     &calls::read,              // Number::kRead
     &calls::close,             // Number::kClose
     &calls::stat,              // Number::kStat
+    &calls::spawn,             // Number::kSpawn
+    &calls::wait,              // Number::kWait
+    &calls::terminate,         // Number::kTerminate
+    &calls::read_key,          // Number::kReadKey
 };
 
 static_assert(sizeof(kHandlers) / sizeof(kHandlers[0]) == kCallCount,
@@ -39,7 +43,11 @@ static_assert(static_cast<uint64_t>(Number::kExit) == 0 &&
                   static_cast<uint64_t>(Number::kOpen) == 6 &&
                   static_cast<uint64_t>(Number::kRead) == 7 &&
                   static_cast<uint64_t>(Number::kClose) == 8 &&
-                  static_cast<uint64_t>(Number::kStat) == 9,
+                  static_cast<uint64_t>(Number::kStat) == 9 &&
+                  static_cast<uint64_t>(Number::kSpawn) == 10 &&
+                  static_cast<uint64_t>(Number::kWait) == 11 &&
+                  static_cast<uint64_t>(Number::kTerminate) == 12 &&
+                  static_cast<uint64_t>(Number::kReadKey) == 13,
               "kHandlers is in Number order");
 
 }  // namespace

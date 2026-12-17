@@ -49,37 +49,85 @@ constexpr size_t kReadChunk = 4096;
 static_assert(base_name("/bin/hello") == "hello" && base_name("/hello") == "hello",
               "a process is named after its file");
 
+// How a program is started: its process's name and its argument list.
+struct Command {
+    lib::StringView m_name;
+    lib::StringView m_path;                         // argv[0]
+    lib::Span<const lib::StringView> m_arguments;   // argv[1] onwards
+
+    [[nodiscard]] constexpr size_t argc() const { return m_arguments.size() + 1; }
+    [[nodiscard]] constexpr lib::StringView argv(size_t index) const {
+        return index == 0 ? m_path : m_arguments[index - 1];
+    }
+};
+
+// The bytes the argument strings take on the stack, NULs included; 0 if the list
+// is not one a program can be given (kBadArguments). The sizes cannot overflow:
+// each is compared with what is left.
+[[nodiscard]] constexpr size_t argument_bytes(const Command& command) {
+    if (command.m_arguments.size() >= kMaxArguments) {
+        return 0;
+    }
+    size_t total = 0;
+    for (size_t i = 0; i < command.argc(); ++i) {
+        const lib::StringView text = command.argv(i);
+        if (text.size() >= kMaxArgumentBytes - total) {
+            return 0;
+        }
+        for (const char c : text) {
+            if (c == '\0') {
+                return 0;  // the program would see it cut short there
+            }
+        }
+        total += text.size() + 1;
+    }
+    return total;
+}
+
+static_assert(argument_bytes(Command{"a", "/a", {}}) == 3, "a path and its NUL");
+static_assert(argument_bytes(Command{"a", {"a\0b", 3}, {}}) == 0, "no NUL inside an argument");
+
 // The System V initial process stack (x86-64 psABI §3.4.1), at the top of the
-// stack, which is mapped and zeroed: from RSP up, argc, argv[0], the NULL that
-// ends argv, the NULL that ends the (empty) environment, and the auxiliary
-// vector; above it the argument string, and an 8-byte zero end marker just
-// below kStackTop. RSP, at argc, is 16-byte aligned, as the psABI asks at
-// process entry. False if the stack is not mapped (a bug).
-[[nodiscard]] bool write_initial_stack(const vmm::AddressSpace& space, lib::StringView argument,
-                                       uint64_t entry, uint64_t& rsp) {
-    // The string with its NUL, which the zeroed page already holds.
-    const uint64_t string_at =
-        (kStackTop - sizeof(uint64_t) - (argument.size() + 1)) & ~(user::kStackAlignment - 1);
-    const lib::Span<const uint8_t> string{reinterpret_cast<const uint8_t*>(argument.data()),
-                                          argument.size()};
-    const uint64_t words[] = {
-        1,                       // argc
-        string_at,               // argv[0]
-        0,                       // the end of argv
-        0,                       // the end of envp
-        kAuxPageSize, elf::kPageSize,
-        kAuxEntry, entry,
-        kAuxNull, 0,
-    };
-    rsp = (string_at - sizeof(words)) & ~(user::kStackAlignment - 1);
-    const lib::Span<const uint8_t> vector{reinterpret_cast<const uint8_t*>(words), sizeof(words)};
-    return user::copy_into_space(space, string_at, string) &&
-           user::copy_into_space(space, rsp, vector);
+// stack, which is mapped and zeroed: from RSP up, argc, argv[0] to
+// argv[argc - 1], the NULL that ends argv, the NULL that ends the (empty)
+// environment, and the auxiliary vector; above them the `text_bytes` of the
+// argument strings, and an 8-byte zero end marker just below kStackTop. RSP, at
+// argc, is 16-byte aligned, as the psABI asks at process entry. False if the
+// stack is not mapped (a bug).
+[[nodiscard]] bool write_initial_stack(const vmm::AddressSpace& space, const Command& command,
+                                       size_t text_bytes, uint64_t entry, uint64_t& rsp) {
+    const uint64_t text_at =
+        (kStackTop - sizeof(uint64_t) - text_bytes) & ~(user::kStackAlignment - 1);
+    constexpr size_t kVectorWords = 6;  // the auxiliary vector below
+    uint64_t words[1 + kMaxArguments + 2 + kVectorWords] = {};
+    size_t count = 0;
+    words[count++] = command.argc();
+    uint64_t string_at = text_at;
+    for (size_t i = 0; i < command.argc(); ++i) {
+        const lib::StringView text = command.argv(i);
+        if (!user::copy_into_space(
+                space, string_at,
+                {reinterpret_cast<const uint8_t*>(text.data()), text.size()})) {
+            return false;
+        }
+        words[count++] = string_at;
+        string_at += text.size() + 1;  // its NUL is in the zeroed page already
+    }
+    count += 2;  // two zero words: the end of argv, and of envp, which is empty
+    words[count++] = kAuxPageSize;
+    words[count++] = elf::kPageSize;
+    words[count++] = kAuxEntry;
+    words[count++] = entry;
+    words[count++] = kAuxNull;
+    words[count++] = 0;
+    const size_t bytes = count * sizeof(uint64_t);
+    rsp = (text_at - bytes) & ~(user::kStackAlignment - 1);
+    return user::copy_into_space(space, rsp, {reinterpret_cast<const uint8_t*>(words), bytes});
 }
 
 // Steps 2 to 5 of exec/loader.hpp, for a file that elf::parse() accepted as
 // `image`.
-[[nodiscard]] Status load_and_start(lib::StringView name, lib::StringView argument,
+[[nodiscard]] Status load_and_start(const Command& command, size_t text_bytes,
                                     lib::Span<const uint8_t> file, const elf::Image& image,
                                     proc::ProcessId& pid, sched::ThreadId& thread,
                                     const proc::SpawnOptions& options, LoadInfo& info) {
@@ -108,7 +156,7 @@ static_assert(base_name("/bin/hello") == "hello" && base_name("/hello") == "hell
         return Status::kNoMemory;
     }
     uint64_t rsp = 0;
-    const bool written = write_initial_stack(*space, argument, image.m_entry, rsp);
+    const bool written = write_initial_stack(*space, command, text_bytes, image.m_entry, rsp);
     VALK_ASSERT(written, "exec: the stack is not mapped after allocate()");
     info.m_initial_rsp = rsp;
     info.m_stack_pages = kStackSize / elf::kPageSize;
@@ -117,7 +165,7 @@ static_assert(base_name("/bin/hello") == "hello" && base_name("/hello") == "hell
     context.m_rip = mm::VirtAddr{image.m_entry};
     context.m_rsp = mm::VirtAddr{rsp};
     // spawn_user() takes the space whatever happens: destroyed on failure.
-    info.m_proc_status = proc::spawn_user(name, space, context, pid, thread, options);
+    info.m_proc_status = proc::spawn_user(command.m_name, space, context, pid, thread, options);
     return info.m_proc_status == proc::Status::kOk ? Status::kOk : Status::kNotStarted;
 }
 
@@ -137,16 +185,19 @@ static_assert(base_name("/bin/hello") == "hello" && base_name("/hello") == "hell
     return Status::kOk;
 }
 
-[[nodiscard]] Status spawn(lib::StringView name, lib::StringView argument,
-                           lib::Span<const uint8_t> file, proc::ProcessId& pid,
-                           sched::ThreadId& thread, const proc::SpawnOptions& options,
-                           LoadInfo& info) {
+[[nodiscard]] Status spawn(const Command& command, lib::Span<const uint8_t> file,
+                           proc::ProcessId& pid, sched::ThreadId& thread,
+                           const proc::SpawnOptions& options, LoadInfo& info) {
     VALK_ASSERT(user::ready(), "exec: spawn before user::init()");
+    const size_t text_bytes = argument_bytes(command);
+    if (text_bytes == 0) {
+        return Status::kBadArguments;
+    }
     elf::Image image;  // 344 bytes
     if (const Status status = check(file, image, info); status != Status::kOk) {
         return status;  // nothing allocated
     }
-    return load_and_start(name, argument, file, image, pid, thread, options, info);
+    return load_and_start(command, text_bytes, file, image, pid, thread, options, info);
 }
 
 }  // namespace
@@ -165,6 +216,8 @@ lib::StringView status_name(Status status) {
         return "read failed";
     case Status::kBadExecutable:
         return "not a valid executable";
+    case Status::kBadArguments:
+        return "too many or too long arguments";
     case Status::kNoMemory:
         return "out of memory";
     case Status::kNotStarted:
@@ -224,7 +277,8 @@ Status inspect(lib::Span<const uint8_t> file, elf::Image& image) {
     return check(file, image, info);
 }
 
-Status spawn_elf(lib::StringView path, proc::ProcessId& pid, sched::ThreadId& thread,
+Status spawn_elf(lib::StringView path, lib::Span<const lib::StringView> arguments,
+                 proc::ProcessId& pid, sched::ThreadId& thread,
                  const proc::SpawnOptions& options, LoadInfo* info) {
     LoadInfo unused;
     LoadInfo& result = info != nullptr ? *info : unused;
@@ -232,14 +286,21 @@ Status spawn_elf(lib::StringView path, proc::ProcessId& pid, sched::ThreadId& th
     if (const Status status = read_file(path, file, &result); status != Status::kOk) {
         return status;
     }
-    return spawn(base_name(path), path, file.bytes(), pid, thread, options, result);
+    return spawn(Command{base_name(path), path, arguments}, file.bytes(), pid, thread, options,
+                 result);
+}
+
+Status spawn_elf(lib::StringView path, proc::ProcessId& pid, sched::ThreadId& thread,
+                 const proc::SpawnOptions& options, LoadInfo* info) {
+    return spawn_elf(path, {}, pid, thread, options, info);
 }
 
 Status spawn_elf_image(lib::StringView name, lib::Span<const uint8_t> file, proc::ProcessId& pid,
                        sched::ThreadId& thread, const proc::SpawnOptions& options,
                        LoadInfo* info) {
     LoadInfo unused;
-    return spawn(name, name, file, pid, thread, options, info != nullptr ? *info : unused);
+    return spawn(Command{name, name, {}}, file, pid, thread, options,
+                 info != nullptr ? *info : unused);
 }
 
 }  // namespace valk::exec

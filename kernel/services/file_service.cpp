@@ -23,6 +23,7 @@
 #include "fs/path.hpp"
 #include "fs/ramfs.hpp"
 #include "fs/vfs.hpp"
+#include "fs_status.hpp"
 #include "open_files.hpp"
 #include "sys/fs.hpp"
 
@@ -203,6 +204,10 @@ constinit char resolved_target[kMaxPath + 1] = {};
 }
 
 }  // namespace
+
+Status detail::status_of(fs::Status status) {
+    return from_fs(status);
+}
 
 Status open(lib::StringView path, uint32_t flags, Handle& out) {
     if ((flags & ~kKnownFlags) != 0 || (flags & (kOpenRead | kOpenWrite)) == 0) {

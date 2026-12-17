@@ -135,14 +135,14 @@ void run_cpuinfo(const Arguments& /*args*/) {
 }
 
 void run_ps(const Arguments& /*args*/) {
-    sys::print("   ID  STATE     CPU TICKS  STACK     NAME\n");
+    sys::print("  PID  THREAD  STATE     CPU TICKS  STACK     NAME\n");
     sys::ThreadInfo info;
     const sys::ThreadId self = sys::current_thread();
     for (size_t i = 0; sys::thread_info(i, info) == sys::Status::kOk; ++i) {
-        sys::print("%5u  %-8s  %9u  %3u KiB  %s%s\n", info.m_id,
+        sys::print("%5u  %6u  %-8s  %9u  %3u KiB  %s%s\n", info.m_process, info.m_id,
                    sys::thread_state_name(info.m_state), info.m_cpu_ticks,
                    kib(info.m_stack_bytes), lib::StringView{info.m_name},
-                   info.m_id == self ? " (this shell)" : "");
+                   info.m_id == self ? " (this shell)" : info.m_user ? " (ring 3)" : "");
     }
 }
 
@@ -153,37 +153,6 @@ void run_sleep(const Arguments& args) {
         return;
     }
     sys::sleep_ms(ms);
-}
-
-void run_programs(const Arguments& /*args*/) {
-    const bool desktop = sys::gui::available();
-    sys::ProgramInfo info;
-    size_t count = 0;
-    for (size_t i = 0; sys::program_info(i, info) == sys::Status::kOk; ++i, ++count) {
-        sys::print("  %-10s %s%s\n", lib::StringView{info.m_name},
-                   lib::StringView{info.m_description},
-                   info.m_graphical && !desktop ? " (needs the desktop)" : "");
-    }
-    if (count == 0) {
-        sys::print("No programs.\n");
-    }
-}
-
-void run_run(const Arguments& args) {
-    if (args.size() != 2) {
-        report("run", "usage: run <program> (see programs)");
-        return;
-    }
-    sys::ThreadId id = 0;
-    if (const sys::Status status = sys::start_program(args[1], id); status != sys::Status::kOk) {
-        if (status == sys::Status::kUnsupported) {
-            report("run", "this program needs the graphical desktop");
-        } else {
-            report("run", args[1], status);
-        }
-        return;
-    }
-    sys::print("%s started as thread %u\n", args[1], id);
 }
 
 void run_reboot(const Arguments& /*args*/) {

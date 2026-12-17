@@ -1,6 +1,16 @@
 #pragma once
 
-// Process information for applications (ROADMAP 8.5B, ARCHITECTURE.md §9).
+// Processes for applications (ARCHITECTURE.md §9): starting other programs,
+// waiting for them and ending them (ROADMAP 9.7), and process information (8.5B).
+//
+//     const char* const arguments[] = {"one", "two words"};
+//     const ulib::Result<ulib::ExitStatus> status = ulib::run("/bin/args", arguments);
+//     if (status.ok() && status.value().m_code == 0) { ... }
+//
+// A program that starts another is its parent: it alone can wait() for it and
+// terminate() it. A child keeps its place in the process table until its parent
+// has waited for it, so wait for every one. Children of a program that ends run on
+// without a parent, except that Ctrl+C ends them with it.
 //
 // The kernel answers get_process_info() with a syscall::ProcessRecord: its
 // wire format, fixed by the ABI, which it copies into the caller's buffer
@@ -121,5 +131,67 @@ struct ProcessInfo {
 // (kInvalidArgument otherwise) and be writable memory of this program
 // (kBadAddress otherwise). The record's size on success.
 [[nodiscard]] Result<size_t> get_process_record(ProcessId pid, lib::Span<uint8_t> buffer);
+
+// ---- Programs (ROADMAP 9.7) --------------------------------------------------------------
+
+// spawn(): who has the keyboard afterwards.
+enum class SpawnMode : uint8_t {
+    kBackground,  // as before: the new program cannot read it, Ctrl+C does not reach it
+    kForeground,  // the new program, until it ends; then this one again
+};
+
+// spawn(path, arguments, count, flags): starts the executable at `path`, an
+// absolute path, and returns its PID at once. It finds `arguments` as its arg(1)
+// onwards; arg(0) is `path`. Background output and this program's mix on the
+// screen. Errors: those of open() for the path; kNotExecutable; kInvalidArgument
+// for more than syscall::kMaxProgramArguments arguments, or text longer than
+// syscall::kMaxArgumentBytes; kTooManyProcesses; kNotForeground for a foreground
+// program when this one does not have the keyboard.
+[[nodiscard]] Result<ProcessId> spawn(const char* path,
+                                      lib::Span<const char* const> arguments = {},
+                                      SpawnMode mode = SpawnMode::kBackground);
+
+enum class ExitReason : uint8_t {
+    kExited = static_cast<uint8_t>(syscall::ExitReason::kExited),          // exit(), main()
+    kTerminated = static_cast<uint8_t>(syscall::ExitReason::kTerminated),  // from outside
+    kFaulted = static_cast<uint8_t>(syscall::ExitReason::kFaulted),        // an exception
+};
+
+// How a program ended.
+struct ExitStatus {
+    ProcessId m_pid = 0;
+    int32_t m_code = 0;  // its exit code; 130 for Ctrl+C, 128 + m_vector for an exception
+    ExitReason m_reason = ExitReason::kExited;
+    uint8_t m_vector = 0;  // kFaulted: the exception
+    uint64_t m_cpu_time_ms = 0;
+
+    // It ended by itself with exit code 0.
+    [[nodiscard]] constexpr bool success() const {
+        return m_reason == ExitReason::kExited && m_code == 0;
+    }
+    // It was ended with Ctrl+C.
+    [[nodiscard]] constexpr bool interrupted() const {
+        return m_reason == ExitReason::kTerminated && m_code == syscall::kExitInterrupted;
+    }
+};
+
+// For wait() and try_wait(): whichever child has ended.
+inline constexpr ProcessId kAnyChild = 0;
+
+// wait(pid): waits until child `pid` has ended. Each end is told once. kNotFound
+// for a PID that does not exist, or without any child; kNotPermitted for a
+// process that is not this program's child.
+[[nodiscard]] Result<ExitStatus> wait(ProcessId pid);
+
+// The same without waiting: false, and `status` unchanged, while it runs.
+[[nodiscard]] Result<bool> try_wait(ProcessId pid, ExitStatus& status);
+
+// Starts `path` in the foreground and waits for it.
+[[nodiscard]] Result<ExitStatus> run(const char* path,
+                                     lib::Span<const char* const> arguments = {});
+
+// terminate(pid, code): ends child `pid`; wait() then returns `code`, or what the
+// child exited with if it was faster. Errors as wait()'s.
+[[nodiscard]] Result<Done> terminate(ProcessId pid, int32_t code = syscall::kExitKilled);
 
 }  // namespace valk::ulib

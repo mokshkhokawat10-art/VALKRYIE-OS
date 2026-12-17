@@ -42,6 +42,10 @@ void set_color(Color foreground, Color background = Color::kBlack);
 // Clears the screen; the cursor goes to the top left.
 void clear_screen();
 
+// Starts a new row, unless the cursor is at the start of one: after a program's
+// output, which may end anywhere (ROADMAP 9.7).
+void fresh_line();
+
 // The console's size in character cells.
 [[nodiscard]] size_t screen_columns();
 [[nodiscard]] size_t screen_rows();
@@ -51,7 +55,8 @@ void clear_screen();
 // Ctrl+A, Ctrl+E) move, Up and Down walk the history, Ctrl+U clears the line,
 // Ctrl+C abandons it, Ctrl+L clears the screen. Enter ends it: the text is
 // copied into `buffer` (no NUL), `length` is set, and the line goes into the
-// history. Blocks until then. kInvalidArgument if `buffer` cannot hold the
+// history. Blocks until then, and as long as a program in the foreground has the
+// keyboard (sys/process.hpp). kInvalidArgument if `buffer` cannot hold the
 // longest line (kMaxLine); kUnsupported without a keyboard.
 inline constexpr size_t kMaxLine = 255;
 [[nodiscard]] Status read_line(lib::StringView prompt, lib::Span<char> buffer, size_t& length);

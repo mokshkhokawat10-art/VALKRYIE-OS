@@ -21,8 +21,8 @@ namespace valk::proc {
 using ProcessId = uint32_t;
 
 // Process 0, the kernel itself: thread 0 (kmain, then the idle thread) and the
-// kernel's own service threads, such as the desktop, belong to it. It is its
-// own parent and never ends.
+// kernel's own service threads, such as the reaper and the desktop, belong to
+// it. It is its own parent and never ends.
 inline constexpr ProcessId kKernelPid = 0;
 
 // The process that orphans pass to when their parent ends, and that never
@@ -36,6 +36,12 @@ inline constexpr size_t kMaxProcessName = 23;
 
 // Slots in the process table, process 0 included.
 inline constexpr size_t kMaxProcesses = 64;
+
+// Slots that ring-3 processes leave free for the kernel's own (ROADMAP 9.7.3), so
+// that programs starting programs cannot lock out the shell. This keeps kernel
+// stacks free as well (mm::kStackSlotCount, also 64): a ring-3 process has one
+// thread, and process 0 has only two or three beside the boot thread.
+inline constexpr size_t kReservedProcesses = 8;
 
 // A process's state follows from its threads' states (ARCHITECTURE.md §6).
 enum class ProcessState : uint8_t {
@@ -112,6 +118,12 @@ struct FaultInfo {
     uint64_t m_address = 0;     // #PF: the address accessed (CR2); else 0
 };
 
+// The exit codes of a program ended from the keyboard with Ctrl+C and by the
+// shell's kill (ROADMAP 9.7): 128 plus the number Unix gives SIGINT and SIGTERM,
+// as with fault_exit_code(). There are no signals behind them.
+inline constexpr int32_t kInterruptExitCode = 130;
+inline constexpr int32_t kKillExitCode = 143;
+
 // The exit code of a process ended by exception `vector`: 128 plus the vector,
 // as Unix shells report a signal, so that it differs from a program's own small
 // codes.
@@ -184,6 +196,7 @@ struct ProcessInfo {
     uint32_t m_creator_thread = 0;  // sched::ThreadId of the thread that created it
     bool m_parent_collects = false;  // as a zombie, it waits for its parent's wait() or collect()
     bool m_exiting = false;         // exit() or terminate() has begun; no new threads
+    bool m_quiet_exit = false;      // SpawnOptions::m_quiet_exit
     ExitReason m_exit_reason = ExitReason::kNone;
     int32_t m_exit_code = 0;        // from exit() or terminate(); 0 if its threads returned
     uint64_t m_exit_tick = 0;       // from kTerminated on

@@ -29,6 +29,10 @@ constinit uint64_t exit_count = 0;
 constinit uint64_t termination_count = 0;
 constinit uint64_t fault_count = 0;
 constinit EndHook end_hook = nullptr;
+// The foreground chain (ROADMAP 9.7.3), the keyboard's owner last. Each PID is in
+// the table, so there is room for all of them.
+constinit ProcessId foreground_chain[kMaxProcesses] = {};
+constinit size_t foreground_depth = 0;
 constinit bool initialized = false;
 
 void set_name(Process& process, lib::StringView name) {
@@ -55,6 +59,48 @@ void set_name(Process& process, lib::StringView name) {
         }
     }
     return nullptr;
+}
+
+[[nodiscard]] size_t used_slots() {
+    size_t count = 0;
+    for (const Process& process : table) {
+        count += process.m_in_use ? 1 : 0;
+    }
+    return count;
+}
+
+[[nodiscard]] ProcessId foreground() {
+    return foreground_depth == 0 ? kKernelPid : foreground_chain[foreground_depth - 1];
+}
+
+// Whether `parent` may start a program in the foreground: the one that has the
+// keyboard may hand it on. With an empty chain that is the shell; a ring-3
+// program is in the background then. Interrupts off.
+[[nodiscard]] bool may_start_foreground(const Process& parent) {
+    return foreground_depth == 0 ? parent.m_user_threads == 0 : foreground() == parent.m_pid;
+}
+
+// Process `pid` has ended or never ran: it and the programs above it leave the
+// chain. Nothing happens if it is not in it. Interrupts off.
+void leave_foreground(ProcessId pid) {
+    for (size_t i = 0; i < foreground_depth; ++i) {
+        if (foreground_chain[i] == pid) {
+            foreground_depth = i;
+            return;
+        }
+    }
+}
+
+// Whether `process` is `root` or was started by it, directly or not. Interrupts off.
+[[nodiscard]] bool is_in_tree(const Process& process, ProcessId root) {
+    const Process* at = &process;
+    while (at != nullptr && at->m_pid != kKernelPid) {
+        if (at->m_pid == root) {
+            return true;
+        }
+        at = find_slot(at->m_parent);
+    }
+    return false;
 }
 
 // A PID that no process in the table has, counting up from 1. PIDs are not
@@ -133,7 +179,7 @@ void begin_exit(Process& process, ExitReason reason, int32_t exit_code) {
 // Frees the slot of a process without threads, a zombie or a process whose
 // first thread could not be created, and destroys its address space. That
 // space is not loaded: none of its threads is left to run on it, and the
-// caller (the idle thread, a parent in wait() or collect(), spawn()) runs on
+// caller (the reaper, a parent in wait() or collect(), spawn()) runs on
 // its own. Shared kernel mappings are not touched: destroy() frees only the
 // user half, and only the frames the space owns: a program's image (at most
 // exec::kMaxImagePages pages), its stack and their page tables. It runs with
@@ -148,6 +194,7 @@ void release(Process& process) {
         // A parent's wait(kAnyChild) may be waiting for this one: let it look again.
         sched::wake_all(parent->m_child_waiters);
     }
+    leave_foreground(process.m_pid);  // if it never ran: otherwise make_zombie() did it
     vmm::AddressSpace::destroy(process.m_address_space);
     process = Process{};
     ++released_count;
@@ -168,6 +215,7 @@ void end_process(Process& process, ExitReason reason, int32_t exit_code) {
 // would ever finish or free them. A parent that collects it is woken;
 // otherwise its slot goes at once.
 void make_zombie(Process& process) {
+    leave_foreground(process.m_pid);  // before the hook and the parent look
     if (end_hook != nullptr) {
         end_hook(process.m_pid);  // nothing of it runs any more
     }
@@ -238,6 +286,9 @@ void make_zombie(Process& process) {
 // Takes a zombie's exit status and frees its slot. Interrupts off.
 void take_exit_status(Process& zombie, ExitInfo& out) {
     out.m_pid = zombie.m_pid;
+    for (size_t i = 0; i <= kMaxProcessName; ++i) {
+        out.m_name[i] = zombie.m_name[i];
+    }
     out.m_reason = zombie.m_exit_reason;
     out.m_exit_code = zombie.m_exit_code;
     out.m_fault = zombie.m_fault;
@@ -262,6 +313,7 @@ void copy_info(const Process& process, ProcessInfo& out) {
     out.m_created_tick = process.m_created_tick;
     out.m_creator_thread = process.m_creator;
     out.m_parent_collects = process.m_parent_collects;
+    out.m_quiet_exit = process.m_quiet_exit;
     out.m_exiting = process.m_exiting;
     out.m_exit_reason = process.m_exit_reason;
     out.m_exit_code = process.m_exit_code;
@@ -342,7 +394,7 @@ lib::StringView status_name(Status status) {
     case Status::kOk:
         return "ok";
     case Status::kTableFull:
-        return "process table full";
+        return "too many processes";
     case Status::kNoMemory:
         return "no memory for its address space or thread";
     case Status::kNotFound:
@@ -357,6 +409,8 @@ lib::StringView status_name(Status status) {
         return "process 0 never ends";
     case Status::kEnding:
         return "terminated before its first thread started";
+    case Status::kNotForeground:
+        return "its parent does not have the keyboard";
     case Status::kBadUserContext:
         return "user entry or stack not valid for ring 3";
     }
@@ -399,14 +453,25 @@ struct FirstThread {
 [[nodiscard]] Status spawn_on(lib::StringView name, vmm::AddressSpace* space,
                               const FirstThread& first, ProcessId& pid, sched::ThreadId& thread,
                               const SpawnOptions& options) {
+    const bool user = first.m_user != nullptr;
+    VALK_ASSERT(user || !options.m_foreground, "proc: only ring-3 programs take the keyboard");
     Process* process = nullptr;
     ProcessId new_pid = 0;
+    Status refused = Status::kTableFull;
     {
         const arch::InterruptGuard guard;
-        process = free_slot();
+        Process* const parent = sched::detail::current_process();
+        VALK_ASSERT(parent != nullptr, "proc: spawn() from a thread without a process");
+        if (parent->m_exiting) {
+            // Its thread runs on only to finish this call (sched::TerminationHold):
+            // a child would outlive the Ctrl+C meant for both.
+            refused = Status::kEnding;
+        } else if (options.m_foreground && !may_start_foreground(*parent)) {
+            refused = Status::kNotForeground;
+        } else if (!user || used_slots() < kMaxProcesses - kReservedProcesses) {
+            process = free_slot();
+        }
         if (process != nullptr) {
-            Process* const parent = sched::detail::current_process();
-            VALK_ASSERT(parent != nullptr, "proc: spawn() from a thread without a process");
             new_pid = allocate_pid();
             process->m_in_use = true;
             process->m_pid = new_pid;
@@ -415,24 +480,29 @@ struct FirstThread {
             set_name(*process, name);
             process->m_priority = options.m_priority;
             process->m_parent_collects = options.m_parent_collects;
+            process->m_quiet_exit = options.m_quiet_exit;
             process->m_address_space = space;
             process->m_created_tick = timer::ticks();
             process->m_creator = sched::current_id();
             ++created_count;
+            if (options.m_foreground) {
+                // Before its thread exists: it cannot read a key too early.
+                foreground_chain[foreground_depth++] = new_pid;
+            }
         }
     }
     if (process == nullptr) {
         vmm::AddressSpace::destroy(space);  // never loaded
-        return Status::kTableFull;
+        return refused;
     }
     // Outside the guard: the thread's stack and control block come from the
     // PMM and the heap. The slot cannot go meanwhile: wait() and collect() free
-    // only zombies, and the idle thread frees a slot in kCreated only once the
+    // only zombies, and the reaper frees a slot in kCreated only once the
     // process of the thread running this, its parent, has no thread left.
     // terminate() may mark it as ending: then spawn_in() refuses the thread.
     sched::ThreadId id = 0;
     const bool started =
-        first.m_user != nullptr
+        user
             ? sched::detail::spawn_user_in(*process, name, user::to_frame(*first.m_user), id)
             : sched::detail::spawn_in(*process, name, first.m_entry, first.m_arg, id);
     if (!started) {
@@ -542,7 +612,7 @@ void exit(int32_t exit_code) {
     end_process(*process, ExitReason::kExited, exit_code);
     ++exit_count;
     // The last live thread: ending it terminates the process (release_thread()
-    // then frees it from the idle thread).
+    // then frees it from the reaper).
     sched::exit_thread();
 }
 
@@ -584,6 +654,24 @@ Status terminate(ProcessId pid, int32_t exit_code) {
     exit(exit_code);  // the caller's own process
 }
 
+Status terminate_tree(ProcessId pid, int32_t exit_code) {
+    const arch::InterruptGuard guard;
+    if (pid == kKernelPid || is_in_tree(*sched::detail::current_process(), pid)) {
+        return Status::kNotPermitted;
+    }
+    if (find_slot(pid) == nullptr) {
+        return Status::kNotFound;
+    }
+    // The links between parents and children stay as they are meanwhile: only the
+    // reaper changes them, when the ended threads are freed.
+    for (const Process& process : table) {
+        if (process.m_in_use && is_in_tree(process, pid)) {
+            static_cast<void>(terminate(process.m_pid, exit_code));
+        }
+    }
+    return Status::kOk;
+}
+
 Status wait(ProcessId pid, ExitInfo& out) {
     VALK_ASSERT(!irq::in_interrupt(), "proc: wait() in an interrupt handler");
     VALK_ASSERT(initialized && sched::running(), "proc: wait() before the scheduler runs");
@@ -617,6 +705,11 @@ Status collect(ProcessId pid, ExitInfo& out) {
         take_exit_status(*child, out);
     }
     return status;
+}
+
+ProcessId foreground_pid() {
+    const arch::InterruptGuard guard;
+    return foreground();
 }
 
 void set_end_hook(EndHook hook) {

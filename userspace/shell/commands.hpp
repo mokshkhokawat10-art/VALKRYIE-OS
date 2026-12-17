@@ -33,8 +33,16 @@ void run_ps(const Arguments& args);
 void run_sleep(const Arguments& args);
 void run_reboot(const Arguments& args);
 void run_shutdown(const Arguments& args);
+
+// program_commands.cpp
 void run_programs(const Arguments& args);
 void run_run(const Arguments& args);
+void run_kill(const Arguments& args);  // ROADMAP 9.7
+// A line whose first word is no command (ROADMAP 9.7): runs the program of that
+// name in /bin, or at that path, in the foreground and shows how it ended.
+void run_external(const Arguments& args);
+// Says which programs started with run -b have ended since the last time.
+void report_ended_programs();
 
 // file_commands.cpp
 void run_ls(const Arguments& args);

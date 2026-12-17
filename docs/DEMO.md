@@ -47,7 +47,9 @@ QEMU window. Under WSLg the QEMU window can open behind others.
 | `ps` | Threads: `idle`, `desktop`, `shell` (this shell) … |
 | `ls /` then `cat /etc/motd` | Files from the initrd, in a RAM filesystem |
 | Press Up twice, Enter | Line history |
-| `programs` | `monitor` and `about` |
+| `programs` | `monitor` and `about`, and the programs in `/bin` (after 0.1.0, Phase 9.7) |
+| `guess`, then numbers and Enter (after 0.1.0) | A ring-3 program that reads the keyboard; the shell shows its exit code |
+| `spin`, then Ctrl+C (after 0.1.0) | A program that never stops is ended; the shell is back with exit code 130 |
 
 ## 4. System Monitor (1 min)
 

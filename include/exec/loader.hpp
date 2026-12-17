@@ -15,7 +15,8 @@
 //      the .bss, stays zero;
 //   4. maps the stack, kStackSize bytes below kStackTop, read and write, NX,
 //      and writes the System V initial process stack at its top: argc,
-//      argv (the path), an empty environment and an auxiliary vector;
+//      argv (the path, then the program's arguments, ROADMAP 9.7.2), an empty
+//      environment and an auxiliary vector;
 //   5. starts the first thread in ring 3 at e_entry with RSP at argc
 //      (proc::spawn_user(), which checks the context and its pages again).
 // On any failure after step 2 the address space is destroyed, with every frame
@@ -58,9 +59,16 @@ inline constexpr uint64_t kMaxImagePages = 4096;
 // The largest file spawn_elf() reads: 4 MiB.
 inline constexpr uint64_t kMaxFileSize = 4 * 1024 * 1024;
 
+// A program's argument list (ROADMAP 9.7.2): argv[0], the path, included; and
+// the text of all of them together, each with its NUL. A fraction of the stack,
+// on which they lie.
+inline constexpr size_t kMaxArguments = 16;
+inline constexpr size_t kMaxArgumentBytes = 2048;
+
 static_assert(kStackBottom % elf::kPageSize == 0 && kSegmentLimit % elf::kPageSize == 0,
               "the ELF layout is in whole pages");
 static_assert(kSegmentBase < kSegmentLimit, "room for segments");
+static_assert(kMaxArgumentBytes * 8 <= kStackSize, "the arguments leave the stack to the program");
 
 // The auxiliary vector's entry types the loader writes (System V gABI).
 inline constexpr uint64_t kAuxNull = 0;    // AT_NULL: the end
@@ -74,6 +82,7 @@ enum class Status : uint8_t {
     kFileTooLarge,    // above kMaxFileSize
     kReadFailed,      // the VFS failed, or the file changed size, while it was read
     kBadExecutable,   // not an executable this loader takes: m_elf_status says why
+    kBadArguments,    // more than kMaxArguments or kMaxArgumentBytes, or a NUL inside one
     kNoMemory,        // no memory for the file buffer, the address space, a segment or the stack
     kNotStarted,      // proc::spawn_user() refused: m_proc_status says why
 };
@@ -124,8 +133,13 @@ private:
 
 // A new process running the executable at `path`, a normalized absolute path
 // ("/bin/hello"), a child of the calling thread's process. Its name is the
-// path's last component; argv[0] is the path. `info`, if given, says what was
-// loaded or why not.
+// path's last component; argv[0] is the path, argv[1] onwards `arguments`, whose
+// text is copied. `info`, if given, says what was loaded or why not.
+[[nodiscard]] Status spawn_elf(lib::StringView path, lib::Span<const lib::StringView> arguments,
+                               proc::ProcessId& pid, sched::ThreadId& thread,
+                               const proc::SpawnOptions& options = {}, LoadInfo* info = nullptr);
+
+// The same without arguments: argc is 1.
 [[nodiscard]] Status spawn_elf(lib::StringView path, proc::ProcessId& pid,
                                sched::ThreadId& thread, const proc::SpawnOptions& options = {},
                                LoadInfo* info = nullptr);

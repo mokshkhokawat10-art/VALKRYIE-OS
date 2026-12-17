@@ -13,6 +13,12 @@
 // Enter submits; Ctrl+C drops the line; Ctrl+L clears the screen and redraws
 // the line. Other keys are ignored.
 //
+// begin_input() edits a line for a ring-3 program instead (ROADMAP 9.7.4), with the
+// same keys but: it starts where the cursor is, after the program's own prompt;
+// there is no history, so a program's input does not mix with the commands;
+// Ctrl+D on an empty line ends the input. Ctrl+C never gets here then: it ends
+// the program (kernel/services/console_service.cpp).
+//
 // Normal kernel code only, one caller at a time: the terminal writes to the
 // console, which is not safe against interrupts (core/log.hpp).
 
@@ -39,12 +45,19 @@ public:
     // Starts a new, empty line: `prompt` on a fresh row, then editing.
     void begin_line(lib::StringView prompt);
 
+    // Starts an empty line at the cursor, without prompt or history.
+    void begin_input();
+
     // Handles one key. True when it was Enter: the line is finished, line()
-    // holds it, it is in the history, and the cursor is on the next row.
+    // holds it, it is in the history, and the cursor is on the next row. True
+    // also for the Ctrl+D that ends a program's input: end_of_input() then.
     // Keys are ignored (false) when no line is being edited.
     [[nodiscard]] bool handle_key(const drivers::KeyEvent& event);
 
     [[nodiscard]] bool editing() const { return m_editing; }
+
+    // Whether Ctrl+D finished the line of begin_input().
+    [[nodiscard]] bool end_of_input() const { return m_end_of_input; }
 
     // The screen changed size (the desktop's terminal window, ROADMAP 7.2):
     // the line being edited, laid out for the old width, is shown again with
@@ -67,7 +80,7 @@ private:
     void move(bool moved);
     // Puts `text` in place of the line (history recall, Ctrl+U).
     void replace_line(lib::StringView text);
-    void handle_control(char c);
+    [[nodiscard]] bool handle_control(char c);
 
     // Rewrites the line from `position` to its end, then `erase` spaces over
     // cells it no longer covers, and puts the cursor back.
@@ -86,6 +99,8 @@ private:
     size_t m_start_row = 0;  // where the line's first character is
     size_t m_start_column = 0;
     bool m_editing = false;
+    bool m_for_program = false;   // begin_input(), not begin_line()
+    bool m_end_of_input = false;
 };
 
 }  // namespace valk::terminal

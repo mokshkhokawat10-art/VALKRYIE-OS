@@ -1,6 +1,6 @@
 // The command shell (ROADMAP 5.2, 5.3; ARCHITECTURE.md §9): prompt, read a
-// line, tokenize it, look the command up in the table, run it. Uses the
-// system service API only.
+// line, tokenize it, look the command up in the table, run it; a name that is not
+// in the table is a program's (ROADMAP 9.7). Uses the system service API only.
 
 #include "shell/shell.hpp"
 
@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 #include "commands.hpp"
+#include "lib/parse.hpp"
 #include "lib/span.hpp"
 #include "lib/string_view.hpp"
 #include "sys/sys.hpp"
@@ -34,6 +35,7 @@ constexpr Command kCommands[] = {
     {"echo", "[text]...", "print the arguments", &run_echo},
     {"halt", "", "same as shutdown", &run_shutdown},
     {"help", "[command]", "list the commands, or explain one", &run_help},
+    {"kill", "<pid>", "end a ring-3 program (ps shows the PIDs)", &run_kill},
     {"ls", "[-l] [path]...", "list directories (-l: attributes, size, time)", &run_ls},
     {"lsblk", "", "list the block devices (disks)", &run_lsblk},
     {"meminfo", "", "show physical memory and kernel heap usage", &run_meminfo},
@@ -42,8 +44,8 @@ constexpr Command kCommands[] = {
      "list mounts, or mount a FAT32 volume (default /mnt/<device>)", &run_mount},
     {"mv", "<source> <destination>", "rename or move a file or directory", &run_mv},
     {"partitions", "", "list the partition tables found on the disks", &run_partitions},
-    {"programs", "", "list the programs that run can start", &run_programs},
-    {"ps", "", "list the kernel threads", &run_ps},
+    {"programs", "", "list the programs: desktop applications and /bin", &run_programs},
+    {"ps", "", "list the threads and their processes", &run_ps},
     {"pwd", "", "print the current directory", &run_pwd},
     {"readsec", "<device> <sector> [bytes]", "show the start of a disk sector (read-only)",
      &run_readsec},
@@ -53,7 +55,8 @@ constexpr Command kCommands[] = {
     {"rm", "[-r] <path>...", "remove files and empty directories (-r: and their contents)",
      &run_rm},
     {"rmdir", "<directory>...", "remove empty directories", &run_rmdir},
-    {"run", "<program>", "start a program, such as monitor or about", &run_run},
+    {"run", "[-b] <program> [argument]...",
+     "start a desktop application or an ELF program (-b: in the background)", &run_run},
     {"shutdown", "", "power the machine off", &run_shutdown},
     {"sleep", "<milliseconds>", "wait, letting other threads run", &run_sleep},
     {"stat", "<path>...", "show size, attributes and times", &run_stat},
@@ -95,6 +98,7 @@ void run_help(const Arguments& args) {
     }
     sys::print("Keys: Up/Down history, Left/Right/Home/End move, Backspace/Delete erase,\n"
                "      Ctrl+U clear line, Ctrl+C cancel, Ctrl+L clear screen.\n"
+               "Any other name runs that program from /bin; Ctrl+C ends it.\n"
                "'help <command>' shows a command's arguments.\n");
 }
 
@@ -141,7 +145,7 @@ void execute(lib::StringView line) {
     }
     const Command* const command = find(args[0]);
     if (command == nullptr) {
-        report(args[0], "command not found; 'help' lists the commands");
+        run_external(args);
         return;
     }
     command->m_run(args);
@@ -162,22 +166,7 @@ void report(lib::StringView command, lib::StringView subject, sys::Status status
 }
 
 bool parse_unsigned(lib::StringView text, uint64_t& out) {
-    if (text.empty()) {
-        return false;
-    }
-    uint64_t value = 0;
-    for (const char c : text) {
-        if (c < '0' || c > '9') {
-            return false;
-        }
-        const auto digit = static_cast<uint64_t>(c - '0');
-        if (value > (UINT64_MAX - digit) / 10) {
-            return false;
-        }
-        value = value * 10 + digit;
-    }
-    out = value;
-    return true;
+    return lib::parse_unsigned(text, out);
 }
 
 void main(void* /*arg*/) {
@@ -192,6 +181,7 @@ void main(void* /*arg*/) {
     char line[sys::kMaxLine] = {};
     char prompt[64] = {};
     for (;;) {
+        report_ended_programs();
         size_t length = 0;
         const sys::Status status = sys::read_line(make_prompt(prompt), line, length);
         if (status != sys::Status::kOk) {

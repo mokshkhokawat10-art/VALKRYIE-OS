@@ -7,7 +7,7 @@
  * its own, so that no page needs two sets of permissions (the loader refuses
  * segments that share a page):
  *
- *   text    PF_R | PF_X   crt0's _start, then the code     from exec::kSegmentBase
+ *   text    PF_R | PF_X   _start, then the code            from exec::kSegmentBase
  *   rodata  PF_R          constants and string literals
  *   data    PF_R | PF_W   .data from the file, then .bss, which the loader zero-fills
  *
@@ -43,7 +43,7 @@ SECTIONS
 
     .text :
     {
-        KEEP(*(.text.start))    /* crt0's _start (userspace/lib/crt0.asm) */
+        KEEP(*(.text.start))    /* _start (userspace/lib/crt0_elf.asm) */
         *(.text .text.*)
     } :text
 

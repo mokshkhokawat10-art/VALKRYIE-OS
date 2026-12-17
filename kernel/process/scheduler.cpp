@@ -6,6 +6,7 @@
 #include "arch/x86/cpu.hpp"
 #include "core/assert.hpp"
 #include "core/gdt.hpp"
+#include "core/log.hpp"
 #include "core/panic.hpp"
 #include "interrupts/interrupt_frame.hpp"
 #include "interrupts/irq.hpp"
@@ -125,6 +126,8 @@ constinit Thread* current = nullptr;
 constinit Queue run_queue;
 constinit Thread* timer_list = nullptr;  // unsorted: there are few threads
 constinit Queue zombies;                 // finished, their stacks not yet freed
+constinit WaitQueue reaper_sleep;        // the reaper, while no thread is in zombies
+constinit bool reaper_started = false;   // if not, the idle thread frees the zombies
 constinit ExitHook exit_hook = nullptr;
 constinit Thread* all_head = nullptr;
 constinit Thread* all_tail = nullptr;
@@ -283,9 +286,17 @@ void unlink(Thread* thread) {
     }
 }
 
+// An ended thread, to be freed by the reaper. The caller may be that thread,
+// still on its stack: the reaper runs only once the CPU has switched away from
+// it. Interrupts off.
+void bury(Thread* thread) {
+    push(zombies, thread);
+    wake_all(reaper_sleep);
+}
+
 // Frees what finished threads leave: their stacks and control blocks, and
-// gives the memory back to their processes. In the idle thread, never on the
-// stack being freed.
+// gives the memory back to their processes. In the reaper (or the idle thread
+// without one), never on the stack being freed.
 void reap() {
     for (;;) {
         Thread* dead = nullptr;
@@ -297,10 +308,29 @@ void reap() {
             }
             unlink(dead);
         }
+        // Its process hears of it last: that may wake a parent in proc::wait(),
+        // which then finds everything of the thread freed.
+        proc::Process& process = *dead->m_process;
+        const uint64_t stack_bytes = dead->m_stack.size();
+        const bool user = dead->m_user;
         mm::stacks::release(dead->m_stack);
-        proc::detail::release_thread(*dead->m_process, dead->m_stack.size(), sizeof(Thread),
-                                     dead->m_user);
         heap::destroy(dead);
+        proc::detail::release_thread(process, stack_bytes, sizeof(Thread), user);
+    }
+}
+
+// The reaper (ROADMAP 9.7.1): a thread of process 0 that sleeps until a thread
+// has ended, then frees it. It takes its turn like any other thread, so a
+// process ends, and its parent's wait() returns, however busy the CPU is. The
+// idle thread, which did this before, never runs while any thread is ready.
+void run_reaper(void* /*arg*/) {
+    for (;;) {
+        reap();
+        // Off from the check to the sleep, so that no thread's end goes unseen.
+        const arch::InterruptGuard guard;
+        if (zombies.m_head == nullptr) {
+            wait(reaper_sleep);
+        }
     }
 }
 
@@ -467,7 +497,7 @@ void detail::end_threads_of(proc::Process& process) {
                 exit_hook(thread->m_id);
             }
             set_state(*thread, ThreadState::kTerminated);
-            push(zombies, thread);
+            bury(thread);
         }
     }
 }
@@ -480,9 +510,17 @@ void run_idle() {
     VALK_ASSERT(initialized && !started, "sched: run_idle() before init() or twice");
     VALK_ASSERT(current == idle_thread(), "sched: run_idle() outside thread 0");
     set_name(boot_thread, "idle");
+    ThreadId reaper = 0;
+    reaper_started = spawn("reaper", &run_reaper, nullptr, reaper);
+    if (!reaper_started) {
+        log::warn("sched: no memory for the reaper thread; ended threads are freed only while "
+                  "the CPU is idle");
+    }
     started = true;
     for (;;) {
-        reap();
+        if (!reaper_started) {
+            reap();
+        }
         arch::disable_interrupts();
         if (run_queue.m_head != nullptr) {
             schedule();
@@ -502,7 +540,7 @@ void exit_thread() {
     }
     // The process's last live thread terminates it (process_manager.cpp).
     set_state(*current, ThreadState::kTerminated);
-    push(zombies, current);
+    bury(current);
     schedule();
     core::panic("sched: a finished thread was resumed");
 }

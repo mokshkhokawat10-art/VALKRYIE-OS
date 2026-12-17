@@ -6,7 +6,10 @@
 // - init() turns the flow that calls it (kmain, on the boot stack) into
 //   thread 0. Once kmain has started the other threads, it calls run_idle():
 //   thread 0 becomes the idle thread, which runs only when no other thread is
-//   ready, halts the CPU, and frees the stacks of finished threads.
+//   ready and halts the CPU.
+// - The reaper, a thread of process 0 that run_idle() starts, frees the stacks
+//   and control blocks of finished threads (ROADMAP 9.7.1). It is scheduled like
+//   any other, so that finished threads and processes go however busy the CPU is.
 // - Every other thread has a kThreadStackSize stack from mm::stacks, above an
 //   unmapped guard, and runs `entry(arg)` with interrupts on; returning from
 //   it ends the thread.
@@ -95,7 +98,8 @@ void init();
 // thread comes from proc::spawn().
 [[nodiscard]] bool spawn(lib::StringView name, ThreadEntry entry, void* arg, ThreadId& id);
 
-// Thread 0 only, once: starts scheduling and becomes the idle thread.
+// Thread 0 only, once: starts the reaper and scheduling, and becomes the idle
+// thread.
 [[noreturn]] void run_idle();
 
 // Ends the calling thread. Not thread 0.
@@ -136,6 +140,16 @@ void set_exit_hook(ExitHook hook);
 // ending of its process would bring. Before init() they do nothing.
 void defer_termination();
 void allow_termination();
+
+// Both for a scope. Declare it first: its end may be the thread's, and what is
+// declared after it is destroyed before that.
+class TerminationHold {
+public:
+    TerminationHold() { defer_termination(); }
+    ~TerminationHold() { allow_termination(); }
+    TerminationHold(const TerminationHold&) = delete;
+    TerminationHold& operator=(const TerminationHold&) = delete;
+};
 
 [[nodiscard]] ThreadId current_id();
 

@@ -12,6 +12,43 @@ migration.
 
 ## Unreleased (branch `x86_64-migration`, after 0.1.0)
 
+### Phase 9.7 — Interactive user programs (2026-12-16)
+
+#### Added
+
+- Shell: a name that is no command runs the program `/bin/<name>`, or the file at a
+  path, with arguments, and shows how it ended; `run [-b] <program> [argument]...`;
+  `kill <pid>`; PIDs in `ps`; `/bin` in `programs`.
+- The program in the foreground owns the keyboard; Ctrl+C ends it and the programs it
+  started. The shell and the kernel cannot be ended this way.
+- System calls `spawn` (10), `wait` (11), `terminate` (12) and `read_key` (13);
+  `read` on descriptor 0 returns a line typed on the terminal; errors −19 to −21.
+- Program arguments: the ELF loader passes up to 15, with 2 KiB of text.
+- User library: `argc()`, `arg()`, `parse_unsigned()`; `read_line()`, `read_key()`,
+  `poll_key()`; `spawn()`, `run()`, `wait()`, `try_wait()`, `terminate()`.
+- Programs `args`, `guess`, `keys`, `spin`, `launcher` and `spawntest`.
+
+#### Changed
+
+- One path for keys in both console modes. In the text console an `input` thread now
+  reads the keyboard, so `ps` lists one more thread there.
+- The exit of a program started by the shell or by a program is reported by them and no
+  longer logged by the kernel as well.
+- `read` on descriptor 0 gives −21 (not in the foreground) instead of −2 to a program
+  that does not have the keyboard.
+- Ring-3 programs may fill the process table only up to 8 slots below its end.
+
+#### Fixed
+
+- A process that had ended was freed only while the CPU was idle, so `proc::wait()`
+  did not return as long as any thread kept the CPU busy. A reaper thread now frees
+  ended threads; `ps` lists it.
+
+#### Demonstrated
+
+- In QEMU (BIOS), in the text console and on the desktop: see the README's Phase 9.7
+  section and the ROADMAP. `make test` and the `check-*` targets were not run.
+
 ### Stabilization pass before Phase 9.7 (2026-12-16)
 
 No new features. All defects were found by reading the code.

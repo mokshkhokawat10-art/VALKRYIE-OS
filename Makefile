@@ -69,9 +69,12 @@ USER_BUILD     := $(BUILD_DIR)/user
 USER_LDSCRIPT  := linker/user.ld
 USER_CRT0_SRC  := userspace/lib/crt0.asm
 USER_LIB_CXX   := $(sort $(wildcard userspace/lib/*.cpp))
-USER_LIB_ASM   := $(filter-out $(USER_CRT0_SRC),$(sort $(wildcard userspace/lib/*.asm)))
+# ELF programs start with their arguments on the stack (ROADMAP 9.7.2), flat ones do not.
+PROG_CRT0_SRC  := userspace/lib/crt0_elf.asm
+USER_LIB_ASM   := $(filter-out $(USER_CRT0_SRC) $(PROG_CRT0_SRC),$(sort $(wildcard userspace/lib/*.asm)))
 USER_LIB_OBJS  := $(USER_LIB_ASM:%=$(USER_BUILD)/%.o) $(USER_LIB_CXX:%=$(USER_BUILD)/%.o)
 USER_CRT0      := $(USER_BUILD)/$(USER_CRT0_SRC).o
+PROG_CRT0      := $(USER_BUILD)/$(PROG_CRT0_SRC).o
 USER_LIB       := $(USER_BUILD)/libvalk-user.a
 USER_APP_SRCS  := $(sort $(wildcard userspace/apps/*.cpp))
 USER_APPS      := $(basename $(notdir $(USER_APP_SRCS)))
@@ -83,7 +86,7 @@ USER_BINS      := $(USER_APPS:%=$(USER_BIN_DIR)/%.bin)
 USER_EMBED_OBJ := $(BUILD_DIR)/kernel/process/user_apps.asm.o
 
 # ELF programs (ROADMAP 8.6): userspace/programs/, one source file each, built
-# against the same crt0 and library, but linked by linker/user_elf.ld into a
+# against the same library, but with crt0_elf and linked by linker/user_elf.ld into a
 # static ELF64 executable (build/user/programs/<name>.elf, with symbols and a
 # map). A stripped copy of each goes into the initrd as /bin/<name>, where the
 # kernel's ELF loader finds it; the kernel image does not contain them.
@@ -97,7 +100,7 @@ PROG_ELFS      := $(PROGS:%=$(PROG_DIR)/%.elf)
 INITRD_ROOT    := $(BUILD_DIR)/initrd_root
 
 DEPS     := $(OBJS:.o=.d) $(CHECK64_OBJS:.o=.d) \
-            $(USER_LIB_OBJS:.o=.d) $(USER_CRT0:.o=.d) $(USER_APP_OBJS:.o=.d) \
+            $(USER_LIB_OBJS:.o=.d) $(USER_CRT0:.o=.d) $(PROG_CRT0:.o=.d) $(USER_APP_OBJS:.o=.d) \
             $(PROG_OBJS:.o=.d)
 
 # ---- Flags -------------------------------------------------------------------
@@ -269,7 +272,7 @@ user: $(USER_BINS) $(PROG_ELFS)
 
 # Kept, although only steps towards the binaries: the ELF has the symbols and
 # the debug information, and the map shows what the library contributed.
-.SECONDARY: $(USER_CRT0) $(USER_APP_OBJS) $(USER_ELFS) $(PROG_OBJS)
+.SECONDARY: $(USER_CRT0) $(PROG_CRT0) $(USER_APP_OBJS) $(USER_ELFS) $(PROG_OBJS)
 
 $(USER_BUILD)/%.cpp.o: %.cpp scripts/check-user-headers.sh
 	@mkdir -p $(@D)
@@ -300,10 +303,10 @@ $(USER_EMBED_OBJ): $(USER_BINS)
 $(USER_EMBED_OBJ): NASMFLAGS += -I$(USER_BIN_DIR)/
 
 # ELF programs (ROADMAP 8.6): static ELF64 executables for the ELF loader.
-$(PROG_DIR)/%.elf: $(USER_BUILD)/userspace/programs/%.cpp.o $(USER_CRT0) $(USER_LIB) $(PROG_LDSCRIPT)
+$(PROG_DIR)/%.elf: $(USER_BUILD)/userspace/programs/%.cpp.o $(PROG_CRT0) $(USER_LIB) $(PROG_LDSCRIPT)
 	@mkdir -p $(@D)
 	$(CXX) $(USER_CXXFLAGS) $(PROG_LDFLAGS) -Wl,-Map=$(@:.elf=.map) -o $@ \
-	  $(USER_CRT0) $< $(USER_LIB) $(USER_LDLIBS)
+	  $(PROG_CRT0) $< $(USER_LIB) $(USER_LDLIBS)
 
 # ---- Portability checks (docs/ARCHITECTURE.md §11, §12) ------------------------
 # Compile only, never linked. check-x86_64 compiles every kernel C++ source to an

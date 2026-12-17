@@ -24,7 +24,7 @@ struct ThreadCounts {
     uint32_t m_running = 0;  // 0 or 1: one CPU
     uint32_t m_ready = 0;
     uint32_t m_waiting = 0;  // sleeping or blocked
-    uint32_t m_ended = 0;    // terminated, not freed yet by the idle thread
+    uint32_t m_ended = 0;    // terminated, not freed yet by the reaper
 
     [[nodiscard]] constexpr uint32_t live() const { return m_running + m_ready + m_waiting; }
     [[nodiscard]] constexpr uint32_t total() const { return live() + m_ended; }
@@ -64,6 +64,7 @@ struct Process {
     // Relationships.
     uint32_t m_children = 0;         // table entries whose m_parent is this PID
     bool m_parent_collects = false;  // the zombie waits for the parent's wait() or collect()
+    bool m_quiet_exit = false;       // its exit() is not logged (SpawnOptions)
     sched::WaitQueue m_child_waiters;  // its threads blocked in wait(), woken by a child's end
 
     bool m_in_use = false;  // the table slot holds a process
@@ -86,7 +87,7 @@ void attach_thread(Process& process, sched::ThreadId id, sched::ThreadState stat
 // a thread. Updates the process's state; panics on an invalid transition.
 void thread_state_changed(Process& process, sched::ThreadState from, sched::ThreadState to);
 
-// The idle thread has freed an ended thread of `process`, its stack and its
+// The reaper has freed an ended thread of `process`, its stack and its
 // control block. When none is left, the process becomes a zombie, and its slot
 // is freed unless the parent collects it. Normal kernel code.
 void release_thread(Process& process, uint64_t stack_bytes, uint64_t control_bytes, bool user);
@@ -128,7 +129,7 @@ namespace valk::sched::detail {
 // preempted it, with interrupts on: shared kernel state is changed only with
 // interrupts off, so none is left half-changed. Each leaves the queue it is on
 // (run queue, wait queue, timer list), runs the exit hook, becomes kTerminated
-// and goes to the idle thread to be freed; it is never switched to again.
+// and goes to the reaper to be freed; it is never switched to again.
 // Waiting threads end before ready ones, so the process's state goes straight
 // to kTerminated. A thread that has deferred its termination is left running:
 // it ends in sched::allow_termination() (ROADMAP 9.6). Interrupts off.

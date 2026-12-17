@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "arch/x86/cpu.hpp"
 #include "core/assert.hpp"
 #include "core/log.hpp"
 #include "fs/filesystem.hpp"
@@ -93,6 +94,9 @@ bool is_open(const fs::Node& node) {
 }
 
 bool is_in_use(const fs::FileSystem& fs) {
+    // The reaper may run close_all() between any two instructions of the holder of
+    // the VFS lock (ROADMAP 9.7.1): not between the check of an entry and its use.
+    const arch::InterruptGuard guard;
     for (const Table& table : tables) {
         for (const OpenFile& file : table.m_files) {
             if (file.m_node != nullptr && file.m_node->file_system() == &fs) {

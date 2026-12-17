@@ -1,7 +1,8 @@
 // The system calls (ROADMAP 8.5A, syscall/abi.hpp), but those on files
-// (file_calls.cpp). Each runs in the calling
-// thread with interrupts on and acts on the caller's own process only. User
-// memory is reached through vmm::copy_from_user() and copy_to_user() alone.
+// (file_calls.cpp), programs (process_calls.cpp) and the keyboard
+// (input_calls.cpp). Each runs in the calling thread with interrupts on and acts
+// on the caller's own process only. User memory is reached through
+// vmm::copy_from_user() and copy_to_user() alone.
 
 #include "calls.hpp"
 
@@ -88,7 +89,9 @@ int64_t exit(const Arguments& args) {
     if (pid == proc::kKernelPid) {
         return kErrorNotPermitted;
     }
-    log::info("user: process %u exits with code %d", pid, code);
+    if (proc::ProcessInfo info; !proc::find(pid, info) || !info.m_quiet_exit) {
+        log::info("user: process %u exits with code %d", pid, code);
+    }
     proc::exit(code);
 }
 

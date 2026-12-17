@@ -332,18 +332,19 @@ replaces the terminal loop:
   Then `kmain: initialization complete` and `qemu_debug_exit()` as before.
 - **Last step:** `kmain` starts the shell, a process with one thread (only with a
   keyboard; since 8.1 a process of its own), and calls
-  `sched::run_idle()`, which never returns: thread 0 becomes the idle thread, and
-  the first switch to the shell is where interrupts are first enabled.
+  `sched::run_idle()`, which never returns: it starts the reaper thread (§6,
+  ROADMAP 9.7.1), thread 0 becomes the idle thread, and the first switch to
+  another thread is where interrupts are first enabled.
 
 Day 6 (ROADMAP 6.3, 6.6) puts the desktop before the shell in the last step, after
 the debug exit, so the boot tests never reach it. On the framebuffer, and unless
 the command line has the word `nodesktop`, `kmain` initializes the PS/2 mouse
 (`mouse:` line, or a warning; IRQ12 unmasked), builds the desktop (back buffer,
 window manager, terminal window; the console moves into the window, `desktop:`
-line) and spawns the `desktop` thread. It then installs the panic hook (§10) and
-routes the keyboard: from here on the desktop thread reads the keyboard driver and
-`sys::read_line()` reads the keys it forwards. If any of this fails, the console
-stays on the full screen and the shell starts as before.
+line) and spawns the `desktop` thread, which from here on reads the keyboard
+driver. It then installs the panic hook (§10). If any of this fails, the console
+stays on the full screen, the `input` thread reads the keyboard instead (9.7.4, §7)
+and the shell starts as before.
 
 Day 7 (ROADMAP 7.1) completes the order without moving any step. Final order, as
 `kmain` runs it (the step numbers are the comments in `kernel/core/kmain.cpp`):
@@ -954,11 +955,12 @@ stateDiagram-v2
   caller's process; `proc::spawn()` creates a process and its first thread
   (`sched::detail::spawn_in()`), a child of the caller's process.
 - **The processes at run time.** Process 0, `kernel` (priority system, its own
-  parent, never ends), holds thread 0 (`kmain`, then the idle thread) and the
-  desktop thread. The shell is a process of its own, normally PID 1. Programs
-  started with `sys::start_program()` (the shell's `run`) are children of the
-  shell's process; applications from the start menu are children of process 0,
-  where the desktop thread runs.
+  parent, never ends), holds thread 0 (`kmain`, then the idle thread), the
+  reaper (9.7.1) and the desktop thread or, without the desktop, the input thread
+  (9.7.4). The shell is a process of its own, normally PID 1. What the shell
+  starts, desktop applications and ELF programs alike, are children of its
+  process; applications from the start menu are children of process 0, where the
+  desktop thread runs; what a ring-3 program starts are its children.
 - **Process states.** A process's state follows from its threads' states:
 
   ```mermaid
@@ -973,7 +975,7 @@ stateDiagram-v2
       Running --> Terminated: its last live thread ends, or one calls exit()
       Ready --> Terminated: another process's terminate()
       Blocked --> Terminated: another process's terminate()
-      Terminated --> Zombie: the idle thread has freed its last thread
+      Terminated --> Zombie: the reaper has freed its last thread
       Zombie --> [*]: slot freed, at once or by the parent's wait() or collect()
   ```
 
@@ -999,7 +1001,7 @@ stateDiagram-v2
     `ProcessInfo`; `current_pid()` names the calling thread's process.
   - *State management:* derived from the thread reports above. `set_priority()`
     changes the recorded priority.
-  - *Removal and cleanup:* the idle thread frees ended threads
+  - *Removal and cleanup:* the reaper thread frees ended threads
     (`release_thread()` gives their memory back to the process). When a terminated
     process has no thread left, it becomes a zombie and its children pass to
     process 0; any child that is already a zombie is freed then. The zombie's
@@ -1016,7 +1018,7 @@ stateDiagram-v2
   while the caller used it. The scheduler loads the next thread's space on a
   switch, only when it differs from the loaded one (§4). A released process's
   space is destroyed with its slot, by a thread that does not run on it: the
-  idle thread, the parent in `wait()` or `collect()`, or `spawn()` itself on
+  reaper, the parent in `wait()` or `collect()`, or `spawn()` itself on
   failure.
 - **Lifecycle (ROADMAP 8.3).**
   - *Creation:* `spawn()` creates the address space, takes a slot with a new
@@ -1061,8 +1063,20 @@ stateDiagram-v2
   - *The end hook (9.6):* `proc::set_end_hook()` names one function that the
     process manager calls with the PID of each process that becomes a zombie:
     its last thread is freed, and its parent cannot have collected it yet. The
-    file services close its files there (§8). It runs in the idle thread with
+    file services close its files there (§8). It runs in the reaper thread with
     interrupts off, so it may not block.
+  - *The reaper (9.7.1):* an ended thread cannot free the stack it stands on, so
+    it goes to the zombie queue and the reaper, a thread of process 0, frees it.
+    The reaper sleeps until a thread ends and is scheduled like any other.
+    Until 9.7.1 the idle thread did this. It runs only when no thread is ready,
+    so one busy program kept every process from becoming a zombie and every
+    `wait()` from returning. The reaper, unlike the idle thread, can run while
+    another thread is merely preempted. What it touches is therefore changed only
+    with interrupts off (heap, PMM, page tables, stacks, process table), and a
+    scan of other processes' open files is too (`open_files::is_in_use()`).
+    A thread's memory is freed before its process hears of it, so a parent that
+    `wait()` wakes finds it gone. If the reaper cannot be created, the idle
+    thread frees ended threads as before, and the log warns.
   - *Parents, zombies, orphans:* a child created with `m_parent_collects`
     becomes a zombie that keeps its exit status (`ExitInfo`: reason, code, CPU
     ticks, creation and exit ticks) until its parent takes it.
@@ -1075,13 +1089,34 @@ stateDiagram-v2
     which never collects: those already zombies are freed at once, and so are
     those still being created (`kCreated`), whose creator, a thread of the
     ended process, is gone.
+  - *The foreground (9.7.3):* which ring-3 program the keyboard belongs to. The
+    process manager keeps a chain of PIDs, empty while the shell has the keyboard.
+    `SpawnOptions::m_foreground` puts a new program at its end, before its thread
+    exists, so it cannot ask for a key too early. Kernel code (the shell) may do so
+    while the chain is empty, and after that only the program at the end, so two
+    programs never own the keyboard; anyone else gets `kNotForeground`.
+    `foreground_pid()` is the end of the chain. A program that ends leaves it, with
+    those above it, before its parent can learn of the end: the parent has the
+    keyboard again when `wait()` returns. Only ring-3 programs can be in the chain,
+    so the shell and the kernel are never what Ctrl+C ends.
+  - *Ending a program with its helpers (9.7.5):* `terminate_tree(pid, code)` ends
+    `pid` and all processes started by it, directly or not. Ctrl+C uses it.
+    `terminate()` ends one process, and its children become orphans that run on.
+  - *Reserved slots (9.7.1):* ring-3 programs may fill the process table only up
+    to `kReservedProcesses` (8) slots below `kMaxProcesses` (64): `kTableFull`
+    then. The kernel can still start its own, and since each program has one
+    kernel stack, stacks stay free as well (there are 64 slots).
+  - *A parent that is ending starts nothing:* `spawn()` refuses (`kEnding`) once
+    the caller's process has been told to end. A program interrupted inside its
+    `spawn` call first finishes it (*Deferred termination*) and would otherwise
+    leave a child behind that Ctrl+C was meant for.
   - *Cleanup:* each resource has one owner, and the owner frees it.
 
     | Resource | Freed by | When |
     |---|---|---|
-    | Thread control block, kernel stack | the idle thread (`reap()`) | after the thread has ended and been switched away from |
+    | Thread control block, kernel stack | the reaper (`reap()`) | after the thread has ended and been switched away from |
     | Windows of a thread | the exit hook (window manager) | as the thread ends |
-    | Address space: PML4, user-half tables, owned frames | `AddressSpace::destroy()` from `release()` | with the slot: by the idle thread, `wait()`/`collect()` or `spawn()` |
+    | Address space: PML4, user-half tables, owned frames | `AddressSpace::destroy()` from `release()` | with the slot: by the reaper, `wait()`/`collect()` or `spawn()` |
     | Process table entry | `release()` | once the process is a zombie and not collected, or when collected |
     | Shared kernel mappings, the kernel half's tables | never by a process | they belong to the kernel |
     | Frames given to `AddressSpace::map()` | their owner, not the space | — |
@@ -1102,16 +1137,16 @@ stateDiagram-v2
   the fault recorded in the PCB and in `ProcessInfo` and `ExitInfo`), or
   `terminate()`. The PCB counts its ring-3 threads; `ThreadInfo::m_user` marks
   each.
-- **Not yet (8.4).** Priorities are recorded but not scheduled on. The shell
-  and the applications still run in ring 0 on the kernel half of their private
-  PML4s; only the demonstration programs (§9) run in ring 3. Nothing calls
-  `terminate()` or `wait()` yet; a kernel thread's return gives exit code 0.
-  The service API (`include/sys/`), the shell's `ps` and the System Monitor
-  still list threads, without PIDs.
+- **Not yet.** Priorities are recorded but not scheduled on. The shell and the
+  desktop's applications still run in ring 0 on the kernel half of their private
+  PML4s; the programs in `/bin` run in ring 3 (§9). A kernel thread's return gives
+  exit code 0. The System Monitor lists threads without PIDs (the shell's `ps`
+  shows both since 9.7).
 - **Target (P2).** Processes are static ELF64 binaries loaded from the VFS into
   their address space, with the system calls of §9. Since 8.6 the loader exists
-  (`exec::spawn_elf()`, §9) and the ELF demonstration's programs run that way;
-  the shell, the desktop and the applications are still kernel threads.
+  (`exec::spawn_elf()`, §9), and since 9.7 the shell and ring-3 programs start
+  programs with it; the shell, the desktop and its applications are still kernel
+  threads.
 
 ## 7. Device driver architecture
 
@@ -1314,13 +1349,38 @@ difference. Ctrl+C drops the line, Ctrl+L clears the screen and redraws.
 Since Day 5 (ROADMAP 5.2, 5.4) the terminal is pulled, like a line discipline:
 `begin_line(prompt)` starts a line, `handle_key(event)` edits it and returns true
 on Enter, and `line()` gives the result. `sys::read_line()` runs this loop in the
-calling thread. It disables interrupts, checks the keyboard queue and, when it is
-empty, blocks on a wait queue that the keyboard IRQ wakes (before the scheduler
-runs: `sti; hlt`, which cannot miss a key because `sti` takes effect after the
-next instruction). More keys: Ctrl+A/Ctrl+E (Home/End), Ctrl+U (clear the line).
+calling thread, on keys from the input queue (below). More keys: Ctrl+A/Ctrl+E (Home/End), Ctrl+U (clear the line).
 ↑/↓ walk a `History` (`include/terminal/history.hpp`, constexpr): 32 lines in a
 ring, no empty lines or repeats of the newest; the line being typed is kept as a
 draft and comes back after the newest entry.
+
+**The way of a key (ROADMAP 9.7.4, `kernel/services/console_service.cpp`).** One
+path serves both console modes and both kinds of reader:
+
+1. IRQ1 puts scancodes into the driver's queue and wakes the thread that reads it.
+2. That thread decodes them: the desktop thread, which passes on the keys typed
+   while the terminal window has the focus, or, without the desktop, the `input`
+   thread. Before 9.7 the text console's keys were decoded only while the shell was
+   reading, so nothing would have seen a Ctrl+C during a program.
+3. `services::deliver_key()` looks at each key first. Ctrl+C with a program in the
+   foreground ends it and those it started (`proc::terminate_tree()`, exit code
+   130), empties the queue, since the keys typed before were meant for the program,
+   and shows `^C`. Key releases, and modifier and lock keys on their own, go no
+   further. Everything else joins one queue of 128 keys.
+4. One reader takes it from the queue: the process that `proc::foreground_pid()`
+   names (§6), or the shell if there is none. The check, the removal and the
+   decision to sleep happen with interrupts off, so a key is neither lost between
+   them nor read twice. The shell sleeps on while a program has the keyboard; a
+   program that does not have it, or loses it while it waits, is told so. Every
+   process's end wakes the readers to look again.
+
+Keys typed before anyone asks stay in the queue for the next reader, so typing
+ahead works across programs. A full queue drops new keys.
+
+For a ring-3 program's `read` the same editor starts with `begin_input()` instead of
+`begin_line()`: at the cursor, after the program's own prompt; without history, so a
+program's input and the shell's commands do not mix; and Ctrl+D on an empty line
+ends the input (`end_of_input()`).
 
 Interfaces: a **character sink** (`write(bytes)`) for serial and the consoles; an
 **input event stream** (`drivers::KeyEvent`, `drivers::MouseEvent`) shared by
@@ -1859,7 +1919,7 @@ flowchart TB
     dangles. `close_all()`, the process manager's end hook (§6), closes what a
     process left open, however it ended. Closing does no I/O, since every
     `write()` is on the disk when it returns; that is why it can happen in the
-    idle thread.
+    reaper, with interrupts off.
   - *Concurrency.* All under the VFS lock: calls of several processes happen
     one after another, each complete. An append goes to the file's end as it is
     at that moment.
@@ -2163,8 +2223,8 @@ flowchart TB
   `SYSCALL` or `int 0x80`: the number in `rax`, arguments in `rdi, rsi, rdx, r10, r8, r9`, the
   result in `rax` (negative values are errors). The set grew from 8.5A's `exit`,
   `write`, `getpid`, `yield`, `uptime` and `get_process_info` by 9.6's `open`,
-  `read`, `close` and `stat`, and goes on towards `readdir`, `sleep_ms` and
-  `meminfo`.
+  `read`, `close` and `stat` and by 9.7's `spawn`, `wait`, `terminate` and
+  `read_key`, and goes on towards `readdir` and `meminfo`.
 - **Ring 3 (ROADMAP 8.4).** The foundation: `include/process/user_context.hpp`
   (the context), `include/process/user_mode.hpp` and
   `kernel/process/user_mode.cpp` (handlers, loader, demonstration),
@@ -2262,27 +2322,31 @@ flowchart TB
     programs can share it). RAX the number in, the result out; arguments
     RDI, RSI, RDX, R10, R8, R9 (R10, because `SYSCALL` overwrites RCX). A result
     ≥ 0 is the value, < 0 an error: −1 no such call (8.4's value, kept), −2
-    invalid argument, −3 bad address, −4 not permitted, −5 not found; 9.6's
-    further codes are under *Files*, below. Every
+    invalid argument, −3 bad address, −4 not permitted, −5 not found; the further
+    codes are under *Files* (9.6) and *Programs* (9.7), below. Every
     other register is preserved; `SYSCALL` clobbers RCX and R11, `int 0x80`
     nothing.
   - *Calls.*
 
     | RAX | Call | Arguments | Result |
     |---|---|---|---|
-    | 0 | `exit` | code (low 32 bits) | does not return; ends the caller's process (`proc::exit()`) and logs `user: process <pid> exits with code <code>` as 8.4 did |
+    | 0 | `exit` | code (low 32 bits) | does not return; ends the caller's process (`proc::exit()`) and logs `user: process <pid> exits with code <code>` as 8.4 did, unless whoever started it reports the end itself (9.7: the shell, a program) |
     | 1 | `write` | descriptor, buffer, length | bytes written, at most `kMaxWriteLength` (4096) per call; to channel 1 (`kChannelConsole`, the kernel log's sinks) or, since 9.6, to an open file |
     | 2 | `getpid` | none | the caller's PID |
     | 3 | `yield` | none | 0, after `sched::yield()` |
     | 4 | `uptime` | none | milliseconds since the timer started |
     | 5 | `get_process_info` | pid (0: self), buffer, size | 64, after a `ProcessRecord` is written: PID, parent, state, thread counts, children, CPU and start time in ms, name |
     | 6 | `open` (9.6) | path, flags | a descriptor, 3 or more |
-    | 7 | `read` (9.6) | descriptor, buffer, length | bytes read, at most `kMaxReadLength` (4096) per call; 0 at the end of the file |
+    | 7 | `read` (9.6) | descriptor, buffer, length | bytes read, at most `kMaxReadLength` (4096) per call; 0 at the end of the file. Descriptor 0 (9.7) is the keyboard: an edited line |
     | 8 | `close` (9.6) | descriptor | 0 |
     | 9 | `stat` (9.6) | path, buffer, size | 56, after a `FileRecord` is written: size, id, type, attributes, read-only mount, three times, file system |
+    | 10 | `spawn` (9.7) | path, array of string addresses, count, flags | the new child's PID |
+    | 11 | `wait` (9.7) | pid (0: any child), buffer, size, flags | the child's PID, after a 24-byte `ExitRecord` is written: PID, code, reason, exception vector, CPU time; 0 with `kWaitNoHang` if none has ended |
+    | 12 | `terminate` (9.7) | pid, code | 0; the caller's own children only |
+    | 13 | `read_key` (9.7) | buffer, size, timeout in ms | 8, after a `KeyRecord` is written: key, character, modifiers; 0 if the time ran out |
 
-    Every call acts on the caller's own process; `exit` takes no PID, so it
-    cannot end another process. `get_process_info` answers for the caller and
+    `exit` takes no PID, so it cannot end another process; `wait` and `terminate`
+    reach the caller's children only. `get_process_info` answers for the caller and
     its children only (−4 for any other existing process) and copies no kernel
     or physical address, no fault details and no memory figures. `write` to the
     console shows bytes other than printable ASCII, `\n` and `\t` as `?`, so a program cannot
@@ -2332,8 +2396,8 @@ flowchart TB
     thin: they check and copy what comes from user memory, call the file
     services (§8) that the shell uses, and translate the result. Descriptors,
     access rules, mounts and file systems are the same for ring 0 and ring 3.
-    - *Descriptors.* 0 to 2 are the standard channels; only 1 exists, for
-      `write` (−2 for any other use, as before 9.6). From 3 on they are the
+    - *Descriptors.* 0 to 2 are the standard channels: 0, the keyboard, for `read`
+      (9.7), and 1, the console, for `write` (−2 for any other use). From 3 on they are the
       process's own open files (§8), at most 16.
     - *Paths* are copied into the kernel once, then used: NUL-terminated,
       absolute (a program has no current directory: −2 otherwise), at most 255
@@ -2370,6 +2434,32 @@ flowchart TB
       with every refusal; `fileshare`, three at once on a shared file;
       `filewriter`, terminated while it writes. It checks how they end and what
       they leave.
+  - *Programs and the keyboard (ROADMAP 9.7, `kernel/syscall/process_calls.cpp`,
+    `input_calls.cpp`).* Like the calls on files, these check and copy what comes
+    from user memory and then call the services that the shell uses
+    (`sys::start_executable()`, `wait_process()`, `poll_process()`;
+    `services::read_program_line()`, `read_program_key()`).
+    - *`spawn`* starts a new process from a file. There is no `fork`: it would need
+      copies of address spaces, which the memory manager cannot make. The path (at
+      most 255 characters) and up to 15 argument strings (2048 bytes together with
+      the path, NULs included) are first copied into one kernel heap block, so the
+      program cannot change them while they are used. The call runs with termination
+      deferred (§6): a Ctrl+C in the middle takes effect once the block, the file
+      buffer and the half-made address space are freed.
+    - *`wait`* checks its buffer before it takes the exit status, which is told only
+      once: a bad pointer (−3) does not cost it. Reasons: 1 exited, 2 terminated
+      from outside, 3 ended by an exception. There are no addresses in the record.
+    - *Exit codes* of programs ended from outside: 130 for Ctrl+C, 143 for the
+      shell's `kill` and the library's `terminate()`, 128 + vector for an exception.
+      There are no signals behind them, and a program cannot catch them.
+    - *The keyboard* is the foreground program's (§6, §7); for any other caller
+      `read` of descriptor 0 and `read_key` give −21. `read` returns the edited line with
+      its `\n`, at most 256 bytes; a smaller buffer gets the line in pieces. 0 is the end of the
+      input. `read_key` waits for ever, for up to a day, or not at all, and reports
+      key presses only.
+    - *Errors.* −19 not an executable this kernel can run, −20 too many processes,
+      −21 not in the foreground; `wait` and `terminate`: −5 no such process or no
+      child, −4 not the caller's child.
   - *Safety notes and limitations.* RSP holds the program's value for two
     instructions after `SYSCALL` and one before `SYSRET`, with IF = 0. An
     exception there would push its frame wherever the program pointed RSP:
@@ -2463,7 +2553,8 @@ flowchart TB
     value (`getpid()`, `uptime_ms()`; `yield()` returns nothing, `exit()`
     does not return). One that can fail returns `Result<T>`, which holds the
     value or an `Error` (`Result<Done>` for `close()`, which has no value).
-    `Error`'s values are the kernel's codes (−1 to −5, to −18 since 9.6),
+    `Error`'s values are the kernel's codes (−1 to −5, to −18 since 9.6, to −21
+    since 9.7),
     so an unknown code survives, plus the library's `kBadResult` for an
     answer of the wrong form (a record of the wrong size, a write that makes
     no progress). `Result` is `[[nodiscard]]`; `value()` of a failed result
@@ -2492,6 +2583,16 @@ flowchart TB
     program's name, PID and reason, then exits with 127, below the codes the
     kernel uses for faults (128 + vector). `memory.cpp` provides the `mem*`
     functions GCC may call, over `lib/bytes.hpp`, as the kernel's do.
+  - *Arguments, input, programs (9.7).* `user/arguments.hpp`: `argc()` and
+    `arg(index)`, `nullptr` outside the list; `main()` still takes none, so every
+    earlier program is unchanged. `user/input.hpp`: `read_line()` (true with a line,
+    false at the end of the input), `read_key()`, `poll_key(timeout)`, `key_name()`.
+    `user/process.hpp`: `spawn()`, `wait()`, `try_wait()`, `terminate()`, `run()`
+    (start in the foreground, then wait) and `ExitStatus`. An ELF program starts in
+    `crt0_elf.asm`, which hands argc and argv from the stack to
+    `userspace/lib/arguments.cpp`. A flat program has no argument block, and reading
+    one would fault, so it keeps `crt0.asm`; one that calls `argc()` does not link,
+    because that object has writable data.
   - *Build and linking* (`Makefile`, `linker/user.ld`). Ring-3 sources are
     kept out of the kernel's source list. They are compiled with the
     kernel's freestanding flags (no hosted runtime, exceptions, RTTI, global
@@ -2592,13 +2693,16 @@ flowchart TB
     | `kStackTop` to `mm::kUserEnd` (`0x7FFFFFFFF000`) | one unmapped page |
 
     The initial stack follows the System V psABI (§3.4.1): from RSP, which is
-    16-byte aligned, argc (1), argv[0] (the path, a string near the top),
+    16-byte aligned, argc, argv[0] (the path) and the arguments' addresses,
     NULL, an empty environment's NULL, the auxiliary vector (AT_PAGESZ,
-    AT_ENTRY, AT_NULL); an 8-byte zero end marker just below `kStackTop`. The
-    8.5B runtime ignores it so far (`main()` has no arguments).
+    AT_ENTRY, AT_NULL); above them the strings, and an 8-byte zero end marker just
+    below `kStackTop`. Until 9.7.2 argc was always 1. `spawn_elf()` takes the
+    arguments as `StringView`s and refuses (`kBadArguments`), before it allocates
+    anything, more than `kMaxArguments` (16, the path included), more than
+    `kMaxArgumentBytes` (2048, a thirty-second of the stack) and a NUL inside one.
   - *Programs and their build.* `userspace/programs/<name>.cpp`, one file
     each, compiled with the user flags and header rule of 8.5B, are linked
-    with the same `crt0` and `libvalk-user.a` but by `linker/user_elf.ld`:
+    with `crt0_elf` (9.7.2) and the same `libvalk-user.a`, by `linker/user_elf.ld`:
     PHDRS gives three PT_LOAD segments, text (R X) from `0x400000`, rodata
     (R) and data with .bss (R W), each page-aligned, and PT_GNU_STACK (R W);
     constructors and TLS are refused at link time, and ld's warnings are
@@ -2619,9 +2723,8 @@ flowchart TB
     and after the processes.
   - *Limitations.* ET_EXEC only (no PIE, dynamic linking, shared libraries,
     TLS or relocations); segments copied, not shared or paged on demand; a
-    fixed 64 KiB stack; the file read whole into the heap first; only the
-    kernel starts ELF programs (no shell command, no spawn system call). ROADMAP
-    8.6 lists them all.
+    fixed 64 KiB stack; the file read whole into the heap first. ROADMAP 8.6 lists
+    them all. Since 9.7 the shell and ring-3 programs start ELF programs too.
 - **Prototype.** The shell lives in `userspace/shell/`, is linked into the kernel and
   runs in ring 0. However, it may only use the **system service API**
   (`include/sys/`), which has the same signatures as the future syscall wrappers.
@@ -2637,9 +2740,8 @@ flowchart TB
   return), and data is copied into the caller's plain structures, never shared by
   pointer. `kernel/services/` implements it over the kernel modules and maps their
   statuses; `services::init()` receives the console, terminal and keyboard from
-  `kmain`, and `services::keyboard_irq` is IRQ1's handler. When the desktop runs,
-  `services::route_keys()` makes `read_line()` read a queue that the desktop
-  thread fills with `services::deliver_key()` (the terminal window's keys).
+  `kmain`, and `services::keyboard_irq` is IRQ1's handler. `read_line()` reads a
+  queue that `services::deliver_key()` fills (§7, *The way of a key*).
 - **Graphical services (ROADMAP 6.7).** `include/sys/gui.hpp`, `valk::sys::gui`:
   `create_window`, `destroy_window`, `set_title`, `client_size`, drawing in client
   coordinates (`fill_rect`, `draw_rect`, `draw_line`, `draw_text`, `draw_icon`),
@@ -2684,6 +2786,13 @@ flowchart TB
   made); `sys::gui::available()` says whether the desktop runs. The shell's
   `programs` and `run <program>` use them, so the same applications start from
   the terminal or from the start menu.
+- **Executables (ROADMAP 9.7).** `sys::start_executable(path, arguments, flags, pid)`
+  starts an ELF file as a ring-3 child of the caller, with `kRunForeground` as the
+  owner of the keyboard; `wait_process()` and `poll_process()` take its
+  `ProcessExit` (name, reason, code, exception and its name, CPU time);
+  `terminate_process()` ends any ring-3 program and refuses a process that runs
+  kernel code. The system calls use the same functions, with one more limit:
+  a program may end only its own children.
 - **Shell (5.2–5.5).** A kernel thread, in a process of its own since 8.1
   (`shell::main`, `include/shell/shell.hpp`):
   prompt `valkryie:<current directory>> ` → `sys::read_line()` (the terminal edits
@@ -2725,6 +2834,21 @@ flowchart TB
     with a file system mounted on it or below it), `mkdir -p`;
   - `sync [-i]`: write out every mounted file system, and with `-i` drop
     their caches.
+
+  Since 9.7 (`userspace/shell/program_commands.cpp`):
+  - a first word that is no command is a program: `/bin/<word>`, or the file itself
+    if it contains a `/` (relative to the current directory). It runs in the
+    foreground with the other words as its arguments; the shell waits and shows how
+    it ended: `exited with code N`, `interrupted by Ctrl+C, exit code 130`,
+    `terminated, exit code 143` or `crashed with exception 14 (#PF page fault), exit
+    code 142`;
+  - `run [-b] <program> [argument]...`: the same, or a desktop application; with
+    `-b` in the background, without the keyboard. The shell says that a background
+    program has ended before its next prompt;
+  - `kill <pid>`: ends a ring-3 program;
+  - `ps` shows each thread's PID and marks ring 3; `programs` also lists `/bin`.
+
+  Built-in commands come first, so a program cannot take the place of one.
 
   Errors print in red as `<command>: <subject>: <status>`. An unknown device is
   reported as `no such device`.

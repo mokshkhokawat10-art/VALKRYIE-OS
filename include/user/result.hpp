@@ -36,6 +36,10 @@ enum class Error : int64_t {
     kCorrupt = syscall::kErrorCorrupt,              // -16
     kNoMemory = syscall::kErrorNoMemory,            // -17
     kNotSupported = syscall::kErrorNotSupported,    // -18
+    // Programs (ROADMAP 9.7).
+    kNotExecutable = syscall::kErrorNotExecutable,        // -19
+    kTooManyProcesses = syscall::kErrorTooManyProcesses,  // -20
+    kNotForeground = syscall::kErrorNotForeground,        // -21
     // The library's own: the kernel's answer is not of the form the call
     // promises, so kernel and library disagree about the ABI.
     kBadResult = -4096,
@@ -84,6 +88,12 @@ enum class Error : int64_t {
         return "out of memory";
     case Error::kNotSupported:
         return "not supported";
+    case Error::kNotExecutable:
+        return "not an executable program";
+    case Error::kTooManyProcesses:
+        return "too many processes";
+    case Error::kNotForeground:
+        return "not in the foreground";
     case Error::kBadResult:
         return "unexpected result";
     }

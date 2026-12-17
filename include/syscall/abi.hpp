@@ -60,6 +60,10 @@ enum class Number : uint64_t {
     // descriptor's position into the caller's memory and advances it. Returns
     // the number of bytes read, 0 at the end of the file. Nothing is read, and
     // the position stays, if the whole buffer cannot be written.
+    // From kChannelInput (ROADMAP 9.7), the keyboard: waits while the user edits a
+    // line on the terminal and returns it with its '\n', or as much as `length`
+    // allows; the rest is the next read()'s. 0 is the end of the input, Ctrl+D on
+    // an empty line. kErrorNotForeground unless the caller has the keyboard.
     kRead = 7,
     // close(descriptor). Returns 0. A process's end closes what it left open.
     kClose = 8,
@@ -67,10 +71,40 @@ enum class Number : uint64_t {
     // at least sizeof(FileRecord), for the file or directory at `path`. Returns
     // sizeof(FileRecord).
     kStat = 9,
+    // Programs (ROADMAP 9.7).
+    //
+    // spawn(path, arguments, count, flags): starts the ELF executable at `path`
+    // in a new process, a child of the caller, and returns its PID without
+    // waiting for it. `arguments` is the address of `count` addresses, at most
+    // kMaxProgramArguments, each of a NUL-terminated string; the new program
+    // finds them after its path, which is its argument 0. flags: kSpawnForeground
+    // or 0. Nothing has been started if an error is returned.
+    kSpawn = 10,
+    // wait(pid, buffer, size, flags): waits until child `pid`, or with 0 any
+    // child, has ended, and fills the ExitRecord at `buffer`, `size` bytes at
+    // least sizeof(ExitRecord). Returns the child's PID. Each end is reported
+    // once; until then the child keeps its place in the process table. With
+    // kWaitNoHang it returns 0 if none has ended yet. kErrorNotFound for a PID
+    // that does not exist, or without children; kErrorNotPermitted for a process
+    // that is not the caller's child.
+    kWait = 11,
+    // terminate(pid, code): ends the caller's child `pid` with exit code `code`
+    // (low 32 bits, signed). Returns 0, also for one that has ended already;
+    // wait() then tells which. A child's own children are not the caller's:
+    // kErrorNotPermitted, as for any other process.
+    kTerminate = 12,
+    // read_key(buffer, size, timeout): waits for a key and fills the KeyRecord at
+    // `buffer`, `size` bytes at least sizeof(KeyRecord). `timeout` is in
+    // milliseconds, at most kMaxKeyTimeout, or kWaitForever. Returns
+    // sizeof(KeyRecord), or 0 if the time ran out. Only presses are reported,
+    // repeated ones too, and not those of Shift, Ctrl and the like on their own;
+    // Ctrl+C never is: it ends the program. Nothing is shown on the screen.
+    // kErrorNotForeground unless the caller has the keyboard.
+    kReadKey = 13,
 };
 
 // The number of calls: Number values are 0 to kCallCount - 1.
-inline constexpr uint64_t kCallCount = 10;
+inline constexpr uint64_t kCallCount = 14;
 
 [[nodiscard]] constexpr bool is_call(uint64_t number) {
     return number < kCallCount;
@@ -99,10 +133,16 @@ inline constexpr int64_t kErrorIo = -15;               // the device failed
 inline constexpr int64_t kErrorCorrupt = -16;          // the file system is damaged there
 inline constexpr int64_t kErrorNoMemory = -17;         // the kernel is out of memory
 inline constexpr int64_t kErrorNotSupported = -18;     // no file system can do it
+// ROADMAP 9.7: programs.
+inline constexpr int64_t kErrorNotExecutable = -19;    // not an ELF executable the kernel can run
+inline constexpr int64_t kErrorTooManyProcesses = -20;  // no process slot left for a program
+inline constexpr int64_t kErrorNotForeground = -21;    // the keyboard is not the caller's
 
-// Descriptors 0-2 are the standard channels, the same in every process. Only
-// the console exists so far, and only for write() (the kernel log's sinks:
-// serial port and screen); any other use of 0-2 is kErrorInvalidArgument.
+// Descriptors 0-2 are the standard channels, the same in every process: the
+// keyboard, for read() only (ROADMAP 9.7), and the console, for write() only (the
+// kernel log's sinks: serial port and screen). Any other use of 0-2 is
+// kErrorInvalidArgument.
+inline constexpr uint64_t kChannelInput = 0;
 inline constexpr uint64_t kChannelConsole = 1;
 
 // Descriptors from open(): each process has its own (ROADMAP 9.6).
@@ -123,6 +163,88 @@ inline constexpr uint64_t kOpenWrite = 1u << 1;
 inline constexpr uint64_t kOpenCreate = 1u << 2;    // create the file if it is missing
 inline constexpr uint64_t kOpenTruncate = 1u << 3;  // empty the file first
 inline constexpr uint64_t kOpenAppend = 1u << 4;    // every write goes to the file's end
+
+// spawn(): arguments besides the path, at most, and the bytes that the path and the
+// arguments take together, a NUL for each included: kErrorInvalidArgument beyond.
+inline constexpr uint64_t kMaxProgramArguments = 15;
+inline constexpr uint64_t kMaxArgumentBytes = 2048;
+
+// spawn() flags. kSpawnForeground hands the caller's keyboard to the new program
+// until it ends: kErrorNotForeground if the caller does not have it. Without, the
+// program runs in the background: it can write to the console but not read the
+// keyboard, and Ctrl+C does not reach it.
+inline constexpr uint64_t kSpawnForeground = 1u << 0;
+
+// wait() flags.
+inline constexpr uint64_t kWaitNoHang = 1u << 0;
+
+// read_key(): timeouts.
+inline constexpr uint64_t kMaxKeyTimeout = 24 * 60 * 60 * 1000;  // a day
+inline constexpr uint64_t kWaitForever = ~uint64_t{0};
+
+// The exit codes of programs ended from outside: by Ctrl+C, and by the shell's
+// kill or the user library's terminate(). One ended by exception v has 128 + v.
+inline constexpr int32_t kExitInterrupted = 130;
+inline constexpr int32_t kExitKilled = 143;
+
+// wait(): why a process ended.
+enum class ExitReason : uint8_t {
+    kExited = 1,      // it called exit()
+    kTerminated = 2,  // Ctrl+C, terminate(), the shell's kill
+    kFaulted = 3,     // it raised a processor exception, m_vector
+};
+
+// wait(): how a process ended. Fixed layout, as ProcessRecord.
+struct ExitRecord {
+    uint32_t m_pid;
+    int32_t m_code;
+    uint8_t m_reason;       // ExitReason
+    uint8_t m_vector;       // kFaulted: the exception, 0-31; else 0
+    uint8_t m_reserved[6];  // 0
+    uint64_t m_cpu_time_ms;
+};
+
+static_assert(sizeof(ExitRecord) == 24 && offsetof(ExitRecord, m_reason) == 8 &&
+                  offsetof(ExitRecord, m_cpu_time_ms) == 16,
+              "ExitRecord is ABI: its layout is fixed");
+
+// read_key(): which key. A key this kernel adds later has a new value.
+enum class Key : uint8_t {
+    kUnknown = 0,
+    kCharacter = 1,  // a key that types KeyRecord::m_character
+    kEnter = 2,
+    kBackspace = 3,
+    kTab = 4,
+    kEscape = 5,
+    kUp = 6,
+    kDown = 7,
+    kLeft = 8,
+    kRight = 9,
+    kHome = 10,
+    kEnd = 11,
+    kPageUp = 12,
+    kPageDown = 13,
+    kInsert = 14,
+    kDelete = 15,
+    kF1 = 16,  // F2 to F11 follow
+    kF12 = 27,
+};
+
+// read_key(): modifier keys held, or on, at the press.
+inline constexpr uint8_t kKeyShift = 1u << 0;
+inline constexpr uint8_t kKeyCtrl = 1u << 1;
+inline constexpr uint8_t kKeyAlt = 1u << 2;
+inline constexpr uint8_t kKeyCapsLock = 1u << 3;
+inline constexpr uint8_t kKeyNumLock = 1u << 4;
+
+struct KeyRecord {
+    uint8_t m_key;          // Key
+    char m_character;       // kCharacter: printable ASCII, Shift and Caps Lock applied; else 0
+    uint8_t m_modifiers;    // kKeyShift, ...
+    uint8_t m_reserved[5];  // 0
+};
+
+static_assert(sizeof(KeyRecord) == 8, "KeyRecord is ABI: its size is fixed");
 
 // get_process_info(): a process's state.
 enum class ProcessState : uint8_t {

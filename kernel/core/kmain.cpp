@@ -106,7 +106,7 @@ constexpr valk::services::Program kPrograms[] = {
 };
 
 // The input IRQ handlers: the driver's (through the services for the
-// keyboard, which wake sys::read_line()), then a wake-up of the desktop
+// keyboard, which wake the input thread), then a wake-up of the desktop
 // thread, which sleeps between frames when nothing happens (ROADMAP 7.2).
 void on_keyboard_irq(void* keyboard_driver) {
     valk::services::keyboard_irq(keyboard_driver);
@@ -222,7 +222,7 @@ void start_memory() {
 
 // The keyboard on IRQ1. False, with the reason logged, if there is none. The
 // line's handler is the services' (ROADMAP 5.1): the driver's, then a wake-up
-// of the threads waiting for input.
+// of the thread that reads it.
 bool start_keyboard() {
     namespace ps2 = valk::drivers::ps2;
     namespace irq = valk::irq;
@@ -444,16 +444,17 @@ void desktop_shutdown() {
 // The graphical desktop (ROADMAP Day 6) on the framebuffer, as the "desktop"
 // thread; the console moves into its terminal window. Not on VGA text, nor
 // with "nodesktop" on the kernel command line. Without it, the shell stays on
-// the full-screen console as before.
-void start_desktop(bool on_framebuffer, bool keyboard_ok) {
+// the full-screen console as before. True if the desktop runs: its thread then
+// reads the keyboard and passes the terminal its keys.
+[[nodiscard]] bool start_desktop(bool on_framebuffer, bool keyboard_ok) {
     using namespace valk;
     if (!on_framebuffer) {
         log::info("desktop: not started, no framebuffer");
-        return;
+        return false;
     }
     if (command_line_has("nodesktop")) {
         log::info("desktop: not started (\"nodesktop\" on the command line)");
-        return;
+        return false;
     }
     const bool mouse_ok = start_mouse();
 
@@ -470,7 +471,7 @@ void start_desktop(bool on_framebuffer, bool keyboard_ok) {
         status != gfx::desktop::Status::kOk) {
         log::warn("desktop: %s; staying on the text console", gfx::desktop::status_name(status));
         stop_mouse(mouse_ok);
-        return;
+        return false;
     }
     const gfx::desktop::Info info = gfx::desktop::info();
     log::info("desktop: %dx%d, back buffer %u KiB, terminal %ux%u", info.m_width, info.m_height,
@@ -482,13 +483,11 @@ void start_desktop(bool on_framebuffer, bool keyboard_ok) {
         restore_console_on_panic();
         log::error("desktop: no memory for its thread; staying on the text console");
         stop_mouse(mouse_ok);
-        return;
+        return false;
     }
     core::set_panic_hook(&restore_console_on_panic);
     sched::set_exit_hook(&close_windows_of);
-    if (keyboard_ok) {
-        services::route_keys();
-    }
+    return true;
 }
 
 // Banner lines are at most 78 characters, narrower than the screen: a full
@@ -709,8 +708,14 @@ extern "C" void kmain(uint32_t magic, uint32_t boot_info_phys) {
     //     shell thread; then thread 0 becomes the idle thread and the scheduler
     //     runs (the first code with interrupts on). After the debug exit, so
     //     the boot tests end before any of it.
-    start_desktop(on_framebuffer, keyboard_ok);
-    start_shell(keyboard_ok);
+    // Without the desktop a thread of its own reads the keyboard (ROADMAP 9.7.4).
+    const bool desktop_ok = start_desktop(on_framebuffer, keyboard_ok);
+    const bool input_ok =
+        keyboard_ok && (desktop_ok || services::start_input_thread());
+    if (keyboard_ok && !input_ok) {
+        log::error("kbd: no memory for the input thread, no keyboard input");
+    }
+    start_shell(input_ok);
     start_user_demos();
     start_storage_demo();
     sched::run_idle();

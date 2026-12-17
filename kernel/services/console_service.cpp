@@ -1,5 +1,6 @@
-// The terminal I/O services of include/sys/console.hpp (ROADMAP 5.1, 5.2),
-// and the services' start-up.
+// The terminal I/O services of include/sys/console.hpp (ROADMAP 5.1, 5.2), the
+// keyboard input of ring-3 programs (9.7.4, services/services.hpp), and the
+// services' start-up.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -9,12 +10,14 @@
 #include "core/assert.hpp"
 #include "core/log.hpp"
 #include "drivers/keyboard.hpp"
+#include "lib/bytes.hpp"
 #include "lib/ring_buffer.hpp"
 #include "open_files.hpp"
 #include "process/process_manager.hpp"
 #include "process/scheduler.hpp"
 #include "services/services.hpp"
 #include "sys/console.hpp"
+#include "time/timer.hpp"
 
 namespace valk::services {
 
@@ -23,36 +26,32 @@ namespace {
 constinit Devices devices;
 constinit bool initialized = false;
 
-// Threads in sys::read_line() waiting for a key.
+// The input thread, waiting for bytes in the keyboard driver (without the desktop).
+constinit sched::WaitQueue driver_waiters;
+
+// The keys typed for the terminal, from deliver_key(). Several threads take from
+// the queue, the shell's and the programs', and Ctrl+C empties it, so unlike the
+// driver's it is used with interrupts off only.
+constinit lib::RingBuffer<drivers::KeyEvent, 128> keys;
+
+// Threads waiting for a key, or for the keyboard to become theirs.
 constinit sched::WaitQueue input_waiters;
 
-// Keys typed into the desktop's terminal window (ROADMAP 6.3). Once
-// route_keys() has run, read_line() reads these instead of the keyboard
-// driver: the desktop thread owns the driver then and pushes the keys meant
-// for the shell. One producer (the desktop thread), one consumer (the shell).
-constinit lib::RingBuffer<drivers::KeyEvent, 128> routed_keys;
-constinit bool keys_routed = false;
+// The end of a line that a program's buffer had no room for, and the program it
+// is for (kKernelPid: none). Interrupts off.
+constinit char rest[sys::kMaxLine + 1] = {};
+constinit size_t rest_size = 0;
+constinit proc::ProcessId rest_owner = proc::kKernelPid;
 
-// The console's screen changed size; read_line() tells the terminal, in the
-// reading thread, which owns it (ROADMAP 7.2).
+// The console's screen changed size; the thread that edits a line tells the
+// terminal, which it owns meanwhile (ROADMAP 7.2).
 constinit bool resize_pending = false;
-
-[[nodiscard]] bool key_waiting() {
-    if (resize_pending) {
-        return true;
-    }
-    return keys_routed ? !routed_keys.empty() : devices.m_keyboard->has_input();
-}
 
 [[nodiscard]] bool take_resize() {
     const arch::InterruptGuard guard;
     const bool pending = resize_pending;
     resize_pending = false;
     return pending;
-}
-
-[[nodiscard]] bool next_key(drivers::KeyEvent& out) {
-    return keys_routed ? routed_keys.pop(out) : devices.m_keyboard->poll(out);
 }
 
 constexpr bool same_value(sys::Color a, console::Color b) {
@@ -67,19 +66,113 @@ static_assert(same_value(sys::Color::kBlue, console::Color::kBlue) &&
     return static_cast<console::Color>(static_cast<uint8_t>(color) & 0x0F);
 }
 
-// Sleeps until a key byte arrives. Interrupts are off for the check and the
-// sleep starts atomically with it, so a byte that arrives in between still
-// ends the sleep.
-void wait_for_input() {
-    arch::disable_interrupts();
-    if (!key_waiting()) {
-        if (sched::running()) {
+enum class Input : uint8_t {
+    kKey,
+    kResized,        // the screen changed size
+    kTimedOut,
+    kNotForeground,  // the keyboard is not the reader's, or no longer
+};
+
+// The next thing that happens for `reader`: the calling process, a ring-3
+// program, or kKernelPid for the shell. The shell waits while a program has the
+// keyboard; a program that does not have it is told so. `deadline` is an uptime in
+// milliseconds. Interrupts are off from each check to the sleep, so nothing
+// that happens in between is missed.
+[[nodiscard]] Input next_input(proc::ProcessId reader, uint64_t deadline,
+                               drivers::KeyEvent& key) {
+    const arch::InterruptGuard guard;
+    for (;;) {
+        if (proc::foreground_pid() == reader) {
+            if (resize_pending) {
+                resize_pending = false;
+                return Input::kResized;
+            }
+            if (keys.pop(key)) {
+                return Input::kKey;
+            }
+        } else if (reader != proc::kKernelPid) {
+            return Input::kNotForeground;
+        }
+        if (deadline == kWaitForever) {
             sched::wait(input_waiters);
-        } else {
-            arch::enable_interrupts_and_halt();
+            continue;
+        }
+        const uint64_t now = timer::uptime_ms();
+        if (now >= deadline) {
+            return Input::kTimedOut;
+        }
+        static_cast<void>(sched::wait_for(input_waiters, deadline - now));
+    }
+}
+
+// Edits the line that the terminal has begun until it is finished: true, or false
+// if the keyboard is not `reader`'s. The terminal writes to the console, which
+// other threads and the log use too: each step runs with interrupts off, so their
+// output never lands in the middle of an edit.
+[[nodiscard]] bool edit_line(proc::ProcessId reader) {
+    terminal::Terminal& terminal = *devices.m_terminal;
+    drivers::KeyEvent key;
+    for (;;) {
+        const Input input = next_input(reader, kWaitForever, key);
+        if (input == Input::kNotForeground) {
+            return false;
+        }
+        const arch::InterruptGuard guard;
+        if (input == Input::kResized) {
+            terminal.screen_resized();
+        } else if (terminal.handle_key(key)) {
+            return true;
         }
     }
-    arch::enable_interrupts();
+}
+
+// Whether a key press is for whoever reads the terminal. Not a modifier or lock
+// key on its own, which would end a program's "press any key", nor one without a
+// name.
+[[nodiscard]] constexpr bool is_typed(drivers::Key key) {
+    return key > drivers::Key::kUnknown && key <= drivers::Key::kF12;
+}
+static_assert(is_typed(drivers::Key::kCharacter) && is_typed(drivers::Key::kEnter) &&
+              !is_typed(drivers::Key::kLeftShift) && !is_typed(drivers::Key::kScrollLock));
+
+// Ends the foreground program for a Ctrl+C, and what it started in the background:
+// true if there was one. Its parent, the shell or another program, learns of it
+// from wait() and has the keyboard again. Only ring-3 programs are ever in the
+// foreground, so neither the shell nor the kernel can be ended.
+[[nodiscard]] bool interrupt_foreground() {
+    const arch::InterruptGuard guard;
+    const proc::ProcessId pid = proc::foreground_pid();
+    if (pid == proc::kKernelPid) {
+        return false;
+    }
+    drivers::KeyEvent dropped;
+    while (keys.pop(dropped)) {
+    }
+    // It is in the table: the guard has been held since the question.
+    static_cast<void>(proc::terminate_tree(pid, proc::kInterruptExitCode));
+    log::write("^C\n");
+    return true;
+}
+
+// The "input" thread: what the desktop thread does for the keyboard, without one.
+void run_input(void* /*arg*/) {
+    for (;;) {
+        drivers::KeyEvent event;
+        while (devices.m_keyboard->poll(event)) {
+            deliver_key(event);
+        }
+        const arch::InterruptGuard guard;
+        if (!devices.m_keyboard->has_input()) {
+            sched::wait(driver_waiters);
+        }
+    }
+}
+
+// The process manager's end hook. The foreground may have changed with the end, and
+// a program that lost it may be waiting for keys: all readers look again.
+void on_process_end(proc::ProcessId pid) {
+    open_files::close_all(pid);  // ROADMAP 9.6
+    sched::wake_all(input_waiters);
 }
 
 }  // namespace
@@ -89,7 +182,7 @@ void init(const Devices& configuration) {
     VALK_ASSERT(configuration.m_console != nullptr && configuration.m_terminal != nullptr,
                 "services: no console or terminal");
     devices = configuration;
-    proc::set_end_hook(&open_files::close_all);  // ROADMAP 9.6
+    proc::set_end_hook(&on_process_end);
     initialized = true;
 }
 
@@ -99,17 +192,96 @@ bool ready() {
 
 void keyboard_irq(void* context) {
     drivers::ps2::Keyboard::irq_handler(context);
-    sched::wake_all(input_waiters);
+    sched::wake_all(driver_waiters);
 }
 
-void route_keys() {
-    const arch::InterruptGuard guard;
-    keys_routed = true;
+bool start_input_thread() {
+    VALK_ASSERT(initialized && devices.m_keyboard != nullptr, "services: no keyboard to read");
+    sched::ThreadId id = 0;
+    return sched::spawn("input", &run_input, nullptr, id);
 }
 
 void deliver_key(const drivers::KeyEvent& event) {
-    static_cast<void>(routed_keys.push(event));
+    if (!event.m_pressed || !is_typed(event.m_key)) {
+        return;
+    }
+    const bool interrupt = event.has(drivers::kModifierCtrl) &&
+                           (event.m_character == 'c' || event.m_character == 'C');
+    if (interrupt && interrupt_foreground()) {
+        return;
+    }
+    const arch::InterruptGuard guard;
+    static_cast<void>(keys.push(event));
     sched::wake_all(input_waiters);
+}
+
+sys::Status read_program_line(lib::Span<char> buffer, size_t& count) {
+    if (devices.m_keyboard == nullptr) {
+        return sys::Status::kUnsupported;
+    }
+    const proc::ProcessId self = proc::current_pid();
+    terminal::Terminal& terminal = *devices.m_terminal;
+    count = 0;
+    {
+        const arch::InterruptGuard guard;
+        if (proc::foreground_pid() != self) {
+            return sys::Status::kNotForeground;
+        }
+        if (buffer.empty()) {
+            return sys::Status::kOk;
+        }
+        if (rest_owner != self) {
+            rest_size = 0;  // an earlier program's
+        }
+        if (rest_size == 0) {
+            static_cast<void>(take_resize());  // the line is laid out anew
+            terminal.begin_input();
+        }
+    }
+    const bool unread = rest_owner == self && rest_size > 0;
+    if (!unread && !edit_line(self)) {
+        return sys::Status::kNotForeground;
+    }
+    const arch::InterruptGuard guard;
+    if (!unread) {
+        if (terminal.end_of_input()) {
+            return sys::Status::kOk;  // count 0
+        }
+        const lib::StringView line = terminal.line();
+        static_assert(terminal::LineEditor::kMaxLength < sizeof(rest), "a line and its end fit");
+        for (size_t i = 0; i < line.size(); ++i) {
+            rest[i] = line[i];
+        }
+        rest[line.size()] = '\n';
+        rest_size = line.size() + 1;
+        rest_owner = self;
+    }
+    count = rest_size < buffer.size() ? rest_size : buffer.size();
+    for (size_t i = 0; i < count; ++i) {
+        buffer[i] = rest[i];
+    }
+    rest_size -= count;
+    for (size_t i = 0; i < rest_size; ++i) {
+        rest[i] = rest[count + i];
+    }
+    return sys::Status::kOk;
+}
+
+sys::Status read_program_key(uint64_t timeout_ms, drivers::KeyEvent& key, bool& pressed) {
+    if (devices.m_keyboard == nullptr) {
+        return sys::Status::kUnsupported;
+    }
+    const uint64_t deadline =
+        timeout_ms == kWaitForever ? kWaitForever : timer::uptime_ms() + timeout_ms;
+    Input input = Input::kResized;
+    while (input == Input::kResized) {  // nothing of a key reader's is on the screen
+        input = next_input(proc::current_pid(), deadline, key);
+    }
+    if (input == Input::kNotForeground) {
+        return sys::Status::kNotForeground;
+    }
+    pressed = input == Input::kKey;
+    return sys::Status::kOk;
 }
 
 void console_resized() {
@@ -148,6 +320,16 @@ void clear_screen() {
     services::devices.m_console->clear();
 }
 
+void fresh_line() {
+    if (!services::ready()) {
+        return;
+    }
+    const arch::InterruptGuard guard;
+    if (services::devices.m_console->cursor_column() != 0) {
+        log::write("\n");
+    }
+}
+
 size_t screen_columns() {
     return services::ready() ? services::devices.m_console->columns() : 0;
 }
@@ -166,38 +348,21 @@ Status read_line(lib::StringView prompt, lib::Span<char> buffer, size_t& length)
     if (buffer.size() < kMaxLine) {
         return Status::kInvalidArgument;
     }
-    // The terminal writes to the console, which other threads and the log use
-    // too: each step runs with interrupts off, so their output never lands in
-    // the middle of an edit.
     terminal::Terminal& terminal = *services::devices.m_terminal;
     {
         const arch::InterruptGuard guard;
         static_cast<void>(services::take_resize());  // begin_line() lays out anew
         terminal.begin_line(prompt);
     }
-    drivers::KeyEvent event;
-    for (;;) {
-        services::wait_for_input();
-        if (services::take_resize()) {
-            const arch::InterruptGuard guard;
-            terminal.screen_resized();
-        }
-        while (services::next_key(event)) {
-            bool finished = false;
-            {
-                const arch::InterruptGuard guard;
-                finished = terminal.handle_key(event);
-            }
-            if (finished) {
-                const lib::StringView line = terminal.line();
-                for (size_t i = 0; i < line.size(); ++i) {
-                    buffer[i] = line[i];
-                }
-                length = line.size();
-                return Status::kOk;
-            }
-        }
+    if (!services::edit_line(proc::kKernelPid)) {
+        return Status::kNotForeground;  // not for the kernel: it waits for its turn
     }
+    const lib::StringView line = terminal.line();
+    for (size_t i = 0; i < line.size(); ++i) {
+        buffer[i] = line[i];
+    }
+    length = line.size();
+    return Status::kOk;
 }
 
 }  // namespace valk::sys

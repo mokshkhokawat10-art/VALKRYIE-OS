@@ -48,51 +48,6 @@ static_assert(kTransferBytes >= kMaxWriteLength, "a call's data fits the transfe
 constinit uint8_t transfer[kTransferBytes] = {};
 constinit char path_buffer[kMaxPathLength + 1] = {};
 
-// A service's error as the ABI's: the one place that decides what a program sees.
-[[nodiscard]] int64_t error_of(sys::Status status) {
-    switch (status) {
-    case sys::Status::kNotFound:
-        return kErrorNotFound;
-    case sys::Status::kNotDirectory:
-        return kErrorNotDirectory;
-    case sys::Status::kIsDirectory:
-        return kErrorIsDirectory;
-    case sys::Status::kNameTooLong:
-        return kErrorNameTooLong;
-    case sys::Status::kNoMemory:
-        return kErrorNoMemory;
-    case sys::Status::kBadHandle:
-        return kErrorBadDescriptor;
-    case sys::Status::kTooManyHandles:
-        return kErrorTooManyFiles;
-    case sys::Status::kUnsupported:
-    case sys::Status::kNotReady:
-        return kErrorNotSupported;
-    case sys::Status::kIoError:
-        return kErrorIo;
-    case sys::Status::kNoSpace:
-        return kErrorNoSpace;
-    case sys::Status::kReadOnly:
-        return kErrorReadOnly;
-    case sys::Status::kBusy:
-        return kErrorBusy;
-    case sys::Status::kCorrupt:
-        return kErrorCorrupt;
-    case sys::Status::kTooLarge:
-        return kErrorFileTooLarge;
-    case sys::Status::kPermissionDenied:
-        return kErrorNotPermitted;
-    case sys::Status::kInvalidArgument:
-    // From none of the calls here: creating over an entry, removing, moving.
-    case sys::Status::kExists:
-    case sys::Status::kNotEmpty:
-    case sys::Status::kCrossDevice:
-    case sys::Status::kOk:
-        break;
-    }
-    return kErrorInvalidArgument;
-}
-
 // A descriptor argument as the services' handle, or the error for one that
 // open() never returns. Whether it is open is the service's to say.
 [[nodiscard]] int64_t check_descriptor(uint64_t descriptor, sys::Handle& handle) {
@@ -137,6 +92,56 @@ constinit char path_buffer[kMaxPathLength + 1] = {};
 
 }  // namespace
 
+int64_t error_of(sys::Status status) {
+    switch (status) {
+    case sys::Status::kNotFound:
+        return kErrorNotFound;
+    case sys::Status::kNotDirectory:
+        return kErrorNotDirectory;
+    case sys::Status::kIsDirectory:
+        return kErrorIsDirectory;
+    case sys::Status::kNameTooLong:
+        return kErrorNameTooLong;
+    case sys::Status::kNoMemory:
+        return kErrorNoMemory;
+    case sys::Status::kBadHandle:
+        return kErrorBadDescriptor;
+    case sys::Status::kTooManyHandles:
+        return kErrorTooManyFiles;
+    case sys::Status::kUnsupported:
+    case sys::Status::kNotReady:
+        return kErrorNotSupported;
+    case sys::Status::kIoError:
+        return kErrorIo;
+    case sys::Status::kNoSpace:
+        return kErrorNoSpace;
+    case sys::Status::kReadOnly:
+        return kErrorReadOnly;
+    case sys::Status::kBusy:
+        return kErrorBusy;
+    case sys::Status::kCorrupt:
+        return kErrorCorrupt;
+    case sys::Status::kTooLarge:
+        return kErrorFileTooLarge;
+    case sys::Status::kPermissionDenied:
+        return kErrorNotPermitted;
+    case sys::Status::kNotExecutable:
+        return kErrorNotExecutable;
+    case sys::Status::kTooManyProcesses:
+        return kErrorTooManyProcesses;
+    case sys::Status::kNotForeground:
+        return kErrorNotForeground;
+    case sys::Status::kInvalidArgument:
+    // From none of the calls here: creating over an entry, removing, moving.
+    case sys::Status::kExists:
+    case sys::Status::kNotEmpty:
+    case sys::Status::kCrossDevice:
+    case sys::Status::kOk:
+        break;
+    }
+    return kErrorInvalidArgument;
+}
+
 int64_t open(const Arguments& args) {
     const uint64_t flags = args[1];
     if ((flags & ~kKnownFlags) != 0 || (flags & (kOpenRead | kOpenWrite)) == 0 ||
@@ -157,6 +162,9 @@ int64_t open(const Arguments& args) {
 }
 
 int64_t read(const Arguments& args) {
+    if (args[0] == kChannelInput) {
+        return read_input(args);
+    }
     sys::Handle handle = 0;
     if (const int64_t error = check_descriptor(args[0], handle); error != 0) {
         return error;

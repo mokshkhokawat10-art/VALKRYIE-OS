@@ -40,7 +40,8 @@ using syscall::kOpenWrite;
 // read(descriptor, buffer, length): up to `length` bytes, at most
 // syscall::kMaxReadLength, into `buffer`. The number of bytes read: 0 at the
 // end of the file. kBadAddress when `buffer` is not all writable memory of this
-// program.
+// program. Descriptor syscall::kChannelInput is the keyboard: read_line()
+// (user/input.hpp) is made for it.
 [[nodiscard]] Result<size_t> read(FileDescriptor descriptor, void* buffer, size_t length);
 
 // close(descriptor): the descriptor is free again. What was written is on the

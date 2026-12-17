@@ -16,10 +16,11 @@
 //   whichever process. Nodes of a disk file system live until it is unmounted,
 //   so a handle's node pointer is always valid.
 // - Closing does no I/O: writes reach the disk before write() returns. That is
-//   what lets a process's end close its files from the idle thread.
+//   what lets a process's end close its files from the reaper.
 //
 // The callers hold the VFS lock, except close_all(), which touches only the
-// table of a process that has no thread left.
+// table of a process that has no thread left. It may empty that table while a
+// preempted thread is inside one of the others.
 
 #include <stddef.h>
 #include <stdint.h>
