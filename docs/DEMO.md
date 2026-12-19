@@ -1,8 +1,9 @@
 # VALKRYIE OS — Demonstration script
 
-A guided tour of about ten minutes (ROADMAP 7.5). It follows what the code is
-written to do; Days 3–7 have not yet been booted, so rehearse it once before
-showing it, and note any difference in ROADMAP.md.
+A guided tour of about fifteen minutes (ROADMAP 7.5, extended for 0.2.0). It follows
+what the code is written to do. Most of its steps have been seen working, in the
+0.1.0 boot and in the 0.2.0 release demonstration (docs/RELEASE.md), but not all of
+them. Rehearse it once before showing it, and note any difference in ROADMAP.md.
 
 **What to expect at each step is in the right-hand column.** Log lines are quoted
 as the kernel prints them; `…` stands for values that vary.
@@ -14,7 +15,12 @@ In WSL, from the repository:
 ```bash
 export PATH="$HOME/opt/cross/bin:$PATH"
 make clean iso           # "iso: build/valkryie.iso boots on BIOS ..." at the end
+make fat-disk            # the FAT32 disk for section 9, if it does not exist yet
 ```
+
+For section 9, boot with a copy of that disk:
+`make run-fat-disk FAT_DISK_IMAGE=<copy>`. Or boot the release image the same way
+(README.md, *Release 0.2.0*).
 
 Arrange two windows side by side: the terminal (it shows the serial log) and the
 QEMU window. Under WSLg the QEMU window can open behind others.
@@ -24,7 +30,7 @@ QEMU window. Under WSLg the QEMU window can open behind others.
 | Do | Show |
 |---|---|
 | `make run` | QEMU opens; GRUB's menu stays hidden (`timeout=0`) and the kernel starts at once |
-| Point at the terminal | The serial log, line by line, the same lines as on the screen: the banner (`VALKRYIE OS 0.1.0` and, right-aligned, `x86_64, 64-bit long mode`), then each subsystem as `kmain` brings it up |
+| Point at the terminal | The serial log, line by line, the same lines as on the screen: the banner (`VALKRYIE OS 0.2.0` and, right-aligned, `x86_64, 64-bit long mode`), then each subsystem as `kmain` brings it up |
 | Walk through the log | `boot:` the loader, command line and memory map → `fb:` the 1024×768 framebuffer → `cpu: long mode present` → `gdt:`, `idt:`, `irq:` (CPU tables, PIC) → `pmm:`, `vmm:`, `heap:` (memory) → `timer:` → `kbd:` → `vfs:` (initrd unpacked) → `rtc:` → `sched:` → `kmain: initialization complete` → `mouse:` → `desktop: 1024x768, back buffer … KiB, terminal …x…` |
 | Explain | GRUB enters in 32-bit protected mode; the kernel's own bootstrap builds page tables, enters long mode and jumps to the higher half before any C++ runs (ARCHITECTURE.md §3) |
 
@@ -32,7 +38,7 @@ QEMU window. Under WSLg the QEMU window can open behind others.
 
 | Do | Show |
 |---|---|
-| Point at the QEMU window | Gradient wallpaper with the logo; desktop icons (Terminal, Monitor, About, Shut down) on the left; the taskbar at the bottom: Start button, a button per window, CPU and RAM use, the clock |
+| Point at the QEMU window | Gradient wallpaper with the logo; desktop icons (Terminal, Files, Apps, Monitor, System, Settings, About, Shut down) on the left; the taskbar at the bottom: Start button, a button per window, CPU and RAM use, the clock |
 | Wait a second | The clock and the CPU/RAM figures update once a second |
 | Explain | Everything is composed in a back buffer and only changed rectangles are copied to the screen; when nothing changes, the desktop thread sleeps instead of polling |
 
@@ -63,7 +69,7 @@ QEMU window. Under WSLg the QEMU window can open behind others.
 
 | Do | Show |
 |---|---|
-| Click Start (or press Ctrl+Esc) | The start menu: Terminal, System Monitor, About VALKRYIE, then Restart and Shut down |
+| Click Start (or press Ctrl+Esc) | The start menu, headed "VALKRYIE OS 0.2.0": Terminal, File Manager, Applications, System Monitor, System Information, Settings, About VALKRYIE, then Restart and Shut down |
 | Choose "About VALKRYIE" | The About window: name and version, architecture, compiler, build date, firmware |
 | Double-click the About desktop icon | A second About window: applications are threads, so several can run |
 
@@ -97,7 +103,24 @@ QEMU window. Under WSLg the QEMU window can open behind others.
 | `run monitor` | `run: this program needs the graphical desktop` |
 | `shutdown` | `Powering off...`; QEMU exits |
 
-## 9. Optional: UEFI (1 min)
+## 9. Files, pipes and the 0.2.0 applications (4 min)
+
+Needs the FAT32 disk copy (Setup).
+
+| Do | Show |
+|---|---|
+| `cd /mnt/ata0p1`, `mkdir notes`, `cd notes`, `pwd` | A FAT32 volume on the disk, mounted at boot; the prompt shows the current directory |
+| `seq 5 > numbers.txt`, `echo six >> numbers.txt`, `cat numbers.txt` | Redirection to a file; `seq` is a ring-3 program from `/bin` |
+| `wc < numbers.txt` | `6 6 14`: standard input from a file |
+| `seq 20 \| grep 1 \| wc` | `11 11 32`: a pipeline of three ring-3 programs |
+| `ticker 100 300 \| upper`, then Ctrl+C | Both stages end, exit code 130 |
+| `run filemanager` | The File Manager opens in the shell's directory. Type a letter to jump to a file (the preview shows it); F7 makes a folder, F4 a file, F2 renames, Delete deletes (asks first) |
+| `run apps`, pick `seq`, type `3` as the argument, Enter | The output appears in the terminal; the launcher shows `seq exited with code 0` |
+| `run systeminfo` | Version 0.2.0, firmware, CPU, memory, display, the disk and its partitions, the mounts |
+| `run settings`, Right | Another wallpaper, at once (not saved) |
+| `shutdown`, then boot again and `cat /mnt/ata0p1/notes/numbers.txt` | The file is still there: FAT32 on disk persists, the ramfs does not |
+
+## 10. Optional: UEFI (1 min)
 
 Needs `grub-efi-amd64-bin` (then `make clean iso`) and `ovmf`.
 

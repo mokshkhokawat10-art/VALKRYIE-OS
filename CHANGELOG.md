@@ -10,7 +10,74 @@ working in QEMU, as recorded in the ROADMAP row. Neither means "tested": the
 boot and compile-time test suites have not been run since the x86_64
 migration.
 
-## Unreleased (branch `x86_64-migration`, after 0.1.0)
+## 0.2.0 (2026-12-19, branch `x86_64-migration`)
+
+Everything after 0.1.0: processes and ring 3 (Phase 8), storage and FAT32,
+interactive user programs (Phase 9.1–9.7), and Phase 9.8 below. Release notes:
+`release/RELEASE-NOTES.txt`, copied into the release directory.
+
+### Release (2026-12-19, `release: VALKRYIE OS 0.2.0`)
+
+- `make release REQUIRE_UEFI=1 SOURCE_DATE_EPOCH=1797701883` built
+  `build/release/valkryie-0.2.0-x86_64/` for BIOS and UEFI. 0.1.0's directory is
+  untouched. Local only, never published. Details: [docs/RELEASE.md](docs/RELEASE.md).
+- New `release/RELEASE-NOTES.txt`. `scripts/release.sh` copies it into the release
+  directory.
+- Demonstrated in QEMU with the release image: BIOS, UEFI and BIOS boots on one copy
+  of the FAT32 disk, with 37 of 37 checks over the desktop applications, the shell,
+  pipes, ring-3 programs and files kept across the boots, and a boot driven by mouse
+  alone.
+- Reproducibility compared: two builds gave the same kernel and initrd but different
+  ISO bytes (from `grub-mkrescue`).
+- Not run: `make test`, `make check-i686`, `make check-x86_64`; real hardware.
+
+### Phase 9.8 — Shell, pipes, desktop applications (2026-12-18 to 2026-12-19, `56f5b7d`, `8f49343`)
+
+#### Added
+
+- A current directory per process, inherited by the programs it starts. Relative paths
+  work in system calls; `cd` in the shell changes only the shell's.
+- System calls 14–21: `change_directory`, `current_directory`, `read_directory`,
+  `make_directory`, `remove`, `rename`, `pipe`, `set_stream`; errors −22 (broken pipe),
+  −23 (exists), −24 (not empty), −25 (across file systems). User library wrappers in
+  `user/file.hpp`.
+- Pipes: 16 of 4 KiB in the kernel, with blocking reads and writes and end-of-data
+  and broken-pipe handling. A ring-3 program that writes to a pipe nobody reads ends
+  with exit code 141.
+- Standard input and output per process: the keyboard and the console, or a file or a
+  pipe end, inherited by children.
+- Shell: `<`, `>`, `>>` and `|`, up to four stages, a built-in as the first stage. Ctrl+C
+  ends every stage. Errors for misplaced operators.
+- Programs in `/bin`: `seq`, `wc`, `grep [-i] [-v]`, `upper`, `head [-n N]`, `ticker`, and
+  the self-checking `fstest` and `pipetest`.
+- Desktop applications: **File Manager** (browse, preview, new file or folder, rename,
+  delete; keyboard and mouse), **Applications** (start a desktop application or a
+  `/bin` program with arguments, see its exit code), **System Information** (version,
+  firmware, CPU, memory, display, disks, mounts, threads) and **Settings** (four
+  wallpapers, restart, shut down). Desktop icons and start menu entries for each.
+- `sys::gui::screen_size()`, `set_wallpaper()`, `wallpaper()`, `wallpaper_name()`,
+  `wallpaper_colors()`; five icons; `include/apps/ui.hpp`, shared widgets.
+
+#### Changed
+
+- Output that arrives while a line is being typed (a background program, the kernel log)
+  is printed above the line, which is drawn again below it. Before, it cut into the
+  line and could be overwritten.
+- The first program of a pipeline owns the keyboard.
+- Version 0.2.0.
+
+#### Fixed
+
+- The System Monitor's uptime overlapped "last 32 seconds"; it now stands beside the CPU
+  load.
+
+#### Demonstrated
+
+- In QEMU on 2026-12-19: the shell features and programs in the text console (BIOS); the
+  four applications on the desktop (BIOS); a **UEFI boot** (OVMF) into the desktop, the
+  first in this project; a FAT32 file written under BIOS, read and extended under UEFI,
+  read again under BIOS. Details in the ROADMAP's 9.8 section. `make test` and the
+  `check-*` targets were not run.
 
 ### Phase 9.7 — Interactive user programs (2026-12-16)
 

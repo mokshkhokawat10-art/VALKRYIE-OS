@@ -9,7 +9,9 @@ Files
 -----
   valkryie-<version>-x86_64.iso  bootable CD/USB image (GRUB 2, Multiboot2)
   valkryie.elf                   the kernel with debug symbols (for GDB)
-  BUILDINFO.txt                  source commit, build date, tool versions,
+  RELEASE-NOTES.txt              what is new, what was demonstrated, known
+                                 limitations and issues
+  BUILDINFO.txt                 source commit, build date, tool versions,
                                  and the firmware the image boots on
   SHA256SUMS                     check with: sha256sum -c SHA256SUMS
   LICENSE.txt                    MIT
@@ -34,17 +36,26 @@ Running in QEMU
            -cdrom valkryie-<version>-x86_64.iso
          (ovmf_vars.fd: a writable copy of /usr/share/OVMF/OVMF_VARS_4M.fd)
 
+  Files that persist: add a raw disk with FAT32 partitions as the first IDE
+  disk, for example
+           -drive file=disk.img,format=raw,if=ide,index=0,media=disk -boot order=d
+  Every FAT32 volume is mounted on /mnt/<device> (/mnt/ata0p1, ...). The image
+  carries no disk; "make fat-disk" in the source tree makes one. Use a copy.
+
 The kernel log goes to the first serial port. At the GRUB menu (hold Shift or
 Esc) "VALKRYIE OS (text console)" boots without the graphical desktop.
 
 Using it
 --------
   Desktop: the Start button (or Ctrl+Esc) opens the start menu with the
-  Terminal, System Monitor and About. Drag windows by their title bar, resize
-  the terminal from its edges and corners, Alt+Tab switches windows, Alt+F4
-  closes an application window.
-  Shell: type "help" for the commands; "run monitor" and "run about" start the
-  applications from the terminal; "shutdown" powers off.
+  Terminal, File Manager, Applications, System Monitor, System Information,
+  Settings and About; the desktop icons start the same. Drag windows by their
+  title bar, resize the terminal from its edges and corners, Alt+Tab switches
+  windows, Alt+F4 closes an application window.
+  Shell: type "help" for the commands and "programs" for what can be started.
+  "run filemanager" (or monitor, apps, systeminfo, settings, about) starts an
+  application from the terminal; programs in /bin run by name, with
+  arguments, redirection (< > >>) and pipes (|); "shutdown" powers off.
 
 Source and documentation: README.md, docs/ARCHITECTURE.md and docs/ROADMAP.md
 in the source tree.

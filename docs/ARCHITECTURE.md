@@ -4,7 +4,8 @@
 > decision (§12).** Nothing here is implemented unless [ROADMAP.md](ROADMAP.md)
 > marks it *Done*. Each section separates the **7-day prototype** scope from the
 > longer-term **target** design. Sections 4–11 describe the x86_64 kernel that
-> exists after the migration in §12.
+> exists after the migration in §12. As of 2026-12-19 they describe **VALKRYIE OS
+> 0.2.0**, the code through ROADMAP 9.8 (release build: [RELEASE.md](RELEASE.md)).
 
 ## Key decisions
 
@@ -408,6 +409,9 @@ flowchart LR
   address; on firmware that keeps that range for itself GRUB cannot load it
   (there is no relocation tag). Secure Boot is not supported: the GRUB image is
   not signed. `make run-uefi` boots the ISO with OVMF from the `ovmf` package.
+  First seen working on 2026-12-19 (ROADMAP 9.8): OVMF (`OVMF_CODE_4M.fd`) booted
+  the image into the desktop, `version` reported UEFI firmware, and the FAT32
+  disk read and written under BIOS was read and written under UEFI too.
 
 **Boot information (ROADMAP 2.3).** The Multiboot2 information structure is parsed
 once and read by the rest of the kernel through `boot::info()`
@@ -1942,6 +1946,36 @@ flowchart TB
   mounted read-only, and the statuses `kCrossDevice` and `kPermissionDenied`.
   `open()` asks the access rules before it hands out a handle for writing,
   so a read-only mount or file refuses the open itself.
+- **Directories, pipes and streams per process (ROADMAP 9.8).**
+  - *Current directory.* `kernel/services/directories.cpp` keeps one normalized
+    path per process (an entry per process slot). A process without an entry is
+    in `/`. The process manager's start hook copies the parent's entry to the
+    child, and its end hook drops it, both with interrupts off. So a program
+    started by the shell starts in the shell's directory, and the shell's `cd`
+    changes only the shell's. Relative paths of the file services and of the
+    system calls resolve against the caller's entry. The rules above about the
+    current directory (no remove, move or unmount of it or of one above it) now
+    cover every process's directory: `directories::copy_entry()` gives the file
+    services a copy of each entry to compare.
+  - *Listing.* `read_dir(descriptor, index)` reads entry `index` of a directory
+    open on a descriptor. There is no position in the descriptor, so a listing
+    restarts or skips without seeking.
+  - *Pipes.* `kernel/services/pipes.cpp`: 16 pipes of 4 KiB in a fixed table,
+    with a reference count per end. A descriptor or a standard stream holds a
+    reference to one end. A write waits while the pipe is full and a reader is
+    left, and fails with `kBrokenPipe` once none is. A read waits while the pipe
+    is empty and a writer is left, and returns 0 bytes once none is. Neither
+    holds the VFS lock or a termination hold while it waits, so Ctrl+C can end a
+    program blocked on a pipe. One CPU: interrupts off is the lock.
+  - *Standard streams.* Each process has a standard input and output in its
+    open-file table (`open_files.cpp`): by default the keyboard and the console,
+    or a file or a pipe end set by `set_stream()`. The start hook gives the child
+    the parent's streams and adds references, which is how the shell gives a
+    program `<`, `>`, `>>` and `|`. A redirected input is read one line per
+    `read`, as the keyboard is, so programs need not tell the two apart. When a
+    ring-3 program writes its standard output to a pipe without readers, the
+    kernel ends it with exit code 141 (128 + 13, as SIGPIPE). A direct `write`
+    on a pipe descriptor returns −22 instead.
 - **ramfs (5.5).** `filesystem/ramfs.cpp`. Directories keep their children
   sorted by name. A file's data is one heap buffer that doubles as it grows (64
   bytes at least). Since 9.4 `remove()` unlinks an entry, a file or an empty
@@ -2344,6 +2378,14 @@ flowchart TB
     | 11 | `wait` (9.7) | pid (0: any child), buffer, size, flags | the child's PID, after a 24-byte `ExitRecord` is written: PID, code, reason, exception vector, CPU time; 0 with `kWaitNoHang` if none has ended |
     | 12 | `terminate` (9.7) | pid, code | 0; the caller's own children only |
     | 13 | `read_key` (9.7) | buffer, size, timeout in ms | 8, after a `KeyRecord` is written: key, character, modifiers; 0 if the time ran out |
+    | 14 | `change_directory` (9.8) | path | 0; the caller's current directory changes |
+    | 15 | `current_directory` (9.8) | buffer, size | the length of the absolute path, after it is copied with a NUL |
+    | 16 | `read_directory` (9.8) | descriptor, index, buffer, size | 80, after a `DirRecord` is written: size, type, name (63 characters at most); 0 past the last entry |
+    | 17 | `make_directory` (9.8) | path | 0 |
+    | 18 | `remove` (9.8) | path | 0; a file or an empty directory |
+    | 19 | `rename` (9.8) | from, to | 0; within one file system, `to` must not exist |
+    | 20 | `pipe` (9.8) | buffer, size | 0, after a 16-byte `PipeRecord` is written: the read and write descriptors |
+    | 21 | `set_stream` (9.8) | stream (0 input, 1 output), descriptor | 0; a descriptor below 3 puts back the keyboard or the console |
 
     `exit` takes no PID, so it cannot end another process; `wait` and `terminate`
     reach the caller's children only. `get_process_info` answers for the caller and
@@ -2396,12 +2438,15 @@ flowchart TB
     thin: they check and copy what comes from user memory, call the file
     services (§8) that the shell uses, and translate the result. Descriptors,
     access rules, mounts and file systems are the same for ring 0 and ring 3.
-    - *Descriptors.* 0 to 2 are the standard channels: 0, the keyboard, for `read`
-      (9.7), and 1, the console, for `write` (−2 for any other use). From 3 on they are the
-      process's own open files (§8), at most 16.
-    - *Paths* are copied into the kernel once, then used: NUL-terminated,
-      absolute (a program has no current directory: −2 otherwise), at most 255
-      characters. `.`, `..` and mount points work as in the shell.
+    - *Descriptors.* 0 to 2 are the standard channels: 0, the standard input, for
+      `read` (9.7), and 1, the standard output, for `write` (−2 for any other use).
+      They are the keyboard and the console unless the process's streams were set
+      (9.8, §8). From 3 on they are the process's own open files and pipe ends
+      (§8), at most 16.
+    - *Paths* are copied into the kernel once, then used: NUL-terminated, at most
+      255 characters. Until 9.8 they had to be absolute; since 9.8 a relative path
+      starts at the caller's current directory. `.`, `..` and mount points work
+      as in the shell.
     - *Flags.* `kOpenRead`, `kOpenWrite`, or both; with writing also
       `kOpenCreate`, `kOpenTruncate`, `kOpenAppend`. Anything else is −2, so
       that new bits can get a meaning later.
@@ -2427,7 +2472,17 @@ flowchart TB
       | −10 | path or name too long | | |
 
       A transfer that fails after some bytes returns their number; the next call
-      meets the error again.
+      meets the error again. 9.7 added −19 to −21 (*Programs*, below); 9.8 adds −22
+      broken pipe, −23 the name exists, −24 directory not empty, −25 across file
+      systems.
+    - *Directories and pipes (ROADMAP 9.8, `kernel/syscall/directory_calls.cpp`,
+      `file_calls.cpp`).* Calls 14 to 21 are as thin as the others: they copy paths
+      and records and call the file services. `read_directory` and `pipe` fill
+      records with a fixed layout, checked by `static_assert`s. A child inherits the
+      caller's current directory and both standard streams. `pipe` gives the caller
+      two descriptors; a parent passes one to a child by making it a stream with
+      `set_stream`, starting the child, then putting its own stream back and
+      closing the descriptor (the `pipetest` program does this).
     - *Demonstration* (`kernel/syscall/file_demos.cpp`, `filedemo`, GRUB entry
       "VALKRYIE OS (user file demo)"): the `file-demo` process runs three ELF
       programs from `/bin` on the FAT32 development disk: `files`, one alone
@@ -2848,6 +2903,26 @@ flowchart TB
   - `kill <pid>`: ends a ring-3 program;
   - `ps` shows each thread's PID and marks ring 3; `programs` also lists `/bin`.
 
+  Since 9.8 (`userspace/shell/pipeline.cpp`; the streams are in §8):
+  - the tokenizer marks `|`, `<`, `>` and `>>` outside quotes as operators, with
+    or without spaces around them. A line with an operator goes to
+    `run_pipeline()`;
+  - `<` only on the first stage, `>` or `>>` only on the last, at most four
+    stages. A built-in may be the first stage (its output goes into the pipe,
+    through the shell's own output stream) or the only one (`echo hi > f`).
+    Programs get their streams by inheritance;
+  - the stages start from the last to the first, so every reader exists before
+    its writer. The first program stage is in the foreground and owns the
+    keyboard, so `upper | wc` reads what is typed. The shell registers the other
+    stages as an *interrupt group* (`sys::set_interrupt_group()`, at most four
+    PIDs), so Ctrl+C ends them all. It waits for the last stage, then ends any
+    earlier stage still running (exit code 141, or 130 after Ctrl+C) and shows the
+    exits that were not successful;
+  - output while the user edits a line (a background program, the kernel log)
+    no longer cuts into it: `log::set_output_hook()` lets the console service
+    hide the prompt and the line before the text is written and show them again
+    below it (`Terminal::hide()`, `show()`).
+
   Built-in commands come first, so a program cannot take the place of one.
 
   Errors print in red as `<command>: <subject>: <status>`. An unknown device is
@@ -2971,6 +3046,20 @@ top of it (§9).
   - *Serialization.* Every `TerminalScreen` method and the log's `emit()` run
     with interrupts off, and `read_line()` edits under the same guard, so the
     log, the shell and the desktop thread never interleave inside the grid.
+- **Applications (7.1, 9.8).** Each is a kernel thread in a process of its own that
+  uses only `sys::gui` and the other service APIs, registered in `kmain`'s tables
+  of desktop icons and programs: the System Monitor and About (Day 6), and since
+  9.8 the File Manager (`userspace/filemanager/`), Applications, a launcher for the
+  desktop applications and the programs in `/bin` (`userspace/applications/`),
+  System Information (`userspace/systeminfo/`) and Settings (`userspace/settings/`).
+  They share header-only widgets (`include/apps/ui.hpp`: text, panels, buttons, a
+  line input, double clicks). The File Manager starts in the current directory it
+  inherits and works through the file services; the launcher starts `/bin`
+  programs with `sys::start_executable()` in the background and collects their
+  exit statuses. Settings changes the wallpaper, one of four presets in
+  `gui/desktop.cpp` (`sys::gui::set_wallpaper()`; the desktop thread redraws the
+  work area). The choice is not saved. Five icons were added for them (folder,
+  file, gear, chip, app grid), drawn like the others on the 32-unit grid.
 - **Panic.** Once the desktop owns the screen, nothing redraws the terminal window
   after a panic. `kmain` installs a panic hook (`core::set_panic_hook()`) that
   puts the console back on the whole framebuffer before the report is written.

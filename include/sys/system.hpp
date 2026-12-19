@@ -36,7 +36,7 @@ struct TimeInfo {
 
 struct VersionInfo {
     char m_name[24] = {};          // "VALKRYIE OS"
-    char m_version[16] = {};       // "0.1.0"
+    char m_version[16] = {};       // "0.2.0"
     char m_architecture[32] = {};  // "x86_64, 64-bit long mode"
     char m_compiler[48] = {};      // the compiler that built the kernel
     char m_build_date[24] = {};    // "Dec 11 2026 12:34:56"

@@ -1,0 +1,195 @@
+VALKRYIE OS 0.2.0 — release notes
+=================================
+
+Released 2026-12-19, built from branch x86_64-migration. BUILDINFO.txt
+names the exact source commit. Local build only: nothing has been uploaded
+or published.
+
+VALKRYIE is an experimental hobby operating system for x86_64, written from
+scratch in freestanding C++20 and NASM. It is a learning project. It is not
+stable or secure, and it is not meant for real hardware or real data. Run it
+in a virtual machine.
+
+"Implemented" below means written and built with zero warnings. "Demonstrated"
+means seen working in QEMU. Neither means "tested": see "Not verified".
+
+
+What is new since 0.1.0
+-----------------------
+
+Processes and ring 3 (Phase 8)
+  - Processes with their own address spaces (one PML4 each), lifecycle with
+    exit codes, wait, zombies and orphans.
+  - Ring 3 execution, with system calls through SYSCALL/SYSRET and int 0x80.
+    There are 22 system calls (0-21) and a C++ user library over them.
+  - An ELF64 loader for static executables. The programs in /bin are ring-3
+    ELF programs loaded from the initrd.
+
+Storage and files (Phase 9.1-9.6)
+  - Block devices, an ATA/IDE PIO driver (polled, LBA28) and a storage I/O
+    manager. MBR primary partitions appear as ata0p1, ata0p2, ...
+  - FAT32: long and 8.3 names, subdirectories, create, read, write, append,
+    truncate, delete, rename and move, attributes and timestamps, read-only
+    mounts and a metadata sector cache. Every FAT32 volume found at boot is
+    mounted on /mnt/<device>. Files there persist across reboots.
+  - File system calls for ring-3 programs (open, read, write, close, stat),
+    with 16 descriptors per process.
+
+Interactive programs (Phase 9.7)
+  - The shell runs a program by name, with arguments, and shows its exit
+    code. "run -b" starts a program in the background; "kill" ends one.
+  - Programs read the keyboard and start, wait for and end other programs.
+    Ctrl+C ends the program in the foreground (exit code 130).
+
+Shell, pipes and desktop applications (Phase 9.8)
+  - Every process has its own current directory, inherited by the programs
+    it starts. Relative paths work in system calls and in the shell.
+  - Pipes (16 of 4 KiB) and standard input and output per process. In the
+    shell: < > >> and pipelines of up to four commands, with Ctrl+C ending
+    every stage. A program that writes to a pipe nobody reads ends with
+    exit code 141.
+  - New system calls 14-21: change_directory, current_directory,
+    read_directory, make_directory, remove, rename, pipe, set_stream.
+  - New programs in /bin: seq, wc, grep [-i] [-v], upper, head [-n N],
+    ticker, and the self-checking fstest and pipetest.
+  - Output from a background program no longer cuts into the line being
+    typed. It is printed above the line, and the line is drawn again.
+  - Four new desktop applications:
+      File Manager        browse, preview, new file (F4) or folder (F7),
+                          rename (F2), delete (Delete); keyboard and mouse
+      Applications        start a desktop application or a /bin program
+                          with arguments, and see its exit code
+      System Information  version, firmware, CPU, memory, display, disks,
+                          mounts, threads
+      Settings            four wallpapers (not saved), restart, shut down
+    They join the Terminal, System Monitor and About, on the desktop icons
+    and in the start menu (Ctrl+Esc).
+  - Fixed: the System Monitor's uptime overlapped "last 32 seconds".
+
+
+Running it
+----------
+
+  BIOS:  qemu-system-x86_64 -m 256M -serial stdio \
+           -cdrom valkryie-0.2.0-x86_64.iso
+  UEFI:  add  -drive if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd
+              -drive if=pflash,format=raw,unit=1,file=ovmf_vars.fd
+         (ovmf_vars.fd: a writable copy of /usr/share/OVMF/OVMF_VARS_4M.fd)
+
+  With a FAT32 disk, so that files persist, add
+    -drive file=disk.img,format=raw,if=ide,index=0,media=disk -boot order=d
+  The image does not include a disk. In the source tree, "make fat-disk"
+  makes disks/valkryie-fat-disk.img: 128 MiB with two FAT32 partitions,
+  which appear as /mnt/ata0p1 and /mnt/ata0p2. Use a copy of it.
+
+  Something to try in the terminal:
+    cd /mnt/ata0p1
+    mkdir notes
+    cd notes
+    seq 5 > numbers.txt
+    cat numbers.txt | grep 3
+    seq 20 | grep 1 | wc
+    ls /bin
+    run filemanager
+  Then reboot: the files are still there.
+
+
+Requirements
+------------
+
+  - An x86_64 CPU with long mode, and 256 MiB of RAM (smaller amounts are
+    untested). Only RAM below 4 GiB is used.
+  - BIOS, or UEFI with Secure Boot off (the boot loader is not signed).
+  - A linear framebuffer for the desktop (GRUB asks for 1024x768x32).
+  - A PS/2 keyboard and mouse, as QEMU provides.
+  - Supported target: QEMU (qemu-system-x86_64, CPU model qemu64).
+
+
+What was demonstrated
+---------------------
+
+  - 2026-12-19, during Phase 9.8, with that phase's development image: the
+    shell's directories, redirection, pipes, Ctrl+C and background output in
+    the text console (BIOS); the four new applications on the desktop (BIOS);
+    a UEFI boot (OVMF) into the desktop, and a FAT32 file written under BIOS,
+    then read and extended under UEFI, then read again under BIOS.
+  - 2026-12-19, with the release build of these sources (the same kernel
+    and initrd as this image), headless in QEMU and driven by a script, on
+    one copy of the FAT32 disk, booted three times:
+      BIOS    the desktop; directories and files on /mnt/ata0p1;
+              redirection; pipes; fstest and pipetest; the File Manager
+              making a folder and a file; the System Monitor; Applications
+              starting /bin/seq with an argument; System Information;
+              Settings; the start menu; files written and synced
+      UEFI    the same files read and extended; System Information showed
+              UEFI firmware
+      BIOS    everything read back, a file removed
+    37 of 37 checks passed. A fourth boot drove the desktop by mouse alone:
+    the Files and Monitor icons and the Start button. Details are in
+    docs/RELEASE.md in the source tree.
+
+
+Not verified
+------------
+
+  - The boot test suite (make test) and the compile-only checks (make
+    check-i686, make check-x86_64) have not been run since the x86_64
+    migration. Everything after Day 1 has been seen working only in
+    demonstration sessions.
+  - Real hardware: never booted.
+  - The VGA text fallback (when GRUB grants no framebuffer) has never run.
+  - The verification backlogs in docs/ROADMAP.md list the paths that were
+    implemented but never seen running. Examples: all 16 pipes in use, the
+    Settings power buttons, the File Manager on a read-only mount.
+
+
+Known limitations
+-----------------
+
+  - The shell and the desktop applications run in ring 0 as kernel threads.
+    Only the programs in /bin run in ring 3.
+  - One CPU. No APIC, ACPI, USB, networking or sound. Disks only through the
+    legacy IDE ports (no AHCI or VirtIO).
+  - Only the first program of a pipeline gets the keyboard. A background
+    program that reads the keyboard is told it is not in the foreground.
+  - No signals, job control, environment variables, dup, seek or
+    non-blocking pipes. At most 4096 bytes per read or write call.
+  - Programs started from Applications run in the background, and their
+    output goes to the terminal. Only one File Manager runs at a time.
+  - The wallpaper choice is not saved. There is no copy between file
+    systems, and rename works within one volume only.
+  - FAT32 only (no FAT12, FAT16 or exFAT); ASCII names of up to 63
+    characters; no fsck and no journal. A crash can leave lost clusters,
+    and a file with a wrong cluster chain is reported as corrupt.
+  - Files in the root file system (the initrd's ramfs) are lost at reboot.
+    Only files on a mounted FAT32 volume persist.
+  - The terminal window can be resized but not closed.
+  - Two builds from the same sources and SOURCE_DATE_EPOCH gave the same
+    kernel and initrd, but not the same ISO: grub-mkrescue puts the
+    wall-clock time and a random FAT serial number into the image. So
+    a rebuilt ISO has a checksum of its own (docs/RELEASE.md).
+
+
+Known issues
+------------
+
+  - Log lines from two threads can interleave in the middle of a line (the
+    serial log shows it).
+  - A mount point inside a FAT32 volume is recognized only under the
+    spelling it was mounted with.
+  - If the disk refuses a write and also the undoing of it, a file can keep
+    clusters beyond its size. After a remount it counts as corrupt.
+
+
+Files in this release
+---------------------
+
+  valkryie-0.2.0-x86_64.iso  the bootable image (BIOS and UEFI)
+  valkryie.elf               the kernel with debug symbols, for GDB
+  README.txt                 what the image is and how to boot it
+  RELEASE-NOTES.txt          this file
+  BUILDINFO.txt              source commit, source date, tool versions
+  SHA256SUMS                 check with: sha256sum -c SHA256SUMS
+  LICENSE.txt                MIT
+
+Full history: CHANGELOG.md and docs/ROADMAP.md in the source tree.

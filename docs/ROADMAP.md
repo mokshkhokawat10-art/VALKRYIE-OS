@@ -19,14 +19,15 @@ demonstrated*: implemented, never seen running (the backlogs list these).
 
 ## Status summary
 
-As of 2026-12-16:
+As of 2026-12-19:
 
 | State | Scope |
 |---|---|
-| Implemented | Day 1 to 9.6 and the stabilization pass, except 1.8, 2.8 and 4.7 |
-| Demonstrated in QEMU (BIOS only) | Day 1 and X.1 (their boot tests passed at the time); the desktop, shell and System Monitor (0.1.0); 8.4–8.6; 9.1–9.7; parts of the stabilization pass |
-| Implemented, not yet demonstrated | UEFI boot (7.3, 7.6); the VGA text fallback (3.6); the items of the verification backlogs |
-| Not started | 1.8, 2.8, 4.7 (P1); 9.8 and later (no approved scope) |
+| Implemented | Day 1 to 9.8 and the stabilization pass, except 1.8, 2.8 and 4.7 |
+| Demonstrated in QEMU | Day 1 and X.1 (their boot tests passed at the time); the desktop, shell and System Monitor (0.1.0); 8.4–8.6; 9.1–9.8; parts of the stabilization pass. **UEFI boot** since 2026-12-19 (9.8.7); everything else on BIOS. The **release image 0.2.0** on BIOS and UEFI (9.8.8) |
+| Released | 0.1.0 (2026-12-12) and **0.2.0** (2026-12-19), local builds in `build/release/`, never published (docs/RELEASE.md) |
+| Implemented, not yet demonstrated | The VGA text fallback (3.6); the items of the verification backlogs |
+| Not started | 1.8, 2.8, 4.7 (P1). Nothing is planned after 9.8 |
 
 | Phase | Scope | Status |
 |---|---|---|
@@ -38,9 +39,9 @@ As of 2026-12-16:
 | Day 4 | Physical memory, exceptions, interrupt handling | In progress, on branch `x86_64-migration`: 4.1–4.6 implemented 2026-12-11, committed 2026-12-12 (`16070c2`); booted within release 0.1.0 (BIOS, see Day 7), not tested. 4.7 not started |
 | Day 5 | Shell and system commands | In progress, on branch `x86_64-migration`: 5.1–5.7 implemented 2026-12-11, committed 2026-12-12 (`158e5b7`); booted within release 0.1.0 (BIOS, see Day 7), shell explored interactively, not tested |
 | Day 6 | Graphical environment and desktop | In progress, on branch `x86_64-migration`: 6.1–6.7 implemented 2026-12-12, committed 2026-12-12 (`9038201`); booted within release 0.1.0 (BIOS, see Day 7) into the graphical desktop, not tested |
-| Day 7 | Integration, release, docs, UEFI | In progress, on branch `x86_64-migration`: 7.1–7.6 implemented or written 2026-12-12 (plan revised: implementation only), committed 2026-12-12 (`1a85eed`). Release image 0.1.0 generated 2026-12-12, BIOS + UEFI; **booted on BIOS** in QEMU 2026-12-12 into the graphical desktop, the shell and the System Monitor explored interactively (reported by you); **UEFI boot not demonstrated** (7.3, 7.6). No tests run. Verification backlog in the Day 7 section |
+| Day 7 | Integration, release, docs, UEFI | In progress, on branch `x86_64-migration`: 7.1–7.6 implemented or written 2026-12-12 (plan revised: implementation only), committed 2026-12-12 (`1a85eed`). Release image 0.1.0 generated 2026-12-12, BIOS + UEFI; **booted on BIOS** in QEMU 2026-12-12 into the graphical desktop, the shell and the System Monitor explored interactively (reported by you); **UEFI boot not demonstrated** (7.3, 7.6). No tests run. Verification backlog in the Day 7 section. UEFI boot was first demonstrated on 2026-12-19, with the 9.8 kernel (9.8.7) |
 | Phase 8 | Processes | In progress, on branch `x86_64-migration`: 8.1 (process control block and process manager), 8.2 (private address spaces, CR3 switching), 8.3 (process lifecycle) and 8.4 (ring 3 foundation) implemented 2026-12-12; build with zero warnings; committed 2026-12-12 in one commit for 8.1–8.4. The ring 3 demonstration was exercised 2026-12-12 in QEMU with the Phase 8.4 development ISO: `ring3-exit` ran in ring 3 and exited with code 55; `ring3-fault` took a user-mode page fault on kernel memory and ended with exit code 142; the kernel and the shell went on (8.4 row). 8.5A (kernel system-call infrastructure: dispatcher, six calls, checked user-memory copies, `SYSCALL`/`SYSRET` beside `int 0x80`) implemented 2026-12-12; its eight ring-3 demonstration programs added 2026-12-13; build with zero warnings; **demonstrated** 2026-12-13 in QEMU with the Phase 8.5A development ISO: all eight programs ended as expected, through both `SYSCALL` and `int 0x80`, in two boots (8.5A row); committed 2026-12-13 (see the changelog). 8.5B (user-space system-call library: C++ wrappers over the 8.5A ABI, `Result`/`Error`, process information, console output, a minimal runtime, a separate user build; eight applications in C++) implemented 2026-12-13; build with zero warnings; **demonstrated** 2026-12-13 in QEMU with the Phase 8.5B development ISO: all eight applications ended as expected, every call through the library's `SYSCALL` (8.5B row); committed 2026-12-13 (see the changelog). 8.6 (ELF64 executable loader: static ET_EXEC files from the VFS into their own address spaces, per-segment permissions, zero-filled .bss, a System V initial stack below a guard gap, `exec::spawn_elf()`; four ELF programs in the initrd's `/bin`) implemented 2026-12-13; build with zero warnings; **demonstrated** 2026-12-13 in QEMU with the Phase 8.6 development ISO: 31 of 31 checks passed in each of three boots (8.6 row); committed 2026-12-13 (see the changelog). The rest of Phase 8 is not verified (backlogs in the Phase 8 section) |
-| Phase 9 | Persistent storage; interactive user programs (9.7) | In progress, on branch `x86_64-migration`: 9.1 (block device subsystem: a generic `BlockDevice` interface whose public calls check every request, a device registry with stable ids and names, a RAM-backed device and its factory, the `fs::Volume` boundary for future file systems) implemented 2026-12-13; build with zero warnings; **demonstrated** 2026-12-13 in QEMU with the Phase 9.1 development ISO: 69 of 69 checks passed in each of two boots (9.1 row); committed 2026-12-13 (see the changelog). 9.2 (ATA/IDE PIO driver: both legacy channels, master and slave, IDENTIFY DEVICE, LBA28 PIO reads and writes with bounded waits, FLUSH CACHE, read-only disks, a sleeping lock per channel, registration as `ata0`…; a persistent raw development disk for QEMU; `lsblk` and `readsec` in the shell) implemented 2026-12-13; build with zero warnings; **demonstrated** 2026-12-13 in QEMU with the Phase 9.2 development ISO and the development disk as primary IDE master: 48 of 48 checks in each boot with the disk, the writes of each boot found intact by the next, 35 of 35 with the disk read-only (`ataro`, on a copy), absent drives handled without a disk attached (9.2 row); committed 2026-12-13 (see the changelog). 9.3 (storage I/O manager: multi-sector and byte-range transfers with every argument checked first, one sleeping lock per disk shared by its partitions, counters and error records; MBR partition tables, primary partitions registered as block devices `ata0p1`… with partition-relative I/O; shell commands `disks`, `partitions`, `diskinfo`, `readsector`; a partitioned development disk) implemented 2026-12-13; full rebuild with zero warnings; **demonstrated** 2026-12-14 in QEMU with the Phase 9.3 development ISO: 93 of 93 and 94 of 94 checks with the partitioned disk, 96 of 96 in both two-disk runs, each of five runs found the previous run's writes, 27 of 29 without a disk (the two failed checks need a disk) (9.3 row); committed 2026-12-14 (see the changelog). 9.4 (FAT32: boot sector and BPB, FAT and cluster management with free-cluster tracking and chain checks against loops and bad or reserved values, 8.3 and long names, subdirectories, files over many clusters with create, read, write, append, truncate and delete; VFS mount points and a VFS lock, mount, unmount and detection; every FAT32 volume mounted on `/mnt/<device>` at boot; shell `mount`, `umount`, `df`, `write`, `rm`, `truncate`; a FAT32 development disk made by mtools) implemented 2026-12-14; full rebuild with zero warnings; **demonstrated** 2026-12-14 in QEMU with the Phase 9.4 development ISO: 130 of 130 checks on the fresh disk, then 133 of 133 in each of four further runs, each finding the previous run's files; no disk handled; the new shell commands used; mtools read back what the kernel wrote; the 8.6 and 9.3 demonstrations still pass on this kernel (9.4 row); committed 2026-12-14 (see the changelog). 9.5 (FAT32 services: metadata with attributes and timestamps, rename and move of files and directories with cycle checks, an access-control abstraction with read-only and read-write mount policies and FAT's read-only attribute, lookups through cached directory entries, `rmdir`/`rm -r`/`mkdir -p`, a bounded 32 KiB sector cache per volume with explicit invalidation; service calls `rename`, `set_attributes`, `sync`, a richer `stat`; shell `mv`, `stat`, `attrib`, `rmdir`, `sync`, `ls -l`) implemented 2026-12-14; builds with zero warnings; **demonstrated** 2026-12-14 in one QEMU shell session with the Phase 9.5 development image on a copy of the FAT32 disk, mtools reading the result back (9.5 row); the paths that session did not reach are implemented only (9.5 backlog); no test suite run; committed 2026-12-15 (see the changelog). 9.6 (reliability: recursive removal stops at mount points, a missing source is reported, directory moves undone or the volume stopped when the disk refuses a write; user-space file access: system calls `open`, `read`, `write`, `close`, `stat`, descriptor tables per process with clean-up when it ends, termination deferred inside file operations, user library wrappers) implemented 2026-12-15; builds with zero warnings; **demonstrated** 2026-12-15 in QEMU on copies of the FAT32 disk: 7 of 7 checks in each of two boots, the shell fixes, and moves with injected disk errors (9.6 row); no test suite run; committed 2026-12-15 (see the changelog). A stabilization pass followed on 2026-12-16: ten defects fixed, outdated test expectations updated; builds with zero warnings; **demonstrated in part** in one QEMU boot (the section after 9.6); no test suite run. 9.7 (interactive user programs: child processes, arguments, foreground programs, keyboard input in ring 3, Ctrl+C, programs from the shell, user library) implemented 2026-12-16; builds with zero warnings; **demonstrated** 2026-12-16 in QEMU in the text console and on the desktop (the 9.7 section); no test suite run; committed 2026-12-17 |
+| Phase 9 | Persistent storage; interactive user programs (9.7); shell, pipes, desktop applications, release 0.2.0 (9.8) | In progress, on branch `x86_64-migration`: 9.1 (block device subsystem: a generic `BlockDevice` interface whose public calls check every request, a device registry with stable ids and names, a RAM-backed device and its factory, the `fs::Volume` boundary for future file systems) implemented 2026-12-13; build with zero warnings; **demonstrated** 2026-12-13 in QEMU with the Phase 9.1 development ISO: 69 of 69 checks passed in each of two boots (9.1 row); committed 2026-12-13 (see the changelog). 9.2 (ATA/IDE PIO driver: both legacy channels, master and slave, IDENTIFY DEVICE, LBA28 PIO reads and writes with bounded waits, FLUSH CACHE, read-only disks, a sleeping lock per channel, registration as `ata0`…; a persistent raw development disk for QEMU; `lsblk` and `readsec` in the shell) implemented 2026-12-13; build with zero warnings; **demonstrated** 2026-12-13 in QEMU with the Phase 9.2 development ISO and the development disk as primary IDE master: 48 of 48 checks in each boot with the disk, the writes of each boot found intact by the next, 35 of 35 with the disk read-only (`ataro`, on a copy), absent drives handled without a disk attached (9.2 row); committed 2026-12-13 (see the changelog). 9.3 (storage I/O manager: multi-sector and byte-range transfers with every argument checked first, one sleeping lock per disk shared by its partitions, counters and error records; MBR partition tables, primary partitions registered as block devices `ata0p1`… with partition-relative I/O; shell commands `disks`, `partitions`, `diskinfo`, `readsector`; a partitioned development disk) implemented 2026-12-13; full rebuild with zero warnings; **demonstrated** 2026-12-14 in QEMU with the Phase 9.3 development ISO: 93 of 93 and 94 of 94 checks with the partitioned disk, 96 of 96 in both two-disk runs, each of five runs found the previous run's writes, 27 of 29 without a disk (the two failed checks need a disk) (9.3 row); committed 2026-12-14 (see the changelog). 9.4 (FAT32: boot sector and BPB, FAT and cluster management with free-cluster tracking and chain checks against loops and bad or reserved values, 8.3 and long names, subdirectories, files over many clusters with create, read, write, append, truncate and delete; VFS mount points and a VFS lock, mount, unmount and detection; every FAT32 volume mounted on `/mnt/<device>` at boot; shell `mount`, `umount`, `df`, `write`, `rm`, `truncate`; a FAT32 development disk made by mtools) implemented 2026-12-14; full rebuild with zero warnings; **demonstrated** 2026-12-14 in QEMU with the Phase 9.4 development ISO: 130 of 130 checks on the fresh disk, then 133 of 133 in each of four further runs, each finding the previous run's files; no disk handled; the new shell commands used; mtools read back what the kernel wrote; the 8.6 and 9.3 demonstrations still pass on this kernel (9.4 row); committed 2026-12-14 (see the changelog). 9.5 (FAT32 services: metadata with attributes and timestamps, rename and move of files and directories with cycle checks, an access-control abstraction with read-only and read-write mount policies and FAT's read-only attribute, lookups through cached directory entries, `rmdir`/`rm -r`/`mkdir -p`, a bounded 32 KiB sector cache per volume with explicit invalidation; service calls `rename`, `set_attributes`, `sync`, a richer `stat`; shell `mv`, `stat`, `attrib`, `rmdir`, `sync`, `ls -l`) implemented 2026-12-14; builds with zero warnings; **demonstrated** 2026-12-14 in one QEMU shell session with the Phase 9.5 development image on a copy of the FAT32 disk, mtools reading the result back (9.5 row); the paths that session did not reach are implemented only (9.5 backlog); no test suite run; committed 2026-12-15 (see the changelog). 9.6 (reliability: recursive removal stops at mount points, a missing source is reported, directory moves undone or the volume stopped when the disk refuses a write; user-space file access: system calls `open`, `read`, `write`, `close`, `stat`, descriptor tables per process with clean-up when it ends, termination deferred inside file operations, user library wrappers) implemented 2026-12-15; builds with zero warnings; **demonstrated** 2026-12-15 in QEMU on copies of the FAT32 disk: 7 of 7 checks in each of two boots, the shell fixes, and moves with injected disk errors (9.6 row); no test suite run; committed 2026-12-15 (see the changelog). A stabilization pass followed on 2026-12-16: ten defects fixed, outdated test expectations updated; builds with zero warnings; **demonstrated in part** in one QEMU boot (the section after 9.6); no test suite run. 9.7 (interactive user programs: child processes, arguments, foreground programs, keyboard input in ring 3, Ctrl+C, programs from the shell, user library) implemented 2026-12-16; builds with zero warnings; **demonstrated** 2026-12-16 in QEMU in the text console and on the desktop (the 9.7 section); no test suite run; committed 2026-12-17. 9.8 (current directory per process, system calls 14–21, pipes and standard streams, redirection and pipelines in the shell, background output fixed, eight programs; File Manager, Applications, System Information, Settings; UEFI boot and persistence across boots shown) implemented 2026-12-18 to 2026-12-19; builds with zero warnings; **demonstrated** 2026-12-19 in QEMU on BIOS and UEFI (the 9.8 section); committed `56f5b7d`, `8f49343`; no test suite run. **Release 0.2.0** (9.8.8): built with `make release` 2026-12-19, the image demonstrated in QEMU on BIOS and UEFI, committed as `release: VALKRYIE OS 0.2.0` (the 9.8 section, docs/RELEASE.md) |
 
 > **Dependency fix.** In the original plan the keyboard (Day 3) comes before
 > interrupt handling (Day 4), but an IRQ-driven keyboard needs the IDT and the remapped
@@ -687,17 +688,127 @@ scripts in `build/dev/phase9.7/scripts` (not in the repository), all on the fina
   program; no user accounts, so any program may run any file.
 - The keyboard goes to one program in one terminal; there are no several terminals.
 - Seen in the System Monitor, whose code 9.7 did not touch: the labels "last 60
-  seconds" and "Up ..." overlap. Not fixed.
+  seconds" and "Up ..." overlap. Fixed in 9.8.
 
 **Known impact.** One more kernel thread for good (the reaper), and a second in the text
 console (`input`). Ring-3 programs are refused from 56 processes on. `read` on descriptor 0
 gives −21 instead of −2 to a program without the keyboard.
 
-**Proposed for 9.8 (no approved scope).** Programs that work with the file system and with
-each other: a current directory per process, inherited by children and accepted in paths;
-system calls to list, create, remove and rename; descriptors passed to a child, and on
-them output redirection and pipes; the background output defect. Before it, run the boot
-and compile-time tests once, since none has run since X.1.
+### 9.8 — Shell, pipes, desktop applications and release 0.2.0 (2026-12-18 to 2026-12-19)
+
+Scope: the final sprint before 2026-12-21, approved by you. It replaces the earlier
+"proposed for 9.8" note. The boot and compile-time tests it asked for first were not run:
+your brief allowed builds and QEMU demonstrations only. There is no Phase 10. The
+directory work of the uncommitted tree was kept and finished as 9.8.1.
+
+| Task | Scope | Status |
+|---|---|---|
+| 9.8.1 | Current directory per process, inherited by children, used by relative paths in the services and system calls; `cd`, `pwd` | Done: implemented, committed `56f5b7d`, demonstrated |
+| 9.8.2 | System calls 14–21: `change_directory`, `current_directory`, `read_directory`, `make_directory`, `remove`, `rename`, `pipe`, `set_stream`; errors −22 to −25; user library wrappers | Done: implemented, committed `56f5b7d`, demonstrated by `fstest` and `pipetest` |
+| 9.8.3 | Pipes (16 of 4 KiB) and standard streams per process, inherited; broken pipe (exit code 141) | Done: implemented, committed `56f5b7d`, demonstrated |
+| 9.8.4 | Shell: `<`, `>`, `>>`, `\|` with up to four stages, built-ins as the first stage; Ctrl+C ends every stage (interrupt group); output from background programs no longer cuts into the line being edited | Done: implemented, committed `56f5b7d`, demonstrated |
+| 9.8.5 | Programs `seq`, `wc`, `grep`, `upper`, `head`, `ticker`, `fstest`, `pipetest` in `/bin` | Done: implemented, committed `56f5b7d`, demonstrated |
+| 9.8.6 | Desktop: File Manager, Applications (a launcher), System Information, Settings (wallpaper, restart, shut down); five icons; System Monitor overlap fixed | Done: implemented, committed `8f49343`, demonstrated |
+| 9.8.7 | UEFI boot of the image; FAT32 files kept across boots | Demonstrated, no code change |
+| 9.8.8 | Release 0.2.0: version, documents, release notes, `make release` | Done 2026-12-19, committed as `release: VALKRYIE OS 0.2.0`. Version 0.2.0 in the code and documents; `release/RELEASE-NOTES.txt`, copied into the release directory by `scripts/release.sh`. `make release REQUIRE_UEFI=1` built `build/release/valkryie-0.2.0-x86_64/` with zero warnings, BIOS + UEFI, without touching 0.1.0's directory or `disks/`. **Demonstrated** in QEMU on BIOS and UEFI (below). Reproducibility compared: same kernel and initrd, different ISO bytes (docs/RELEASE.md) |
+
+**Demonstrated** 2026-12-19 in QEMU 8.2 (`qemu64`, 256 MiB, headless), with copies of the
+FAT32 development disk, keys sent through QMP by scripts in `build/dev/phase9.8/scripts`
+(not in the repository). The serial logs, transcripts and screenshots are in
+`build/dev/phase9.8/`.
+
+- *Text console, BIOS (`demo_shell.py`).*
+  - `cd`, `pwd`, `mkdir`, `mv`, `ls`, `rm -r`, `sync` on `/mnt/ata0p1`.
+  - `seq 3 > nums.txt`, `>>`, `wc < nums.txt` (`4 4 15`), `wc nums.txt`.
+  - `seq 10 | wc` (`10 10 21`), `seq 20 | grep 1 | wc` (`11 11 32`),
+    `echo hello pipes | upper`, `cat moved.txt | upper | grep APP`, `ls /bin | grep -i SEQ`.
+  - `seq 100000 | head -n 3`: `seq` ended with 141.
+  - `grep zzz < file` exited with 1; `seq 4 | grep 3 > found.txt`.
+  - `seq 5 |` and `seq 5 | cd /` refused with a message.
+  - `fstest`: every step passed in `/mnt/ata0p1`, the directory it inherited.
+  - `pipetest 50`: every check passed, the broken pipe included.
+  - `upper | wc` and `wc` read typed lines (`2 3 18`, `1 3 14`).
+  - `ticker 100 300 | upper`, then Ctrl+C: both stages ended, exit code 130.
+  - `run -b ticker 4 700` while a line was typed: the ticks appeared above the line,
+    which was drawn again below them and then ran (screenshot).
+- *Desktop, BIOS (`demo_desktop.py`).*
+  - `programs` lists the new applications.
+  - The File Manager, driven by keys: type-ahead, open a folder, rename
+    `readme.txt` to `notes.txt` (F2), create `photos` (F7), delete `numbers.txt`.
+    The shell's `ls` and `cat` showed the result.
+  - System Information, Settings (the wallpaper changed to Dusk) and Applications
+    opened. Applications started `seq` with argument `3`; its output appeared in the
+    terminal and the launcher reported exit code 0.
+  - The System Monitor without the overlap; the start menu; a double click on a
+    desktop icon (screenshots).
+- *Boot and persistence (`demo_boot.py`), one disk copy, three boots of one image.*
+  - BIOS: `version` said BIOS firmware; `persist.txt` written and synced.
+  - **UEFI** (OVMF `OVMF_CODE_4M.fd`, a copy of `OVMF_VARS_4M.fd`): the desktop came
+    up and `version` said UEFI firmware. System Information showed `Firmware UEFI`.
+    The file from the BIOS boot read back, a line was appended (`wc`: `2 6 39`).
+  - BIOS again: both lines read back; the file removed.
+  - No `PANIC` or assertion in any serial log.
+- *Not run:* `make test` and the `check-*` targets (your brief); real hardware.
+
+**Release 0.2.0 (9.8.8), demonstrated** 2026-12-19 with the release image itself
+(`build/release/valkryie-0.2.0-x86_64/valkryie-0.2.0-x86_64.iso`, from the release build
+of these sources), headless in QEMU 8.2, on a copy of the FAT32 development disk. The
+scripts, logs and screenshots are in `build/dev/release-0.2.0/` (not in the repository).
+- *Build.*
+  - `make check-toolchain`: every tool found, GRUB `x86_64-efi` and OVMF included.
+  - `make release REQUIRE_UEFI=1 SOURCE_DATE_EPOCH=1797701883`: exit 0 and no compiler
+    warnings. The El Torito catalog has a BIOS entry and a UEFI entry. `grub-file`
+    accepted the kernel, and `sha256sum -c SHA256SUMS` passed.
+  - A second build into `build/dev/release-0.2.0/repro/` gave the same kernel
+    (`1c00f71c…`) and initrd (`cc4f2695…`), but a different ISO: 7,425 bytes, all from
+    `grub-mkrescue` (wall-clock time, GPT GUIDs, the EFI loaders, the FAT serial
+    number of `efi.img`).
+- *Three boots of the image on one disk copy* (`demo_release.py`): 37 of 37 checks,
+  and no `PANIC` or assertion in the serial logs.
+  - **BIOS, desktop:**
+    - `version` (0.2.0, BIOS);
+    - `mkdir`, `cd`, `pwd`, `>`, `>>`, `<`, `mv` and `ls -l` on `/mnt/ata0p1`;
+    - `seq 20 | grep 1 | wc` (`11 11 32`) and `cat … | upper | grep SIX`;
+    - `fstest` and `pipetest 50`;
+    - the File Manager making a folder (F7) and a file (F4), which the shell's `ls` listed;
+    - the System Monitor;
+    - Applications starting `/bin/seq` with `3` (output in the terminal, exit code 0);
+    - System Information; Settings (the wallpaper changed); the start menu;
+    - a file written and synced.
+  - **UEFI** (OVMF): `version` showed UEFI. Every file of the BIOS boot was there, and
+    one was read and extended. System Information showed `Firmware UEFI`.
+  - **BIOS again:** both lines of that file read back; `rm` removed a file.
+  - **mtools afterwards:** mtools read the disk copy and found the expected result in
+    `/release`.
+- *Mouse alone* (`demo_mouse.py`, BIOS):
+  - A double click on the Files icon opened the File Manager in `/`.
+  - The Start button opened the start menu (headed "VALKRYIE OS 0.2.0").
+  - A double click on the Monitor icon opened the System Monitor.
+  - These were checked by screenshot only. The first script's mouse step had missed
+    its icon: steps above the acceleration threshold moved the pointer farther than
+    intended. The step was then fixed.
+- *Unchanged:* the release image (checksum before and after the boots), 0.1.0's
+  release directory and the three disks in `disks/` (checksums before and after).
+- *Not run:* `make test`, `make check-i686`, `make check-x86_64` (not authorized);
+  real hardware; the text console entry on UEFI.
+
+**Implemented, not demonstrated (verification backlog).**
+- Pipes when all 16 are in use; a pipeline when no process can be made at some stage.
+- `read_directory` on a ramfs directory from ring 3; `rename` across file systems
+  from ring 3 (−25).
+- The Settings power buttons (they call the same `reboot` and `shutdown` as the
+  shell); the File Manager on a read-only mount; mouse use of the new windows
+  beyond the screenshots.
+- UEFI with the text console entry; UEFI on real hardware.
+
+**Known limitations.**
+- Only the first program stage of a pipeline gets the keyboard. A background
+  program that reads the keyboard gets "not in the foreground".
+- Programs started from Applications run in the background; their output goes to the
+  terminal. The File Manager runs once at a time.
+- The wallpaper choice is not saved. There is no copy between file systems.
+- No signals, job control, environment, `dup`, seek or non-blocking pipes.
+- The shell and the desktop applications still run in ring 0; `/bin` programs in ring 3.
 
 ---
 
@@ -732,6 +843,21 @@ listed so the architecture leaves room for them, not as commitments.
 
 ## Changelog
 
+- 2026-12-19 — 9.8 and release 0.2.0 on branch `x86_64-migration`, local only.
+  - `56f5b7d` (`feat(shell): directories, redirection and pipes`): directories per process,
+    system calls 14–21, pipes and standard streams, the shell's `<`, `>`, `>>` and `|`,
+    the interrupt group, the terminal's output hook, eight programs in `/bin`.
+  - `8f49343` (`feat(desktop): file manager, launcher, system information, settings`):
+    four applications, five icons, wallpaper presets, the System Monitor fix.
+  - UEFI boot and persistence across boots demonstrated; no code changed for them.
+  - Release 0.2.0 (9.8.8), commit `release: VALKRYIE OS 0.2.0`. Version 0.2.0 in
+    `include/core/version.hpp` and `include/sys/system.hpp`. New `release/RELEASE-NOTES.txt`,
+    which `scripts/release.sh` now copies into the release directory. Documentation:
+    README.md, ARCHITECTURE.md (§3, §8, §9, §10), RELEASE.md (the 0.2.0 section,
+    reproducibility compared), CHANGELOG.md, DEMO.md (section 9), `release/README.txt`,
+    this file. `make release` built `build/release/valkryie-0.2.0-x86_64/`. The image was
+    demonstrated on BIOS and UEFI (the section after the 9.8 table). `make test` and
+    `check-*` not run.
 - 2026-12-16 — 9.7 implemented on branch `x86_64-migration` (committed 2026-12-17), with the task list of the implementation brief. Ended threads freed by a reaper thread; foreground programs with Ctrl+C; arguments for ELF programs; system calls `spawn`, `wait`, `terminate`, `read_key` and keyboard input through `read`; shell commands `run [-b]`, `kill` and programs by name; user library and six programs. `make` with zero warnings; demonstrated in QEMU (the 9.7 section); no test suite run.
 - 2026-12-16 — Stabilization pass before 9.7 on branch `x86_64-migration`, local only (`chore: stabilize kernel and filesystem integration`). No new features.
   - Fixed: S1–S10 in the table after 9.6: error handling in the FAT32 driver (`node.cpp`, `volume.cpp`), file contents leaked by the ramfs, the current directory under another spelling (`file_service.cpp`), read errors and overlong paths in the shell (`file_commands.cpp`).

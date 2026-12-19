@@ -1,8 +1,64 @@
 # VALKRYIE OS — Release builds
 
-How a release image is made (ROADMAP 7.3), and the current release.
+How a release image is made (ROADMAP 7.3), and the releases so far.
 
-## Current release: 0.1.0
+## Current release: 0.2.0
+
+| | |
+|---|---|
+| Built | 2026-12-19, `make release REQUIRE_UEFI=1 SOURCE_DATE_EPOCH=1797701883` (2026-12-19 17:38:03 UTC), from the commit `release: VALKRYIE OS 0.2.0` on `x86_64-migration`. Its `BUILDINFO.txt` names that commit, with no uncommitted changes. The build gave zero compiler warnings (`-Werror`) |
+| Location | `build/release/valkryie-0.2.0-x86_64/` in the local checkout, next to 0.1.0's directory, which the build does not touch. `build/` is not in git. The image has not been uploaded or published anywhere |
+| Image | `valkryie-0.2.0-x86_64.iso`, 18,253,824 bytes. Its SHA-256 is in `SHA256SUMS` beside it. The image is not bit-for-bit reproducible (see *Reproducibility* below), so that checksum belongs to this one build |
+| Kernel | `valkryie.elf`, SHA-256 `1c00f71c5acab0c236cf9e23cd8789c8ab574daadf7cd836bb4cc4e6be5aba5b`. Reproducible: every 0.2.0 build from these sources with this `SOURCE_DATE_EPOCH` gave this file |
+| Initrd | `/boot/initrd.tar` on the image, SHA-256 `cc4f2695927692d48dd9f39520f674392037a1c4fc82b6b11c93098a0b154f7b`, also reproducible. It holds `/etc`, `/docs` and the 21 ring-3 programs in `/bin` |
+| Firmware | BIOS and UEFI. The El Torito catalog lists entry 1, BIOS, `/boot/grub/i386-pc/eltorito.img`, and entry 2, UEFI, `/efi.img` |
+| Tools | x86_64-elf-g++ 15.2.0, NASM 2.16.01, grub-mkrescue 2.12-1ubuntu7.3, xorriso 1.5.6, GNU tar 1.35 (from `BUILDINFO.txt`) |
+| Files | The ISO, `valkryie.elf`, `README.txt`, `RELEASE-NOTES.txt` (new in 0.2.0, from `release/`), `LICENSE.txt`, `BUILDINFO.txt`, `SHA256SUMS` |
+| Status | Generated and demonstrated in QEMU on BIOS and UEFI (below). The boot tests and the `check-*` targets have not been run (the release brief excluded them). Never booted on real hardware |
+
+**Demonstrated** on 2026-12-19, headless in QEMU 8.2 (`qemu64`, 256 MiB). Keys and
+mouse input went in through QMP, driven by `build/dev/release-0.2.0/scripts/demo_release.py`,
+which is not in the repository. The ISO was the first build of these sources, from the
+working tree just before the release commit (`BUILDINFO.txt`: `8f49343`, uncommitted
+changes). Its kernel and initrd are the files above. Its ISO bytes differ from the
+committed build's only where `grub-mkrescue` varies (see *Reproducibility*).
+The disk was a copy of the FAT32 development disk (`make fat-disk`). The image and
+`disks/` stayed unchanged. Logs and screenshots are in `build/dev/release-0.2.0/`.
+
+- *Three boots of the image on one disk copy* (`demo_release.py`): 37 of 37 checks
+  passed, and no `PANIC` or assertion appeared in any serial log.
+  - **BIOS, desktop.**
+    - `version` showed `VALKRYIE OS 0.2.0` and BIOS firmware.
+    - Directory and file work on `/mnt/ata0p1`: `mkdir`, `cd`, `pwd`, `seq 5 > numbers.txt`,
+      `>>`, `cat`, `wc <` (`6 6 14`), `mv`, `ls -l`.
+    - Pipes: `seq 20 | grep 1 | wc` (`11 11 32`), `cat … | upper | grep SIX`.
+    - The ring-3 self-checks `fstest` and `pipetest 50` passed.
+    - The File Manager, started from the shell in the shell's directory, made a folder
+      (F7) and a file (F4), and `ls` showed them.
+    - The System Monitor opened.
+    - Applications started `/bin/seq` with the argument `3`: the output appeared in the
+      terminal, and the launcher showed exit code 0.
+    - System Information and Settings opened; Settings changed the wallpaper.
+    - The start menu opened with Ctrl+Esc.
+    - A file was written and `sync` run.
+  - **UEFI** (OVMF `OVMF_CODE_4M.fd`, a copy of `OVMF_VARS_4M.fd`): `version` showed UEFI
+    firmware, and System Information showed `Firmware UEFI`. The BIOS boot's files were
+    all there; one was read and extended.
+  - **BIOS again:** both lines of that file read back, and a file was removed.
+  - Afterwards mtools read the disk copy: `photos`, `counted.txt` (14 bytes) and
+    `persist.txt` (39 bytes, both lines) were in `/release`, and `todo.txt` was gone.
+- *The mouse alone* (`demo_mouse.py`, a fourth boot, BIOS):
+  - A double click on the Files icon opened the File Manager in `/`.
+  - The Start button opened the start menu, headed "VALKRYIE OS 0.2.0".
+  - A double click on the Monitor icon opened the System Monitor.
+  - Screenshots only, no serial checks. In the first script the mouse step missed its
+    icon, because steps above the desktop's acceleration threshold moved the pointer
+    farther than intended. That step was then fixed in the script.
+
+Not run: `make test`, `make check-i686`, `make check-x86_64` (not authorized), real
+hardware, and the text console entry on UEFI.
+
+## Previous release: 0.1.0
 
 | | |
 |---|---|
@@ -31,9 +87,13 @@ its boots.
 | `build/dev/phase8.5b/valkryie-phase8.5b-dev.iso`, SHA-256 `44cf33418c8477c6bc964d9602a453529dcdcddb955f0c1d5be284857fd2c896` (kernel `aebeb8c8ea083558dd389ce8371302595a452d381d6eb69d63939ef02cd4167f`; the eight application binaries' checksums are in its `SHA256SUMS`) | the Phase 8.5B working tree, committed unchanged afterwards (only the documents changed) | "VALKRYIE OS (user library demo)", `userlibdemo` | Booted on BIOS, 2026-12-13, run 1 (ROADMAP 8.5B) |
 | `build/dev/phase8.6/valkryie-phase8.6-dev.iso`, SHA-256 `f8ae0e76b1f7f2562e505ab107b7120ea6fcd276d8c0667db08103c0d67be764` (kernel `ee240daac5d731ef5811d7f34627fcb946ee21d5de005df742335b9852a49d02`, initrd `dc13a5ea1dfa0aa56eeed659c5be114308df48eef7da2447f81adfb17a05eed7`; the four programs' checksums are in its `SHA256SUMS`) | the Phase 8.6 working tree, committed unchanged afterwards (only the documents changed) | "VALKRYIE OS (ELF demo)", `elfdemo` | Booted on BIOS three times, 2026-12-13 (ROADMAP 8.6) |
 
-All carry GRUB's BIOS and UEFI loaders, like the release; none has been
-booted on UEFI. Rebuild one with `make iso ISO=<dir>/<name>.iso
-ISO_ROOT=<dir>/iso_root GRUB_CFG=<dir>/grub.cfg`.
+Phases 9.1 to 9.8 kept their development images and evidence in
+`build/dev/phase9.1/` to `build/dev/phase9.8/` (described in ROADMAP.md, task by
+task), and the 0.2.0 release demonstration in `build/dev/release-0.2.0/`.
+
+All carry GRUB's BIOS and UEFI loaders, like the releases. Of the development
+images only Phase 9.8's has been booted on UEFI (2026-12-19). Rebuild one with
+`make iso ISO=<dir>/<name>.iso ISO_ROOT=<dir>/iso_root GRUB_CFG=<dir>/grub.cfg`.
 
 ## Prerequisites
 
@@ -65,6 +125,7 @@ Output, in `build/release/valkryie-<version>-x86_64/` (version from
 | `valkryie-<version>-x86_64.iso` | Bootable image (CD or USB): GRUB 2 for BIOS and, if available, UEFI |
 | `valkryie.elf` | The kernel, with debug symbols, for GDB against a running image |
 | `README.txt` | What the image is, requirements, how to boot it (`release/README.txt`) |
+| `RELEASE-NOTES.txt` | What is new, what was demonstrated, limitations and known issues (`release/RELEASE-NOTES.txt`, since 0.2.0; update it for each release) |
 | `LICENSE.txt` | MIT |
 | `BUILDINFO.txt` | Version, commit, uncommitted-changes flag, source date, boot firmware, tool versions |
 | `SHA256SUMS` | Checksums of the ISO and the kernel; `sha256sum -c SHA256SUMS` |
@@ -82,11 +143,14 @@ in it:
 /boot/initrd.tar          the initrd: initrd/ as a USTAR archive, since Phase 8.6
                           with the ELF programs in bin/
 /boot/grub/grub.cfg       boot/grub.cfg: "VALKRYIE OS", "VALKRYIE OS (text console)",
-                          and on UEFI "UEFI firmware settings"; after 0.1.0 also
-                          "VALKRYIE OS (ring 3 demo)" (Phase 8.4),
-                          "VALKRYIE OS (system call demo)" (Phase 8.5A),
-                          "VALKRYIE OS (user library demo)" (Phase 8.5B) and
-                          "VALKRYIE OS (ELF demo)" (Phase 8.6)
+                          and on UEFI "UEFI firmware settings"; since 0.2.0 also
+                          the demonstration entries "VALKRYIE OS (ring 3 demo)"
+                          (Phase 8.4), "(system call demo)" (8.5A), "(user library
+                          demo)" (8.5B), "(ELF demo)" (8.6), "(block device demo)"
+                          (9.1), "(ATA disk demo)" (9.2), "(storage I/O demo)"
+                          (9.3), "(FAT32 demo)" (9.4) and "(user file demo)" (9.6).
+                          The menu is hidden; the first entry, the desktop, boots
+                          at once (hold Shift or Esc for the menu)
 ```
 
 What `grub-mkrescue` adds, per GRUB platform installed: for `i386-pc`, GRUB's
@@ -120,11 +184,21 @@ What the build does for it:
 - **Recorded tools.** BUILDINFO.txt lists the versions of GCC, NASM,
   grub-mkrescue, xorriso and tar. Different versions give different bytes.
 
-**Not verified.** No two release builds have been compared yet (one 0.1.0
-build exists; xorriso reported that it used `SOURCE_DATE_EPOCH`). Possible
-sources of differences: the FAT timestamps inside `efi.img` (built by mtools)
-and GRUB's own image builder. To check: build twice from the same commit and
-compare the two `SHA256SUMS`.
+**Compared for 0.2.0 (2026-12-19).** Two builds of the same tree with the same
+`SOURCE_DATE_EPOCH`, 92 seconds apart: one into `build/release/`, the other into
+`build/dev/release-0.2.0/repro/`.
+- **Identical:** the kernel `valkryie.elf` and the initrd `/boot/initrd.tar`.
+  So every input this repository controls is reproducible.
+- **Different:** the ISO, in 7,425 bytes, all of them from `grub-mkrescue`.
+  - It names the image after the wall-clock time, not `SOURCE_DATE_EPOCH`: the file
+    `/.disk/<date-time>.uuid` and the GPT disk and partition GUIDs come from that time.
+  - The GRUB loaders it builds differ: `/efi/boot/bootx64.efi`,
+    `/System/Library/CoreServices/boot.efi` and the EFI system partition `/efi.img`,
+    whose FAT volume serial number is also new each time.
+- So a rebuild of a release gives the same kernel and initrd, but an ISO with its own
+  checksum. Making the ISO reproducible would need options passed to
+  `grub-mkrescue`/xorriso, and none are passed yet.
+- 0.1.0 was built only once, so it has not been compared.
 
 ## Booting a release image
 
@@ -132,6 +206,10 @@ compare the two `SHA256SUMS`.
 - **QEMU, UEFI:** `make run-uefi` from the source tree, or by hand with OVMF:
   `-drive if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd`
   `-drive if=pflash,format=raw,unit=1,file=<writable copy of OVMF_VARS_4M.fd>`.
+- **With a FAT32 disk,** so that files persist (0.2.0's storage features need
+  one): add
+  `-drive file=<copy of disks/valkryie-fat-disk.img>,format=raw,if=ide,index=0,media=disk -boot order=d`.
+  The image carries no disk; `make fat-disk` makes one.
 - **USB stick:** the ISO is hybrid, so `dd` writes a bootable stick. Real
   hardware is not a supported target (ARCHITECTURE.md, ROADMAP feature table);
   Secure Boot must be off.
@@ -144,3 +222,13 @@ compare the two `SHA256SUMS`.
 4. Boot the ISO with `make run` and `make run-uefi`; follow [DEMO.md](DEMO.md).
 5. Build again from the same commit and compare `SHA256SUMS`.
 6. Tag the commit `v<version>` (only when the maintainer asks; never pushed automatically).
+
+For 0.2.0:
+- Done:
+  - 1 (`make check-toolchain`: every tool found, `x86_64-efi` included).
+  - 3, with a fixed `SOURCE_DATE_EPOCH`.
+  - 4, as a scripted headless boot on BIOS and UEFI, not `make run`.
+  - 5: the kernel and initrd matched, the ISO did not (see *Reproducibility*).
+- Not done:
+  - 2, which the release brief excluded.
+  - 6, because no tag was asked for.

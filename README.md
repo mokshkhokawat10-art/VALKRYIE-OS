@@ -9,23 +9,25 @@ VALKRYIE is an operating system for x86_64, written from scratch in freestanding
 C++20 and NASM assembly. GRUB 2 boots it through Multiboot2 from BIOS or UEFI
 firmware; its own bootstrap switches from 32-bit protected mode to 64-bit long
 mode and runs a higher-half monolithic kernel. It boots to a graphical desktop
-with a terminal running its shell, a System Monitor and an About window, or to a
-full-screen text shell.
+with a terminal running its shell, a File Manager, an application launcher, a
+System Monitor, System Information, Settings and About, or to a full-screen text
+shell. Ring-3 programs run from `/bin` with arguments, redirection and pipes, and
+files persist on FAT32 disks.
 
 ## Status
 
-Version **0.1.0**, the result of a seven-day prototype sprint
-([docs/ROADMAP.md](docs/ROADMAP.md)), on branch `x86_64-migration`.
+Version **0.2.0**, released 2026-12-19 ([release notes](release/RELEASE-NOTES.txt),
+[docs/RELEASE.md](docs/RELEASE.md)), on branch `x86_64-migration`. It follows
+0.1.0, the result of a seven-day prototype sprint ([docs/ROADMAP.md](docs/ROADMAP.md)).
 
-Where the project stands on 2026-12-16. None of these states means "tested":
+Where the project stands on 2026-12-19. None of these states means "tested":
 
 | State | What it covers |
 |---|---|
-| **Implemented**: written, builds with zero warnings, committed | Day 1 to Phase 9.6 and the stabilization pass after it, except the tasks under "Not started" |
-| **Demonstrated in QEMU**: seen working, on BIOS only | The boot to the desktop with the shell and the System Monitor (0.1.0); ring 3, system calls, the user library, the ELF loader (8.4–8.6); RAM disks, ATA disks, storage I/O and partitions, FAT32 and its services, files from ring 3 (9.1–9.6); interactive user programs (9.7); five of the ten stabilization fixes, in part or whole |
-| **Implemented, not yet demonstrated** | **UEFI boot**; the VGA text console as a fallback when GRUB grants no framebuffer; most window operations of the desktop; the failure paths listed per phase in the roadmap's backlogs; real hardware. The boot tests and the full compile-only checks have not been run on the current kernel |
-| **Not started** | Roadmap tasks 1.8 (editor configuration), 2.8 and 4.7 (host unit tests), all P1; Phase 9.8 and later, which have no approved scope |
-| **Implemented and committed** | Phase 9.7, interactive user programs: all eight tasks |
+| **Implemented**: written, builds with zero warnings, committed | Day 1 to Phase 9.8 and the stabilization pass after 9.6, except the tasks under "Not started" |
+| **Demonstrated in QEMU**: seen working | The boot to the desktop with the shell and the System Monitor (0.1.0); ring 3, system calls, the user library, the ELF loader (8.4–8.6); RAM disks, ATA disks, storage I/O and partitions, FAT32 and its services, files from ring 3 (9.1–9.6); interactive user programs (9.7); directories, pipes, redirection and the four new desktop applications (9.8); five of the ten stabilization fixes, in part or whole. **UEFI boot** since 2026-12-19; everything else on BIOS. The 0.2.0 release image on BIOS and UEFI (below) |
+| **Implemented, not yet demonstrated** | The VGA text console as a fallback when GRUB grants no framebuffer; most window operations of the desktop; the failure paths listed per phase in the roadmap's backlogs; real hardware. The boot tests and the full compile-only checks have not been run on the current kernel |
+| **Not started** | Roadmap tasks 1.8 (editor configuration), 2.8 and 4.7 (host unit tests), all P1. Nothing is planned after Phase 9.8 |
 
 By stage:
 
@@ -50,11 +52,51 @@ By stage:
 | Phase 9.6: file system reliability (recursive removal stops at mount points, moving a missing path reports it, directory moves undone or stopped safely when the disk refuses a write) and user-space file access: system calls `open`, `read`, `write`, `close` and `stat`, file descriptors per process, closed when the process ends, and the user library's wrappers; demo behind `filedemo` | Implemented after 0.1.0; builds with zero warnings; committed 2026-12-15. **Demonstrated** 2026-12-15 in QEMU (BIOS) on copies of the FAT32 disk: 7 of 7 checks in each of two boots, the shell fixes, and directory moves with injected disk errors (below). Not run: the boot and compile-time test suites, UEFI. Design: [ARCHITECTURE.md §6, §8, §9](docs/ARCHITECTURE.md) |
 | Stabilization pass before Phase 9.7: FAT32 error handling, ramfs, file services, shell, outdated test expectations | Implemented 2026-12-16; builds with zero warnings. **Demonstrated in part** 2026-12-16 in one QEMU boot (BIOS) with injected disk errors (below). The updated boot tests have not been run; UEFI not demonstrated |
 | Phase 9.7: interactive user programs: the shell runs ELF programs from `/bin` or a disk by name, with arguments; programs read the keyboard, start, wait for and end other programs; Ctrl+C ends the program in the foreground; exit statuses are shown; system calls `spawn`, `wait`, `terminate` and `read_key`, keyboard input through `read`, the user library's wrappers; six programs (`args`, `guess`, `keys`, `spin`, `launcher`, `spawntest`) | Implemented 2026-12-16, after 0.1.0; builds with zero warnings; **committed 2026-12-17**. **Demonstrated** 2026-12-16 in QEMU (BIOS) in the text console and on the desktop (below). Not run: the boot and compile-time test suites, UEFI. Design: [ARCHITECTURE.md §6, §7, §9](docs/ARCHITECTURE.md) |
+| Phase 9.8: a current directory per process; system calls 14–21 (directories, `rename`, `pipe`, `set_stream`); pipes and standard streams; the shell's `<`, `>`, `>>` and `\|`; `seq`, `wc`, `grep`, `upper`, `head`, `ticker`, `fstest`, `pipetest`; File Manager, Applications, System Information, Settings | Implemented 2026-12-18 to 2026-12-19; builds with zero warnings; committed (`56f5b7d`, `8f49343`). **Demonstrated** 2026-12-19 in QEMU on BIOS and **UEFI**, with a FAT32 file kept across BIOS and UEFI boots (the ROADMAP's 9.8 section). No test suite run |
+| Release image 0.2.0 | Generated 2026-12-19 with `make release REQUIRE_UEFI=1`, for BIOS and UEFI. **Demonstrated** the same day in QEMU: BIOS, UEFI and BIOS boots on one copy of the FAT32 disk, 37 of 37 checks, and a boot driven by mouse alone (below). No test suite run; never on real hardware |
 
-"Not run" and "not verified" are literal: the boot test suite (`make test`), a
-UEFI boot and the systematic checks of Days 3–8 are in the verification backlog
-in [docs/ROADMAP.md](docs/ROADMAP.md). "Exercised" means the path was seen
-working in QEMU, not that it was tested systematically. Expect bugs.
+"Not run" and "not verified" are literal: the boot test suite (`make test`) and
+the systematic checks of Days 3–8 are in the verification backlog in
+[docs/ROADMAP.md](docs/ROADMAP.md). "Exercised" means the path was seen working in
+QEMU, not that it was tested systematically. Expect bugs.
+
+### Release 0.2.0
+
+`make release REQUIRE_UEFI=1 SOURCE_DATE_EPOCH=1797701883`, from the commit
+`release: VALKRYIE OS 0.2.0`, produced in the local build directory (`build/` is
+not in git, and nothing has been uploaded):
+
+```
+build/release/valkryie-0.2.0-x86_64/
+├── valkryie-0.2.0-x86_64.iso   18,253,824 bytes, BIOS + UEFI
+├── valkryie.elf                kernel with debug symbols
+├── README.txt  RELEASE-NOTES.txt  LICENSE.txt  BUILDINFO.txt
+└── SHA256SUMS                  checksums of the ISO and the kernel
+```
+
+Boot it with a copy of the FAT32 development disk (`make fat-disk`), so that files
+persist:
+
+```bash
+cp disks/valkryie-fat-disk.img /tmp/disk.img
+qemu-system-x86_64 -m 256M -serial stdio \
+    -cdrom build/release/valkryie-0.2.0-x86_64/valkryie-0.2.0-x86_64.iso \
+    -drive file=/tmp/disk.img,format=raw,if=ide,index=0,media=disk -boot order=d
+```
+
+On 2026-12-19 the image booted headless in QEMU, driven by a script.
+- **BIOS:** directory and file work on `/mnt/ata0p1`, redirection and pipes, the
+  ring-3 self-checks `fstest` and `pipetest`, and every desktop application: the
+  File Manager made a folder and a file, and Applications started `/bin/seq 3`.
+- **UEFI:** the same files were read and extended.
+- **BIOS again:** everything read back.
+- 37 of 37 checks passed. A fourth boot drove the desktop by mouse alone.
+
+The kernel and the initrd are reproducible from the same sources and
+`SOURCE_DATE_EPOCH`, but the ISO is not: `grub-mkrescue` adds the wall-clock time
+and random serial numbers. What was released and how it was checked:
+[docs/RELEASE.md](docs/RELEASE.md). What changed:
+[release/RELEASE-NOTES.txt](release/RELEASE-NOTES.txt) and [CHANGELOG.md](CHANGELOG.md).
 
 ### Release 0.1.0
 
@@ -766,11 +808,11 @@ Evidence: [docs/ROADMAP.md](docs/ROADMAP.md), task 9.1.
 | Memory | Bitmap frame allocator (RAM below 4 GiB), kernel page tables with a 4 GiB direct map and per-section permissions (NX, W^X), kernel heap |
 | Threads | Kernel threads, preemptive round-robin scheduler (10 ms), sleeping, wait queues with timeouts |
 | Drivers | Serial COM1 (kernel log), VGA text, linear framebuffer, PS/2 keyboard and mouse, CMOS RTC, reboot and power off, ATA/IDE disks (polled PIO, LBA28; Phase 9.2) |
-| Files | VFS with an in-memory filesystem, filled at boot from an initrd (USTAR); mount points, and FAT32 volumes on disk partitions mounted on `/mnt/<device>` at boot (Phase 9.4); metadata, rename and move, read-only mount policies and attributes, a sector cache (Phase 9.5); system calls on files and descriptors per process for ring-3 programs (Phase 9.6) |
+| Files | VFS with an in-memory filesystem, filled at boot from an initrd (USTAR); mount points, and FAT32 volumes on disk partitions mounted on `/mnt/<device>` at boot (Phase 9.4); metadata, rename and move, read-only mount policies and attributes, a sector cache (Phase 9.5); system calls on files and descriptors per process for ring-3 programs (Phase 9.6); a current directory per process, directory calls, pipes, standard input and output per process (Phase 9.8) |
 | Storage | Block device interface with checked sector requests, a device registry, RAM disks, volumes for future disk file systems (Phase 9.1); ATA/IDE disks as block devices `ata0`…, found at boot (Phase 9.2); a storage I/O manager (multi-sector and byte-range transfers, a lock per disk) and MBR primary partitions as block devices `ata0p1`… (Phase 9.3); FAT32 on a partition or a whole disk: 8.3 and long names, subdirectories, files over many clusters, create, read, write, append, truncate, remove, mount and unmount, read-only mounts (Phase 9.4); timestamps and attributes, rename and move, a bounded sector cache (Phase 9.5) |
-| Shell | Line editing and history; `help`, `clear`, `echo`, `version`, `meminfo`, `uptime`, `date`, `cpuinfo`, `ps`, `programs`, `run [-b]`, `kill`, `sleep`, `ls`, `cat`, `pwd`, `cd`, `mkdir`, `touch`, `write`, `rm [-r]`, `truncate`, `mv`, `stat`, `attrib`, `rmdir`, `mkdir -p`, `ls -l`, `mount`, `umount`, `df`, `sync`, `lsblk`, `readsec`, `disks`, `partitions`, `diskinfo`, `readsector`, `reboot`, `shutdown` |
-| Programs | Static ELF64 executables in ring 3 (Phase 8.6), each a process with its own address space; started from the shell by name with arguments, or by other programs; keyboard input, Ctrl+C, background programs, exit statuses (Phase 9.7); 14 system calls and a C++ library |
-| Desktop | Double-buffered compositor with dirty rectangles; window manager (move, resize, minimize, maximize, close, focus, Alt+Tab); wallpaper, icons, taskbar with clock and CPU/RAM use, start menu; resizable terminal window with a blinking cursor; System Monitor and About applications |
+| Shell | Line editing and history; redirection `<`, `>`, `>>` and pipelines of up to four commands with `\|` (Phase 9.8); `help`, `clear`, `echo`, `version`, `meminfo`, `uptime`, `date`, `cpuinfo`, `ps`, `programs`, `run [-b]`, `kill`, `sleep`, `ls`, `cat`, `pwd`, `cd`, `mkdir`, `touch`, `write`, `rm [-r]`, `truncate`, `mv`, `stat`, `attrib`, `rmdir`, `mkdir -p`, `ls -l`, `mount`, `umount`, `df`, `sync`, `lsblk`, `readsec`, `disks`, `partitions`, `diskinfo`, `readsector`, `reboot`, `shutdown` |
+| Programs | Static ELF64 executables in ring 3 (Phase 8.6), each a process with its own address space; started from the shell by name with arguments, or by other programs; keyboard input, Ctrl+C, background programs, exit statuses (Phase 9.7); pipes and redirection, `seq`, `wc`, `grep`, `upper`, `head`, `ticker` among the 21 programs in `/bin` (Phase 9.8); 22 system calls and a C++ library |
+| Desktop | Double-buffered compositor with dirty rectangles; window manager (move, resize, minimize, maximize, close, focus, Alt+Tab); wallpaper, icons, taskbar with clock and CPU/RAM use, start menu; resizable terminal window with a blinking cursor; File Manager, Applications (a launcher), System Monitor, System Information, Settings (four wallpapers, restart, shut down) and About |
 
 The shell and the desktop applications use only a system service API
 (`include/sys/`) shaped like system calls, though they still run in ring 0
@@ -812,7 +854,7 @@ make check-toolchain
 | `make` | `build/valkryie.elf`, the kernel, with the ring-3 applications embedded, and the ELF programs `build/user/programs/<name>.elf` |
 | `make user` | Only the ring-3 applications: `build/user/bin/<name>.bin` (and `.elf`, `.map`), and the ELF programs |
 | `make iso` | `build/valkryie.iso`: BIOS, plus UEFI if GRUB's `x86_64-efi` platform is installed |
-| `make release` | `build/release/valkryie-0.1.0-x86_64/`: the ISO, kernel symbols, README, BUILDINFO, SHA256SUMS ([docs/RELEASE.md](docs/RELEASE.md)) |
+| `make release` | `build/release/valkryie-<version>-x86_64/` (now `valkryie-0.2.0-x86_64/`): the ISO, kernel symbols, README, release notes, BUILDINFO, SHA256SUMS; other versions' directories are left alone ([docs/RELEASE.md](docs/RELEASE.md)) |
 | `make disk` | `disks/valkryie-dev-disk.img`: a 32 MiB raw development disk for the ATA driver (Phase 9.2), created only if it does not exist; ignored by Git and kept by `make clean` |
 | `make part-disk` | `disks/valkryie-part-disk.img`: a 64 MiB raw development disk with an MBR partition table (Phase 9.3), created only if it does not exist; ignored by Git and kept by `make clean` |
 | `make fat-disk` | `disks/valkryie-fat-disk.img`: a 128 MiB raw development disk with two FAT32 partitions formatted and filled by mtools (Phase 9.4, `scripts/make-fat-disk.sh`), created only if it does not exist; ignored by Git and kept by `make clean` |
@@ -833,13 +875,18 @@ make debug      # paused, with a GDB stub on :1234
 ```
 
 Or boot a release image directly:
-`qemu-system-x86_64 -m 256M -serial stdio -cdrom valkryie-0.1.0-x86_64.iso`.
+`qemu-system-x86_64 -m 256M -serial stdio -cdrom valkryie-0.2.0-x86_64.iso`, with a
+disk as in [Release 0.2.0](#release-020) for files that persist.
 
 The GRUB menu is hidden; hold Shift or Esc while GRUB starts for **"VALKRYIE OS
 (text console)"**, which skips the desktop. On the desktop, Ctrl+Esc opens the start
-menu, Alt+Tab switches windows and Alt+F4 closes an application window; in the
-shell, `help` lists the commands, `run monitor` opens the System Monitor and `programs`
-lists the programs you can start by name. A guided tour: [docs/DEMO.md](docs/DEMO.md).
+menu (Terminal, File Manager, Applications, System Monitor, System Information,
+Settings, About), the desktop icons start the same, Alt+Tab switches windows and
+Alt+F4 closes an application window. In the shell, `help` lists the commands,
+`run filemanager` (or `monitor`, `apps`, `systeminfo`, `settings`, `about`) opens an
+application, and `programs` lists the programs you can start by name; `seq 20 | grep
+1 | wc` and `seq 5 > numbers.txt` show pipes and redirection. A guided tour:
+[docs/DEMO.md](docs/DEMO.md).
 
 With `make run-disk` the shell's `lsblk` and `readsec` reach the development
 disk. The menu entry **"VALKRYIE OS (ATA disk demo)"** runs the Phase 9.2
@@ -866,38 +913,46 @@ a few files of their own on `/mnt/ata0p1`.
 
 ## Limitations
 
-- **Lightly exercised:** Days 3–7 have booted on BIOS as release 0.1.0 (desktop,
-  shell, System Monitor); UEFI boot, the boot test suite and the other features are
-  not verified. Of Phase 8, only the ring 3 (8.4), system call (8.5A),
-  user library (8.5B) and ELF loader (8.6) demonstration paths have been
-  exercised, and of Phase 9 the block device (9.1), ATA disk (9.2),
-  storage I/O and partition (9.3), FAT32 (9.4) and user file (9.6)
-  demonstrations, shell sessions of the FAT32 services (9.5, 9.6, the
-  stabilization pass) and those of the user programs (9.7) (see Status).
-- Seen in the Phase 8 demonstrations, not fixed: log lines from
-  two threads can interleave in the middle of a line, and the shell redraws its
-  input line and output at its first prompt's row, over messages printed after
-  that prompt, which then vanish from the terminal window (the serial log keeps
-  them).
+- **Lightly exercised.** Nothing has been tested systematically; each feature has
+  only been seen working in demonstration sessions (see Status). The boot test
+  suite has not been run since X.1.
+  - Days 3–7 booted on BIOS as release 0.1.0 (desktop, shell, System Monitor).
+  - Of Phase 8, the ring 3 (8.4), system call (8.5A), user library (8.5B) and ELF
+    loader (8.6) demonstrations.
+  - Of Phase 9: the block device (9.1), ATA disk (9.2), storage I/O and partition
+    (9.3), FAT32 (9.4) and user file (9.6) demonstrations; shell sessions of the
+    FAT32 services (9.5, 9.6, the stabilization pass) and of the user programs
+    (9.7); the 9.8 sessions on BIOS and UEFI; and the 0.2.0 release image on BIOS
+    and UEFI.
+- Seen in the Phase 8 demonstrations: log lines from two threads can interleave in
+  the middle of a line. In the same demonstrations the shell redrew its input line
+  and output at its first prompt's row, over messages printed after that prompt.
+  Since 9.8, output that arrives while a line is typed is printed above the line,
+  but whether that also cures this case has not been checked.
 - The shell and the desktop applications run in **ring 0** as kernel threads, each
   in a kernel process of its own. The programs in `/bin` run in ring 3.
-- User programs (Phase 9.7):
-  - No pipes, redirection or inherited files: programs interact through
-    arguments, exit codes and files.
+- User programs (Phases 9.7, 9.8):
+  - Pipes and redirection exist since 9.8. Only the first program of a pipeline gets
+    the keyboard, and a background program that reads it is told "not in the
+    foreground". A child inherits only its current directory and its standard input
+    and output; other descriptors are neither inherited nor shared.
   - No signals: a program cannot catch Ctrl+C or clean up before it ends.
   - No job control: a program cannot move between foreground and background.
   - A program that ends by itself, or through `kill`, leaves those it started
     running; Ctrl+C ends them with it.
-  - What a background program prints can land in the line being typed.
   - At most 15 arguments and 2 KiB of text; 56 processes before programs are refused.
     One thread per program, no heap, no environment. No user accounts: any program
     may run any file.
   - Only the kernel's shell has `kill` for every program; a program can end only
     its own children. Flat 8.5B applications have no arguments.
-- File system calls (Phase 9.6): paths must be absolute (a program has no
-  current directory); at most 4096 bytes per `read` or `write`; no seek, no
-  directory listing, and no call that removes, renames or creates a directory.
-  Descriptors are not inherited or shared between processes.
+  - 16 pipes of 4 KiB in all; no `dup`, no non-blocking pipes.
+- File system calls (Phases 9.6, 9.8): at most 4096 bytes per `read` or `write`, no
+  seek, and paths of at most 255 characters. Relative paths resolve against the
+  caller's current directory. `rename` works within one file system only (−25
+  otherwise).
+- Desktop applications (Phase 9.8): programs started from Applications run in the
+  background, and their output goes to the terminal. One File Manager at a time.
+  The wallpaper choice is not saved.
 - The ELF loader takes static ET_EXEC executables only: no position-independent
   executables, dynamic linking, shared libraries or thread-local storage; a
   fixed 64 KiB stack; files up to 4 MiB, read whole into memory first.
@@ -956,14 +1011,16 @@ a few files of their own on `/mnt/ata0p1`.
   - If the disk refuses a write and also its undoing, a file can keep clusters
     beyond its size. Its next write uses them, but after a remount the file
     counts as corrupt (see the cluster chain rule above).
-  - 16 open files per process (Phase 9.6). The current directory is still one
-    for the kernel's services, the shell's.
+  - 16 open files per process (Phase 9.6). Since 9.8 each process has its own
+    current directory.
 - RAM and framebuffers above 4 GiB are not used; the kernel is fixed at 1 MiB
   physical. UEFI runtime services are not used (power off uses QEMU's ports).
 - The terminal window can be resized but not closed, and does not re-wrap lines
   when resized. The desktop runs at the resolution GRUB sets.
-- Release builds aim to be reproducible (`SOURCE_DATE_EPOCH`); that has not been
-  verified.
+- Release builds are partly reproducible: two 0.2.0 builds from the same sources
+  and `SOURCE_DATE_EPOCH` gave the same kernel and initrd but different ISO bytes,
+  because `grub-mkrescue` uses the wall-clock time and random serial numbers
+  ([docs/RELEASE.md](docs/RELEASE.md)).
 
 ## Repository structure
 
@@ -980,7 +1037,8 @@ VALKRYIE/
 ├── filesystem/      VFS (mount points), ramfs, initrd, volumes, the mount layer,
 │                    fat32/ (the FAT32 driver)
 ├── gui/             surfaces, display, window manager, desktop, terminal window
-├── userspace/       shell, System Monitor, About (system service API only);
+├── userspace/       shell, File Manager, Applications, System Monitor, System
+│                    Information, Settings, About (system service API only);
 │                    ring3/ (8.5A demo programs), lib/ (ring-3 user-space library),
 │                    apps/ (ring-3 C++ applications), programs/ (ELF executables
 │                    for the initrd's /bin)
@@ -991,7 +1049,7 @@ VALKRYIE/
 ├── initrd/          files packed into the initrd (plus bin/, built)
 ├── disks/           development disk images (`make disk`, `make part-disk`,
 │                    `make fat-disk`; not in Git)
-├── release/         files copied into release builds
+├── release/         files copied into release builds (README.txt, RELEASE-NOTES.txt)
 ├── linker/          kernel.ld, user.ld (ring-3 applications), user_elf.ld (ELF
 │                    executables)
 ├── scripts/         build-toolchain.sh, release.sh, check-user-headers.sh,
@@ -1015,10 +1073,10 @@ VALKRYIE/
 
 ## Future objectives
 
-None of these has been started: the shell and the desktop applications in ring 3, more
-system calls (directories, a current directory), storage beyond today's FAT32 (a file
-system check, a block cache; AHCI and VirtIO drivers after PCI enumeration), APIC
-and SMP, and eventually networking.
+Nothing is planned after 0.2.0 (Phase 9.8). Possible directions, none started: the
+shell and the desktop applications in ring 3, signals and job control, storage beyond
+today's FAT32 (a file system check, a block cache; AHCI and VirtIO drivers after PCI
+enumeration), APIC and SMP, and eventually networking.
 
 ## License
 

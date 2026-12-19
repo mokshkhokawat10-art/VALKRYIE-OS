@@ -9,7 +9,8 @@
 #                                  x86_64-efi platform is installed)
 #   valkryie.elf                   the kernel with its symbols, for debugging
 #   README.txt, LICENSE.txt        what the image is, how to boot it
-#   BUILDINFO.txt                  version, commit, timestamps, tool versions
+#   RELEASE-NOTES.txt              what changed, limitations (release/, since 0.2.0)
+#   BUILDINFO.txt                 version, commit, timestamps, tool versions
 #   SHA256SUMS                     checksums of the image and the kernel
 #
 # Reproducibility: every timestamp comes from SOURCE_DATE_EPOCH (default: the
@@ -73,6 +74,7 @@ mkdir -p "$out"
 cp "$work/valkryie.iso" "$out/$name.iso"
 cp "$work/valkryie.elf" "$out/valkryie.elf"
 cp release/README.txt "$out/README.txt"
+cp release/RELEASE-NOTES.txt "$out/RELEASE-NOTES.txt"
 cp LICENSE "$out/LICENSE.txt"
 
 first_line() { "$@" 2>&1 < /dev/null | head -n 1 || true; }
@@ -97,4 +99,4 @@ touch -d "@$SOURCE_DATE_EPOCH" "$out"/*
 touch -d "@$SOURCE_DATE_EPOCH" "$out/SHA256SUMS"
 
 echo "release: $out"
-echo "release:   $name.iso ($firmware), valkryie.elf, README.txt, LICENSE.txt, BUILDINFO.txt, SHA256SUMS"
+echo "release:   $name.iso ($firmware), valkryie.elf, README.txt, RELEASE-NOTES.txt, LICENSE.txt, BUILDINFO.txt, SHA256SUMS"

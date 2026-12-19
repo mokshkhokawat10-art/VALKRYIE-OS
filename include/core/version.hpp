@@ -8,6 +8,6 @@
 namespace valk::core {
 
 inline constexpr lib::StringView kOsName = "VALKRYIE OS";
-inline constexpr lib::StringView kOsVersion = "0.1.0";
+inline constexpr lib::StringView kOsVersion = "0.2.0";
 
 }  // namespace valk::core
