@@ -138,9 +138,10 @@ int64_t spawn(const Arguments& args) {
     if (length > kMaxPathLength) {
         return kErrorNameTooLong;
     }
-    if (length == 0 || request->m_path[0] != '/') {
-        return kErrorInvalidArgument;  // there is nothing it could be relative to
+    if (length == 0) {
+        return kErrorInvalidArgument;
     }
+    // A relative path starts at the caller's current directory (ROADMAP 9.8).
     if (const int64_t error = take_arguments(args[1], count, *request); error != 0) {
         return error;
     }

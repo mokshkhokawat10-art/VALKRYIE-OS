@@ -33,8 +33,13 @@ enum class Color : uint8_t {
     kWhite,
 };
 
-// Writes `text` to the console and to serial. '\n' starts a new row.
+// Writes `text` to the calling process's standard output (sys/fs.hpp): the
+// console and serial, unless it was redirected. '\n' starts a new row.
 void write(lib::StringView text);
+
+// Writes `text` to the console and serial whatever the standard output is: for
+// error messages, which a redirection should not hide (ROADMAP 9.8).
+void write_console(lib::StringView text);
 
 // Colours of the text written next (screen only).
 void set_color(Color foreground, Color background = Color::kBlack);
@@ -69,6 +74,9 @@ class PrintBuffer {
 public:
     static constexpr size_t kCapacity = 128;
 
+    // `console`: to write_console() instead of write().
+    constexpr explicit PrintBuffer(bool console = false) : m_console(console) {}
+
     void operator()(lib::StringView text) {
         for (size_t i = 0; i < text.size(); ++i) {
             if (m_size == kCapacity) {
@@ -80,7 +88,11 @@ public:
 
     void flush() {
         if (m_size != 0) {
-            write(lib::StringView{m_data, m_size});
+            if (m_console) {
+                write_console(lib::StringView{m_data, m_size});
+            } else {
+                write(lib::StringView{m_data, m_size});
+            }
             m_size = 0;
         }
     }
@@ -88,6 +100,7 @@ public:
 private:
     char m_data[kCapacity] = {};
     size_t m_size = 0;
+    bool m_console = false;
 };
 
 }  // namespace detail
@@ -96,6 +109,19 @@ private:
 template <typename... Args>
 void print(lib::FormatString<Args...> format, const Args&... args) {
     detail::PrintBuffer out;
+    if constexpr (sizeof...(Args) == 0) {
+        lib::format_to(out, format.view(), {});
+    } else {
+        const lib::FormatArg packed[] = {lib::make_format_arg(args)...};
+        lib::format_to(out, format.view(), packed);
+    }
+    out.flush();
+}
+
+// The same, then write_console(): error messages (ROADMAP 9.8).
+template <typename... Args>
+void print_console(lib::FormatString<Args...> format, const Args&... args) {
+    detail::PrintBuffer out{true};
     if constexpr (sizeof...(Args) == 0) {
         lib::format_to(out, format.view(), {});
     } else {

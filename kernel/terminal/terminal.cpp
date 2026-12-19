@@ -27,6 +27,7 @@ void Terminal::begin_line(lib::StringView text) {
     prompt();
     m_for_program = false;
     m_end_of_input = false;
+    m_hidden = false;
     m_editing = true;
 }
 
@@ -37,13 +38,61 @@ void Terminal::begin_input() {
     prompt();  // an empty one: only notes where the line starts
     m_for_program = true;
     m_end_of_input = false;
+    m_hidden = false;
     m_editing = true;
+}
+
+void Terminal::hide() {
+    const size_t columns = m_console->columns();
+    const size_t rows = m_console->rows();
+    if (!m_editing || m_hidden || columns == 0 || rows == 0) {
+        return;
+    }
+    const size_t line_cell = m_start_row * columns + m_start_column;
+    const size_t first = line_cell >= m_prompt_size ? line_cell - m_prompt_size : 0;
+    size_t last = line_cell + m_line.size();  // one past the line's end
+    // Not the screen's last cell: a character there would scroll the screen.
+    if (last > rows * columns - 1) {
+        last = rows * columns - 1;
+    }
+    static_cast<void>(m_console->set_cursor(first / columns, first % columns));
+    for (size_t left = last > first ? last - first : 0; left > 0;) {
+        const size_t count = left < kSpaces.size() ? left : kSpaces.size();
+        m_console->write(kSpaces.substr(0, count));
+        left -= count;
+    }
+    static_cast<void>(m_console->set_cursor(first / columns, first % columns));
+    if (first % columns != 0) {
+        m_console->write("\n");  // after a program's own prompt: the output below it
+    }
+    m_hidden = true;
+}
+
+void Terminal::show() {
+    if (!m_editing || !m_hidden) {
+        return;
+    }
+    m_hidden = false;
+    if (m_console->cursor_column() != 0) {
+        m_console->write("\n");
+    }
+    prompt();
+    m_console->write(m_line.text());
+    follow_scroll(m_line.size());
+    place_cursor(m_line.cursor());
+}
+
+void Terminal::abandon() {
+    m_editing = false;
+    m_hidden = false;
+    m_line.clear();
 }
 
 bool Terminal::handle_key(const KeyEvent& event) {
     if (!m_editing || !event.m_pressed) {
         return false;
     }
+    show();  // output came after the line's last key: the line below it again
     if (event.has(drivers::kModifierCtrl)) {
         return event.m_key == Key::kCharacter && handle_control(event.m_character);
     }
@@ -171,6 +220,10 @@ void Terminal::redraw_screen() {
 
 void Terminal::screen_resized() {
     if (!m_editing) {
+        return;
+    }
+    if (m_hidden) {
+        show();
         return;
     }
     // The screen kept the rows up to the cursor's and cleared the ones below,

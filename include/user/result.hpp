@@ -40,6 +40,11 @@ enum class Error : int64_t {
     kNotExecutable = syscall::kErrorNotExecutable,        // -19
     kTooManyProcesses = syscall::kErrorTooManyProcesses,  // -20
     kNotForeground = syscall::kErrorNotForeground,        // -21
+    // Directories and pipes (ROADMAP 9.8).
+    kBrokenPipe = syscall::kErrorBrokenPipe,    // -22
+    kExists = syscall::kErrorExists,            // -23
+    kNotEmpty = syscall::kErrorNotEmpty,        // -24
+    kCrossDevice = syscall::kErrorCrossDevice,  // -25
     // The library's own: the kernel's answer is not of the form the call
     // promises, so kernel and library disagree about the ABI.
     kBadResult = -4096,
@@ -94,6 +99,14 @@ enum class Error : int64_t {
         return "too many processes";
     case Error::kNotForeground:
         return "not in the foreground";
+    case Error::kBrokenPipe:
+        return "broken pipe";
+    case Error::kExists:
+        return "already exists";
+    case Error::kNotEmpty:
+        return "directory not empty";
+    case Error::kCrossDevice:
+        return "cannot move between file systems";
     case Error::kBadResult:
         return "unexpected result";
     }

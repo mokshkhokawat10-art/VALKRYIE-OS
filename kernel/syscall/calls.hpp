@@ -6,6 +6,7 @@
 
 #include <stdint.h>
 
+#include "lib/string_view.hpp"
 #include "sys/types.hpp"
 #include "syscall/abi.hpp"
 
@@ -28,6 +29,25 @@ using Arguments = uint64_t[kMaxArguments];
 [[nodiscard]] int64_t stat(const Arguments& args);
 // write() to a descriptor other than the console's.
 [[nodiscard]] int64_t write_file(const Arguments& args);
+// write() to kChannelConsole while the standard output is a file or a pipe, and
+// read() from kChannelInput while the standard input is (ROADMAP 9.8).
+[[nodiscard]] int64_t write_stream(const Arguments& args);
+[[nodiscard]] int64_t read_stream(const Arguments& args);
+
+// Directories, pipes and streams (ROADMAP 9.8, directory_calls.cpp).
+[[nodiscard]] int64_t change_directory(const Arguments& args);
+[[nodiscard]] int64_t current_directory(const Arguments& args);
+[[nodiscard]] int64_t read_directory(const Arguments& args);
+[[nodiscard]] int64_t make_directory(const Arguments& args);
+[[nodiscard]] int64_t remove(const Arguments& args);
+[[nodiscard]] int64_t rename(const Arguments& args);
+[[nodiscard]] int64_t pipe(const Arguments& args);
+[[nodiscard]] int64_t set_stream(const Arguments& args);
+
+// The caller's path at `address`, NUL-terminated, copied into `buffer`: 0, or the
+// error for a bad address, an empty path or one that is too long (file_calls.cpp).
+[[nodiscard]] int64_t copy_path(uint64_t address, char (&buffer)[kMaxPathLength + 1],
+                                lib::StringView& out);
 
 // Programs (ROADMAP 9.7, process_calls.cpp).
 [[nodiscard]] int64_t spawn(const Arguments& args);

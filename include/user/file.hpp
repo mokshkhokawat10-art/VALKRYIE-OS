@@ -10,13 +10,21 @@
 //     ... ulib::write(file.value(), "a line\n") ...
 //     ... ulib::close(file.value()) ...
 //
-// Paths are NUL-terminated and absolute. A descriptor belongs to the process;
-// each open() gives one of its own, with its own position, which read() and
-// write() move. The process's end closes what it left open.
+// Paths are NUL-terminated, absolute or relative to the current directory
+// (ROADMAP 9.8). A descriptor belongs to the process; each open() gives one of
+// its own, with its own position, which read() and write() move. The process's
+// end closes what it left open.
+//
+// ROADMAP 9.8 adds directories (change_directory(), current_directory(),
+// read_directory(), make_directory(), remove(), rename()), pipes (pipe()) and
+// the standard streams (set_stream()): what a program reads with read_line()
+// and prints with print() can be a file or a pipe, as its parent chose, and a
+// program can choose them for the children it starts.
 
 #include <stddef.h>
 #include <stdint.h>
 
+#include "lib/span.hpp"
 #include "lib/string_view.hpp"
 #include "syscall/abi.hpp"
 #include "user/result.hpp"
@@ -85,5 +93,53 @@ struct FileInfo {
 
 // stat(path): the file or directory at `path`.
 [[nodiscard]] Result<FileInfo> stat(const char* path);
+
+// ---- ROADMAP 9.8 -----------------------------------------------------------------
+
+// change_directory(path): the directory relative paths start from, in this
+// process and the programs it starts from now on.
+[[nodiscard]] Result<Done> change_directory(const char* path);
+
+// current_directory(buffer): the current directory, absolute, NUL-terminated in
+// `buffer`; its length. kNameTooLong if `buffer` is too small (256 bytes suffice).
+[[nodiscard]] Result<size_t> current_directory(lib::Span<char> buffer);
+
+// One entry of a directory.
+struct DirEntry {
+    char m_name[syscall::kMaxNameLength + 1] = {};
+    uint64_t m_size = 0;  // bytes of a file, entries of a directory
+    bool m_directory = false;
+
+    [[nodiscard]] constexpr lib::StringView name() const { return lib::StringView{m_name}; }
+};
+
+// read_directory(descriptor, index, entry): entry `index` (0 first) of the
+// directory open on `descriptor` (open(path, kOpenRead)). True with `entry`
+// filled, false past the last one.
+[[nodiscard]] Result<bool> read_directory(FileDescriptor descriptor, uint64_t index,
+                                          DirEntry& entry);
+
+// make_directory(path), remove(path) (a file or an empty directory),
+// rename(from, to): as the shell's mkdir, rm and mv.
+[[nodiscard]] Result<Done> make_directory(const char* path);
+[[nodiscard]] Result<Done> remove(const char* path);
+[[nodiscard]] Result<Done> rename(const char* from, const char* to);
+
+// pipe(): a new pipe, as two descriptors of this process.
+struct Pipe {
+    FileDescriptor m_read = 0;
+    FileDescriptor m_write = 0;
+};
+[[nodiscard]] Result<Pipe> pipe();
+
+// set_stream(stream, descriptor): this process's standard input or output from
+// now on, and that of the programs it starts: the open `descriptor`, or with
+// kDefaultStream the keyboard or the console again.
+enum class StandardStream : uint64_t {
+    kInput = syscall::kStreamInput,
+    kOutput = syscall::kStreamOutput,
+};
+inline constexpr FileDescriptor kDefaultStream = 0;
+[[nodiscard]] Result<Done> set_stream(StandardStream stream, FileDescriptor descriptor);
 
 }  // namespace valk::ulib

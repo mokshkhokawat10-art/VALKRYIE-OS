@@ -1,5 +1,6 @@
-// The file services of include/sys/fs.hpp (ROADMAP 5.1, 5.5, 9.4-9.6):
-// handles, the current directory, mounts, metadata, rename and sync over the
+// The file services of include/sys/fs.hpp (ROADMAP 5.1, 5.5, 9.4-9.6, 9.8):
+// handles, pipes, standard streams, the current directory of each process,
+// mounts, metadata, rename and sync over the
 // VFS. Writes are checked against the VFS's access rules (fs/access.hpp) when
 // a handle is opened for writing, so a read-only mount or file refuses the
 // open itself. A handle belongs to the process whose thread opened it
@@ -15,6 +16,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "arch/x86/cpu.hpp"
+#include "directories.hpp"
 #include "drivers/rtc.hpp"
 #include "fs/access.hpp"
 #include "fs/filesystem.hpp"
@@ -25,11 +28,15 @@
 #include "fs/vfs.hpp"
 #include "fs_status.hpp"
 #include "open_files.hpp"
+#include "pipes.hpp"
+#include "sys/console.hpp"
 #include "sys/fs.hpp"
 
 namespace valk::sys {
 
 namespace open_files = services::open_files;
+namespace directories = services::directories;
+namespace pipes = services::pipes;
 using open_files::OpenFile;
 
 namespace {
@@ -42,15 +49,12 @@ static_assert(kAttrReadOnly == fs::kAttributeReadOnly && kAttrHidden == fs::kAtt
 
 constexpr uint32_t kKnownFlags = kOpenRead | kOpenWrite | kOpenCreate | kOpenTruncate | kOpenAppend;
 
-// The current directory, the kernel's services' (the shell's): always
-// normalized. Ring-3 programs have none.
-constinit char current[kMaxPath + 1] = "/";
-constinit size_t current_length = 1;
-
 // The last path resolved, normalized; the second one of a two-path call.
 // Used under the VFS lock only.
 constinit char resolved[kMaxPath + 1] = {};
 constinit char resolved_target[kMaxPath + 1] = {};
+// holds_current(): the directory of one process at a time.
+constinit char somewhere[kMaxPath + 1] = {};
 
 [[nodiscard]] Status from_fs(fs::Status status) {
     switch (status) {
@@ -104,7 +108,7 @@ constinit char resolved_target[kMaxPath + 1] = {};
 [[nodiscard]] Status resolve_into(lib::StringView path, char (&buffer)[kMaxPath + 1],
                                   lib::StringView& out) {
     size_t length = 0;
-    switch (fs::normalize(lib::StringView{current, current_length}, path, buffer, length)) {
+    switch (fs::normalize(directories::current(), path, buffer, length)) {
     case fs::PathStatus::kOk:
         out = lib::StringView{buffer, length};
         return Status::kOk;
@@ -172,14 +176,10 @@ constinit char resolved_target[kMaxPath + 1] = {};
     return type == fs::NodeType::kDirectory ? FileType::kDirectory : FileType::kFile;
 }
 
-// Whether the normalized `path` is the current directory or above it: as text,
+// Whether the normalized `path` is the directory `here` or above it: as text,
 // then as nodes, because FAT32 names ignore case and have short aliases, so a
 // path spelled otherwise can name the same directory.
-[[nodiscard]] bool holds_current(lib::StringView path) {
-    if (path.size() == 1) {
-        return true;
-    }
-    const lib::StringView here{current, current_length};
+[[nodiscard]] bool is_at_or_above(lib::StringView path, lib::StringView here) {
     if (here.size() >= path.size() && here.substr(0, path.size()) == path &&
         (here.size() == path.size() || here[path.size()] == '/')) {
         return true;
@@ -197,6 +197,20 @@ constinit char resolved_target[kMaxPath + 1] = {};
             return false;
         }
         if (above == node) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Whether `path` is the root, or the current directory of a process or above it.
+[[nodiscard]] bool holds_current(lib::StringView path) {
+    if (path.size() == 1) {
+        return true;
+    }
+    for (size_t i = 0; i < directories::kMaxEntries; ++i) {
+        const size_t length = directories::copy_entry(i, somewhere);
+        if (length > 1 && is_at_or_above(path, lib::StringView{somewhere, length})) {
             return true;
         }
     }
@@ -243,7 +257,7 @@ Status open(lib::StringView path, uint32_t flags, Handle& out) {
             return from_fs(truncated);
         }
     }
-    *file = OpenFile{node, 0, flags};
+    *file = OpenFile{node, 0, flags, pipes::kNoPipe};
     out = handle;
     return Status::kOk;
 }
@@ -254,12 +268,26 @@ Status close(Handle handle) {
     if (file == nullptr) {
         return Status::kBadHandle;
     }
-    *file = OpenFile{};
+    open_files::clear(*file);
     return Status::kOk;
 }
 
 Status read(Handle handle, lib::Span<char> buffer, size_t& count) {
     count = 0;
+    // A pipe end first, without the VFS lock: read() may wait for the writer, who
+    // may need the lock meanwhile (ROADMAP 9.8).
+    pipes::PipeId pipe = pipes::kNoPipe;
+    switch (open_files::take_pipe(handle, kOpenRead, pipe)) {
+    case open_files::PipeLookup::kBadHandle:
+        return Status::kBadHandle;
+    case open_files::PipeLookup::kPipe: {
+        const Status status = pipes::read(pipe, buffer, count, false);
+        pipes::release(pipe, pipes::End::kRead);
+        return status;
+    }
+    case open_files::PipeLookup::kNotPipe:
+        break;
+    }
     const fs::VfsGuard guard;
     OpenFile* const file = open_files::find(handle);
     if (file == nullptr || (file->m_flags & kOpenRead) == 0) {
@@ -272,6 +300,18 @@ Status read(Handle handle, lib::Span<char> buffer, size_t& count) {
 
 Status write(Handle handle, lib::StringView data, size_t& count) {
     count = 0;
+    pipes::PipeId pipe = pipes::kNoPipe;
+    switch (open_files::take_pipe(handle, kOpenWrite, pipe)) {
+    case open_files::PipeLookup::kBadHandle:
+        return Status::kBadHandle;
+    case open_files::PipeLookup::kPipe: {
+        const Status status = pipes::write(pipe, data, count);
+        pipes::release(pipe, pipes::End::kWrite);
+        return status;
+    }
+    case open_files::PipeLookup::kNotPipe:
+        break;
+    }
     const fs::VfsGuard guard;
     OpenFile* const file = open_files::find(handle);
     if (file == nullptr || (file->m_flags & kOpenWrite) == 0) {
@@ -290,6 +330,9 @@ Status read_dir(Handle handle, size_t index, DirEntry& out) {
     OpenFile* const file = open_files::find(handle);
     if (file == nullptr) {
         return Status::kBadHandle;
+    }
+    if (file->is_pipe()) {
+        return Status::kNotDirectory;
     }
     fs::Node* child = nullptr;
     if (const fs::Status status = file->m_node->child_at(index, child); status != fs::Status::kOk) {
@@ -350,27 +393,130 @@ Status change_directory(lib::StringView path) {
     if (node->type() != fs::NodeType::kDirectory) {
         return Status::kNotDirectory;
     }
-    // lookup_path() left the normalized path in `resolved`.
-    size_t length = 0;
-    while (length < kMaxPath && resolved[length] != '\0') {
-        current[length] = resolved[length];
-        ++length;
-    }
-    current[length] = '\0';
-    current_length = length;
+    directories::set_current(last_resolved());
     return Status::kOk;
 }
 
 Status current_directory(lib::Span<char> buffer, size_t& length) {
     const fs::VfsGuard guard;
-    if (buffer.size() < current_length) {
+    const lib::StringView here = directories::current();
+    if (buffer.size() < here.size()) {
         return Status::kNameTooLong;
     }
-    for (size_t i = 0; i < current_length; ++i) {
-        buffer[i] = current[i];
+    for (size_t i = 0; i < here.size(); ++i) {
+        buffer[i] = here[i];
     }
-    length = current_length;
+    length = here.size();
     return Status::kOk;
+}
+
+// ---- ROADMAP 9.8: standard streams and pipes ------------------------------------------------
+
+Status make_pipe(Handle& read_end, Handle& write_end) {
+    const fs::VfsGuard guard;  // the table's entries change under the VFS lock
+    Handle reader = 0;
+    OpenFile* const read_file = open_files::free_slot(reader);
+    if (read_file == nullptr) {
+        return Status::kTooManyHandles;
+    }
+    const pipes::PipeId pipe = pipes::create();
+    if (pipe == pipes::kNoPipe) {
+        return Status::kTooManyHandles;
+    }
+    *read_file = OpenFile{nullptr, 0, kOpenRead, pipe};
+    Handle writer = 0;
+    OpenFile* const write_file = open_files::free_slot(writer);
+    if (write_file == nullptr) {
+        open_files::clear(*read_file);
+        pipes::release(pipe, pipes::End::kWrite);  // the pipe is free again
+        return Status::kTooManyHandles;
+    }
+    *write_file = OpenFile{nullptr, 0, kOpenWrite, pipe};
+    read_end = reader;
+    write_end = writer;
+    return Status::kOk;
+}
+
+bool is_pipe(Handle handle) {
+    const arch::InterruptGuard guard;
+    const OpenFile* const file = open_files::find(handle);
+    return file != nullptr && file->is_pipe();
+}
+
+Status redirect(Stream stream, Handle handle) {
+    const fs::VfsGuard guard;
+    OpenFile target;
+    if (handle != kConsole) {
+        const OpenFile* const file = open_files::find(handle);
+        const uint32_t needed = stream == Stream::kOutput ? kOpenWrite : kOpenRead;
+        if (file == nullptr || (file->m_flags & needed) == 0) {
+            return Status::kBadHandle;
+        }
+        if (!file->is_pipe() && file->m_node->type() == fs::NodeType::kDirectory) {
+            return Status::kIsDirectory;
+        }
+        target = *file;
+        if (stream == Stream::kOutput && !file->is_pipe()) {
+            // Each process that inherits it has a position of its own: at the end, so
+            // that none overwrites what another wrote.
+            target.m_flags |= kOpenAppend;
+        }
+    }
+    open_files::set_stream(stream == Stream::kOutput ? open_files::Stream::kOutput
+                                                     : open_files::Stream::kInput,
+                           target);
+    return Status::kOk;
+}
+
+bool is_redirected(Stream stream) {
+    return open_files::stream(stream == Stream::kOutput ? open_files::Stream::kOutput
+                                                        : open_files::Stream::kInput) != nullptr;
+}
+
+Status write_output(lib::StringView data, size_t& count) {
+    count = 0;
+    pipes::PipeId pipe = pipes::kNoPipe;
+    if (open_files::stream_pipe(open_files::Stream::kOutput, pipe)) {
+        const Status status = pipes::write(pipe, data, count);
+        pipes::release(pipe, pipes::End::kWrite);
+        return status;
+    }
+    {
+        const fs::VfsGuard guard;
+        OpenFile* const file = open_files::stream(open_files::Stream::kOutput);
+        if (file != nullptr) {
+            const fs::Status status = file->m_node->write(file->m_node->size(), data, count);
+            return from_fs(status);
+        }
+    }
+    write_console(data);
+    count = data.size();
+    return Status::kOk;
+}
+
+Status read_input(lib::Span<char> buffer, size_t& count) {
+    count = 0;
+    pipes::PipeId pipe = pipes::kNoPipe;
+    if (open_files::stream_pipe(open_files::Stream::kInput, pipe)) {
+        const Status status = pipes::read(pipe, buffer, count, true);
+        pipes::release(pipe, pipes::End::kRead);
+        return status;
+    }
+    const fs::VfsGuard guard;
+    OpenFile* const file = open_files::stream(open_files::Stream::kInput);
+    if (file == nullptr) {
+        return Status::kBadHandle;
+    }
+    const fs::Status status = file->m_node->read(file->m_offset, buffer, count);
+    // One line at a time, as from the keyboard: the rest is the next read's.
+    for (size_t i = 0; i < count; ++i) {
+        if (buffer[i] == '\n') {
+            count = i + 1;
+            break;
+        }
+    }
+    file->m_offset += count;
+    return from_fs(status);
 }
 
 // ---- ROADMAP 9.4 --------------------------------------------------------------------------

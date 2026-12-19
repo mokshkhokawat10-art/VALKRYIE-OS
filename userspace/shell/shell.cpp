@@ -73,18 +73,9 @@ constexpr lib::StringView kPromptStart = "valkryie:";
 constexpr lib::StringView kPromptEnd = "> ";
 constexpr size_t kPromptPathLength = 40;  // longer paths show their end only
 
-[[nodiscard]] const Command* find(lib::StringView name) {
-    for (const Command& command : kCommands) {
-        if (command.m_name == name) {
-            return &command;
-        }
-    }
-    return nullptr;
-}
-
 void run_help(const Arguments& args) {
     if (args.size() > 1) {
-        const Command* const command = find(args[1]);
+        const Command* const command = find_command(args[1]);
         if (command == nullptr) {
             report("help", args[1], sys::Status::kNotFound);
             return;
@@ -99,6 +90,8 @@ void run_help(const Arguments& args) {
     sys::print("Keys: Up/Down history, Left/Right/Home/End move, Backspace/Delete erase,\n"
                "      Ctrl+U clear line, Ctrl+C cancel, Ctrl+L clear screen.\n"
                "Any other name runs that program from /bin; Ctrl+C ends it.\n"
+               "Redirection and pipes: cmd > file, cmd >> file, prog < file,\n"
+               "      cmd | prog | prog (up to 4 commands; only the first may be built in).\n"
                "'help <command>' shows a command's arguments.\n");
 }
 
@@ -143,7 +136,11 @@ void execute(lib::StringView line) {
     if (args.empty()) {
         return;
     }
-    const Command* const command = find(args[0]);
+    if (args.has_operators()) {
+        run_pipeline(args);  // ROADMAP 9.8
+        return;
+    }
+    const Command* const command = find_command(args[0]);
     if (command == nullptr) {
         run_external(args);
         return;
@@ -153,15 +150,24 @@ void execute(lib::StringView line) {
 
 }  // namespace
 
+const Command* find_command(lib::StringView name) {
+    for (const Command& command : kCommands) {
+        if (command.m_name == name) {
+            return &command;
+        }
+    }
+    return nullptr;
+}
+
 void report(lib::StringView command, lib::StringView message) {
     sys::set_color(sys::Color::kLightRed);
-    sys::print("%s: %s\n", command, message);
+    sys::print_console("%s: %s\n", command, message);
     sys::set_color(sys::Color::kLightGray);
 }
 
 void report(lib::StringView command, lib::StringView subject, sys::Status status) {
     sys::set_color(sys::Color::kLightRed);
-    sys::print("%s: %s: %s\n", command, subject, sys::status_name(status));
+    sys::print_console("%s: %s: %s\n", command, subject, sys::status_name(status));
     sys::set_color(sys::Color::kLightGray);
 }
 

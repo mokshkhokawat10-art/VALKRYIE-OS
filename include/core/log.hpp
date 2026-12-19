@@ -80,6 +80,14 @@ inline constexpr size_t kMaxSinks = 4;
 // Unregisters `sink`, if registered.
 void remove_sink(Sink& sink);
 
+// A function called around every piece of output, with interrupts off: with
+// `before` true just before the sinks get `text`, then with false just after.
+// The console services use it to take a line being edited off the screen while
+// other output is written, and to put it back below (ROADMAP 9.8). It must not
+// write to the log.
+using OutputHook = void (*)(bool before, lib::StringView text);
+void set_output_hook(OutputHook hook);
+
 // Messages below `level` are dropped. Raw output is never dropped.
 void set_min_level(Level level);
 [[nodiscard]] Level min_level();

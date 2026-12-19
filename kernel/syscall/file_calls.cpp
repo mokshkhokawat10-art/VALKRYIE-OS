@@ -63,21 +63,12 @@ constinit char path_buffer[kMaxPathLength + 1] = {};
 
 // The caller's path at `address`, copied into path_buffer. Under the VFS lock.
 [[nodiscard]] int64_t take_path(uint64_t address, lib::StringView& out) {
-    size_t length = 0;
-    if (vmm::copy_string_from_user(proc::current_address_space(),
-                                   mm::VirtAddr{static_cast<uintptr_t>(address)}, path_buffer,
-                                   length) != vmm::Status::kOk) {
-        return kErrorBadAddress;
-    }
-    if (length > kMaxPathLength) {
-        return kErrorNameTooLong;
-    }
-    if (length == 0 || path_buffer[0] != '/') {
-        return kErrorInvalidArgument;  // there is nothing it could be relative to
-    }
-    out = lib::StringView{path_buffer, length};
-    return 0;
+    return copy_path(address, path_buffer, out);
 }
+
+// Bytes moved per step to and from a pipe or a redirected stream: on the kernel
+// stack, since such a call may wait without the VFS lock that guards `transfer`.
+constexpr size_t kStreamChunk = 256;
 
 [[nodiscard]] FileTime to_record(const sys::DateTime& time) {
     FileTime out{};
@@ -90,7 +81,73 @@ constinit char path_buffer[kMaxPathLength + 1] = {};
     return out;
 }
 
+// read() of a pipe end: as much as one step holds, waiting for the first byte.
+[[nodiscard]] int64_t read_pipe(sys::Handle handle, mm::VirtAddr buffer, size_t length) {
+    const vmm::AddressSpace& space = proc::current_address_space();
+    if (vmm::check_user_range(space, buffer, length, vmm::kUserAccessWrite) != vmm::Status::kOk) {
+        return kErrorBadAddress;
+    }
+    char chunk[kStreamChunk];
+    size_t count = 0;
+    const size_t wanted = length < sizeof(chunk) ? length : sizeof(chunk);
+    if (const sys::Status status = sys::read(handle, lib::Span<char>{chunk, wanted}, count);
+        status != sys::Status::kOk) {
+        return error_of(status);
+    }
+    if (vmm::copy_to_user(space, buffer, {reinterpret_cast<const uint8_t*>(chunk), count}) !=
+        vmm::Status::kOk) {
+        return kErrorBadAddress;
+    }
+    return static_cast<int64_t>(count);
+}
+
+// write() of `length` bytes from the caller's `buffer`, step by step, through
+// `put` (a pipe's write or the standard output's). The bytes written; an error
+// only if none were.
+template <typename Put>
+[[nodiscard]] int64_t write_chunks(mm::VirtAddr buffer, size_t length, Put put) {
+    const vmm::AddressSpace& space = proc::current_address_space();
+    if (vmm::check_user_range(space, buffer, length, 0) != vmm::Status::kOk) {
+        return kErrorBadAddress;
+    }
+    size_t done = 0;
+    while (done < length) {
+        char chunk[kStreamChunk];
+        const size_t size = length - done < sizeof(chunk) ? length - done : sizeof(chunk);
+        if (vmm::copy_from_user(space, mm::VirtAddr{buffer.value() + done},
+                                {reinterpret_cast<uint8_t*>(chunk), size}) != vmm::Status::kOk) {
+            return done > 0 ? static_cast<int64_t>(done) : kErrorBadAddress;
+        }
+        size_t count = 0;
+        const sys::Status status = put(lib::StringView{chunk, size}, count);
+        done += count;
+        if (status != sys::Status::kOk) {
+            return done > 0 ? static_cast<int64_t>(done) : error_of(status);
+        }
+    }
+    return static_cast<int64_t>(done);
+}
+
 }  // namespace
+
+int64_t copy_path(uint64_t address, char (&buffer)[kMaxPathLength + 1], lib::StringView& out) {
+    size_t length = 0;
+    if (vmm::copy_string_from_user(proc::current_address_space(),
+                                   mm::VirtAddr{static_cast<uintptr_t>(address)}, buffer,
+                                   length) != vmm::Status::kOk) {
+        return kErrorBadAddress;
+    }
+    if (length > kMaxPathLength) {
+        return kErrorNameTooLong;
+    }
+    if (length == 0) {
+        return kErrorInvalidArgument;
+    }
+    // Relative paths start at the caller's current directory (ROADMAP 9.8): the
+    // file services resolve them.
+    out = lib::StringView{buffer, length};
+    return 0;
+}
 
 int64_t error_of(sys::Status status) {
     switch (status) {
@@ -131,11 +188,15 @@ int64_t error_of(sys::Status status) {
         return kErrorTooManyProcesses;
     case sys::Status::kNotForeground:
         return kErrorNotForeground;
-    case sys::Status::kInvalidArgument:
-    // From none of the calls here: creating over an entry, removing, moving.
+    case sys::Status::kBrokenPipe:
+        return kErrorBrokenPipe;
     case sys::Status::kExists:
+        return kErrorExists;
     case sys::Status::kNotEmpty:
+        return kErrorNotEmpty;
     case sys::Status::kCrossDevice:
+        return kErrorCrossDevice;
+    case sys::Status::kInvalidArgument:
     case sys::Status::kOk:
         break;
     }
@@ -163,7 +224,7 @@ int64_t open(const Arguments& args) {
 
 int64_t read(const Arguments& args) {
     if (args[0] == kChannelInput) {
-        return read_input(args);
+        return sys::is_redirected(sys::Stream::kInput) ? read_stream(args) : read_input(args);
     }
     sys::Handle handle = 0;
     if (const int64_t error = check_descriptor(args[0], handle); error != 0) {
@@ -171,6 +232,9 @@ int64_t read(const Arguments& args) {
     }
     const mm::VirtAddr buffer{static_cast<uintptr_t>(args[1])};
     const size_t length = static_cast<size_t>(args[2] < kMaxReadLength ? args[2] : kMaxReadLength);
+    if (sys::is_pipe(handle)) {
+        return read_pipe(handle, buffer, length);
+    }
     const vmm::AddressSpace& space = proc::current_address_space();
     const fs::VfsGuard guard;
     // The whole buffer first, so that a bad one leaves the position alone.
@@ -198,6 +262,11 @@ int64_t write_file(const Arguments& args) {
     const mm::VirtAddr buffer{static_cast<uintptr_t>(args[1])};
     const size_t length =
         static_cast<size_t>(args[2] < kMaxWriteLength ? args[2] : kMaxWriteLength);
+    if (sys::is_pipe(handle)) {
+        return write_chunks(buffer, length, [handle](lib::StringView data, size_t& count) {
+            return sys::write(handle, data, count);
+        });
+    }
     const fs::VfsGuard guard;
     if (vmm::copy_from_user(proc::current_address_space(), buffer,
                             lib::Span<uint8_t>{transfer, length}) != vmm::Status::kOk) {
@@ -208,6 +277,43 @@ int64_t write_file(const Arguments& args) {
         handle, lib::StringView{reinterpret_cast<const char*>(transfer), length}, count);
     if (status != sys::Status::kOk && count == 0) {
         return error_of(status);
+    }
+    return static_cast<int64_t>(count);
+}
+
+int64_t write_stream(const Arguments& args) {
+    const mm::VirtAddr buffer{static_cast<uintptr_t>(args[1])};
+    const size_t length =
+        static_cast<size_t>(args[2] < kMaxWriteLength ? args[2] : kMaxWriteLength);
+    const int64_t result =
+        write_chunks(buffer, length, [](lib::StringView data, size_t& count) {
+            return sys::write_output(data, count);
+        });
+    if (result == kErrorBrokenPipe) {
+        // Nobody reads the program's output any more: it ends, as a Unix program
+        // does on SIGPIPE, rather than run on with nowhere to write.
+        proc::exit(kExitBrokenPipe);
+    }
+    return result;
+}
+
+int64_t read_stream(const Arguments& args) {
+    const mm::VirtAddr buffer{static_cast<uintptr_t>(args[1])};
+    const size_t length = static_cast<size_t>(args[2] < kMaxReadLength ? args[2] : kMaxReadLength);
+    const vmm::AddressSpace& space = proc::current_address_space();
+    if (vmm::check_user_range(space, buffer, length, vmm::kUserAccessWrite) != vmm::Status::kOk) {
+        return kErrorBadAddress;
+    }
+    char line[kStreamChunk];
+    size_t count = 0;
+    const size_t wanted = length < sizeof(line) ? length : sizeof(line);
+    if (const sys::Status status = sys::read_input(lib::Span<char>{line, wanted}, count);
+        status != sys::Status::kOk && count == 0) {
+        return error_of(status);
+    }
+    if (vmm::copy_to_user(space, buffer, {reinterpret_cast<const uint8_t*>(line), count}) !=
+        vmm::Status::kOk) {
+        return kErrorBadAddress;
     }
     return static_cast<int64_t>(count);
 }

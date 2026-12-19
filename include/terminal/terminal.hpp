@@ -64,6 +64,19 @@ public:
     // its prompt from the next row. Nothing happens between lines.
     void screen_resized();
 
+    // Other output while a line is edited (ROADMAP 9.8): hide() takes the prompt
+    // and the line off the screen and leaves the cursor where the prompt began, on
+    // a row of its own, so that the output goes there; show() writes them again
+    // below the output, where the editing goes on. A key typed while the line is
+    // hidden shows it first. Neither does anything between lines.
+    void hide();
+    void show();
+    [[nodiscard]] bool hidden() const { return m_hidden; }
+
+    // Stops editing without touching the screen: the program the line was for has
+    // been ended (Ctrl+C).
+    void abandon();
+
     // The line being edited, or the one just submitted until begin_line().
     [[nodiscard]] lib::StringView line() const { return m_line.text(); }
 
@@ -101,6 +114,7 @@ private:
     bool m_editing = false;
     bool m_for_program = false;   // begin_input(), not begin_line()
     bool m_end_of_input = false;
+    bool m_hidden = false;        // hide() took the line off the screen
 };
 
 }  // namespace valk::terminal

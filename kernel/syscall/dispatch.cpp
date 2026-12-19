@@ -30,6 +30,14 @@ constexpr Handler kHandlers[] = {
     &calls::wait,              // Number::kWait
     &calls::terminate,         // Number::kTerminate
     &calls::read_key,          // Number::kReadKey
+    &calls::change_directory,  // Number::kChangeDirectory
+    &calls::current_directory, // Number::kCurrentDirectory
+    &calls::read_directory,    // Number::kReadDirectory
+    &calls::make_directory,    // Number::kMakeDirectory
+    &calls::remove,            // Number::kRemove
+    &calls::rename,            // Number::kRename
+    &calls::pipe,              // Number::kPipe
+    &calls::set_stream,        // Number::kSetStream
 };
 
 static_assert(sizeof(kHandlers) / sizeof(kHandlers[0]) == kCallCount,
@@ -47,7 +55,15 @@ static_assert(static_cast<uint64_t>(Number::kExit) == 0 &&
                   static_cast<uint64_t>(Number::kSpawn) == 10 &&
                   static_cast<uint64_t>(Number::kWait) == 11 &&
                   static_cast<uint64_t>(Number::kTerminate) == 12 &&
-                  static_cast<uint64_t>(Number::kReadKey) == 13,
+                  static_cast<uint64_t>(Number::kReadKey) == 13 &&
+                  static_cast<uint64_t>(Number::kChangeDirectory) == 14 &&
+                  static_cast<uint64_t>(Number::kCurrentDirectory) == 15 &&
+                  static_cast<uint64_t>(Number::kReadDirectory) == 16 &&
+                  static_cast<uint64_t>(Number::kMakeDirectory) == 17 &&
+                  static_cast<uint64_t>(Number::kRemove) == 18 &&
+                  static_cast<uint64_t>(Number::kRename) == 19 &&
+                  static_cast<uint64_t>(Number::kPipe) == 20 &&
+                  static_cast<uint64_t>(Number::kSetStream) == 21,
               "kHandlers is in Number order");
 
 }  // namespace

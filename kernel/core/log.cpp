@@ -10,6 +10,7 @@ namespace {
 constinit Sink* sinks[kMaxSinks] = {};
 constinit Level threshold = kDefaultMinLevel;
 constinit bool at_line_start = true;
+constinit OutputHook output_hook = nullptr;
 
 // Every piece of output goes through here, with interrupts off: the sinks
 // (the console above all) are not safe against a thread switch or an
@@ -19,12 +20,18 @@ void emit(Level level, lib::StringView text) {
         return;
     }
     const arch::InterruptGuard guard;
+    if (output_hook != nullptr) {
+        output_hook(true, text);
+    }
     for (Sink* const sink : sinks) {
         if (sink != nullptr) {
             sink->write(level, text);
         }
     }
     at_line_start = text[text.size() - 1] == '\n';
+    if (output_hook != nullptr) {
+        output_hook(false, text);
+    }
 }
 
 // The formatter's output for text at one level.
@@ -63,6 +70,11 @@ void remove_sink(Sink& sink) {
             slot = nullptr;
         }
     }
+}
+
+void set_output_hook(OutputHook hook) {
+    const arch::InterruptGuard guard;
+    output_hook = hook;
 }
 
 void set_min_level(Level level) {

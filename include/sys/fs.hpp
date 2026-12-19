@@ -85,9 +85,49 @@ inline constexpr uint32_t kOpenAppend = 1u << 4;    // every write goes at the e
 [[nodiscard]] Status make_directory(lib::StringView path);
 [[nodiscard]] Status create_file(lib::StringView path);
 
-// The current directory, which relative paths start from: "/" at first.
+// The calling process's current directory, which relative paths start from: its
+// parent's when it was started, "/" for the first (ROADMAP 9.8). As long as a
+// process is in a directory, it cannot be removed, moved or unmounted.
 [[nodiscard]] Status change_directory(lib::StringView path);
 [[nodiscard]] Status current_directory(lib::Span<char> buffer, size_t& length);
+
+// ---- Standard streams and pipes (ROADMAP 9.8) -----------------------------------------
+//
+// What a process prints goes to its output: the console, a file or a pipe; a
+// program's read() of the keyboard comes from its input. Programs inherit both
+// from the process that starts them: the shell's `>`, `>>`, `<` and `|`.
+
+enum class Stream : uint8_t {
+    kInput,
+    kOutput,
+};
+
+// The handle that stands for the keyboard and the console.
+inline constexpr Handle kConsole = -1;
+
+// A pipe: two new handles of the calling process, one to read from it and one to
+// write to it. read() waits for data and returns 0 once no writer is left;
+// write() waits for room and fails with kBrokenPipe once no reader is.
+// kTooManyHandles without two free handles or a free pipe.
+[[nodiscard]] Status make_pipe(Handle& read_end, Handle& write_end);
+
+// Whether the calling process's `handle` is a pipe end: read() and write() on it
+// may wait, so callers must not hold the VFS lock (the system calls).
+[[nodiscard]] bool is_pipe(Handle handle);
+
+// Makes the open file or pipe end `handle` the calling process's input or output,
+// or the keyboard or the console again with kConsole. The stream is independent
+// of the handle, which may be closed. An output to a file always adds at its end.
+[[nodiscard]] Status redirect(Stream stream, Handle handle);
+[[nodiscard]] bool is_redirected(Stream stream);
+
+// Writes to the calling process's output, the console, a file or a pipe.
+// (sys::write() and sys::print() use it too, but drop the errors.)
+[[nodiscard]] Status write_output(lib::StringView data, size_t& count);
+
+// Reads one line, or as much of it as `buffer` holds, from its redirected input;
+// kBadHandle if that is the keyboard. `count` 0 is the end.
+[[nodiscard]] Status read_input(lib::Span<char> buffer, size_t& count);
 
 // ---- Disk file systems (ROADMAP 9.4) ------------------------------------------------
 //

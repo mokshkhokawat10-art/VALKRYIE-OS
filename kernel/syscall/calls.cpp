@@ -19,6 +19,8 @@
 #include "process/process.hpp"
 #include "process/process_manager.hpp"
 #include "process/scheduler.hpp"
+#include "sys/console.hpp"
+#include "sys/fs.hpp"
 #include "syscall/abi.hpp"
 #include "time/timer.hpp"
 
@@ -99,6 +101,9 @@ int64_t write(const Arguments& args) {
     if (args[0] != kChannelConsole) {
         return write_file(args);
     }
+    if (sys::is_redirected(sys::Stream::kOutput)) {
+        return write_stream(args);  // a file or a pipe: the bytes as they are (ROADMAP 9.8)
+    }
     const mm::VirtAddr buffer{static_cast<uintptr_t>(args[1])};
     const uint64_t length = args[2] < kMaxWriteLength ? args[2] : kMaxWriteLength;
     const vmm::AddressSpace& space = proc::current_address_space();
@@ -122,7 +127,7 @@ int64_t write(const Arguments& args) {
         for (size_t i = 0; i < chunk; ++i) {
             text[i] = console_char(raw[i]);
         }
-        log::write(lib::StringView{text, chunk});
+        sys::write_console(lib::StringView{text, chunk});
         done += chunk;
     }
     return as_result(done);

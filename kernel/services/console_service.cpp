@@ -9,6 +9,7 @@
 #include "console/console.hpp"
 #include "core/assert.hpp"
 #include "core/log.hpp"
+#include "directories.hpp"
 #include "drivers/keyboard.hpp"
 #include "lib/bytes.hpp"
 #include "lib/ring_buffer.hpp"
@@ -17,6 +18,8 @@
 #include "process/scheduler.hpp"
 #include "services/services.hpp"
 #include "sys/console.hpp"
+#include "sys/fs.hpp"
+#include "sys/process.hpp"
 #include "time/timer.hpp"
 
 namespace valk::services {
@@ -46,6 +49,11 @@ constinit proc::ProcessId rest_owner = proc::kKernelPid;
 // The console's screen changed size; the thread that edits a line tells the
 // terminal, which it owns meanwhile (ROADMAP 7.2).
 constinit bool resize_pending = false;
+
+// The running pipeline's programs, for Ctrl+C (sys::set_interrupt_group(), ROADMAP
+// 9.8). Interrupts off.
+constinit proc::ProcessId interrupt_group[sys::kMaxInterruptGroup] = {};
+constinit size_t interrupt_group_size = 0;
 
 [[nodiscard]] bool take_resize() {
     const arch::InterruptGuard guard;
@@ -142,16 +150,39 @@ static_assert(is_typed(drivers::Key::kCharacter) && is_typed(drivers::Key::kEnte
 [[nodiscard]] bool interrupt_foreground() {
     const arch::InterruptGuard guard;
     const proc::ProcessId pid = proc::foreground_pid();
-    if (pid == proc::kKernelPid) {
+    if (pid == proc::kKernelPid && interrupt_group_size == 0) {
         return false;
     }
     drivers::KeyEvent dropped;
     while (keys.pop(dropped)) {
     }
     // It is in the table: the guard has been held since the question.
-    static_cast<void>(proc::terminate_tree(pid, proc::kInterruptExitCode));
+    if (pid != proc::kKernelPid) {
+        static_cast<void>(proc::terminate_tree(pid, proc::kInterruptExitCode));
+    }
+    // A pipeline's other programs (ROADMAP 9.8): not yet collected, so still
+    // theirs; one that has ended already is left as it is.
+    for (size_t i = 0; i < interrupt_group_size; ++i) {
+        static_cast<void>(proc::terminate_tree(interrupt_group[i], proc::kInterruptExitCode));
+    }
+    interrupt_group_size = 0;
+    // A line it was typing is nobody's now: not to be shown again below the ^C.
+    devices.m_terminal->abandon();
     log::write("^C\n");
     return true;
+}
+
+// The log's output hook (ROADMAP 9.8): output from anyone else while a line is
+// being edited, a background program's or a kernel message, takes the line off
+// the screen first; once that output ends a row, the line comes back below it.
+// Interrupts are off: the editing thread's steps cannot be in between.
+void on_output(bool before, lib::StringView text) {
+    terminal::Terminal& terminal = *devices.m_terminal;
+    if (before) {
+        terminal.hide();
+    } else if (!text.empty() && text[text.size() - 1] == '\n') {
+        terminal.show();
+    }
 }
 
 // The "input" thread: what the desktop thread does for the keyboard, without one.
@@ -172,7 +203,14 @@ void run_input(void* /*arg*/) {
 // a program that lost it may be waiting for keys: all readers look again.
 void on_process_end(proc::ProcessId pid) {
     open_files::close_all(pid);  // ROADMAP 9.6
+    directories::forget(pid);    // ROADMAP 9.8
     sched::wake_all(input_waiters);
+}
+
+// Its start hook (ROADMAP 9.8).
+void on_process_start(proc::ProcessId parent, proc::ProcessId child) {
+    directories::inherit(parent, child);
+    open_files::inherit(parent, child);
 }
 
 }  // namespace
@@ -183,6 +221,8 @@ void init(const Devices& configuration) {
                 "services: no console or terminal");
     devices = configuration;
     proc::set_end_hook(&on_process_end);
+    proc::set_start_hook(&on_process_start);
+    log::set_output_hook(&on_output);
     initialized = true;
 }
 
@@ -297,6 +337,15 @@ namespace valk::sys {
 namespace services = valk::services;
 
 void write(lib::StringView text) {
+    if (!is_redirected(Stream::kOutput)) {
+        write_console(text);
+        return;
+    }
+    size_t count = 0;
+    static_cast<void>(write_output(text, count));
+}
+
+void write_console(lib::StringView text) {
     // One thread's text at a time: the console is not safe against a switch
     // in the middle of a write.
     const arch::InterruptGuard guard;
@@ -363,6 +412,21 @@ Status read_line(lib::StringView prompt, lib::Span<char> buffer, size_t& length)
     }
     length = line.size();
     return Status::kOk;
+}
+
+void set_interrupt_group(lib::Span<const ProcessId> pids) {
+    VALK_ASSERT(pids.size() <= kMaxInterruptGroup, "services: too large an interrupt group");
+    const arch::InterruptGuard guard;
+    for (size_t i = 0; i < pids.size(); ++i) {
+        VALK_ASSERT(pids[i] != proc::kKernelPid, "services: the kernel in an interrupt group");
+        services::interrupt_group[i] = pids[i];
+    }
+    services::interrupt_group_size = pids.size();
+}
+
+void clear_interrupt_group() {
+    const arch::InterruptGuard guard;
+    services::interrupt_group_size = 0;
 }
 
 }  // namespace valk::sys

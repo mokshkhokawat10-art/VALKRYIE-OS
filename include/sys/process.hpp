@@ -133,4 +133,14 @@ inline constexpr ProcessId kAnyProcess = 0xFFFF'FFFF;
 // the desktop's applications.
 [[nodiscard]] Status terminate_process(ProcessId pid, int32_t exit_code);
 
+// A pipeline's programs (ROADMAP 9.8), which Ctrl+C ends together: each one and
+// what it started, like the program in the foreground, with
+// kInterruptedExitCode, also if none of them has the keyboard. The shell sets
+// the group once it has started them and clears it before it collects them,
+// so that it never names a PID that may be given again. A Ctrl+C clears it too.
+// At most kMaxInterruptGroup; ring-3 programs only.
+inline constexpr size_t kMaxInterruptGroup = 4;
+void set_interrupt_group(lib::Span<const ProcessId> pids);
+void clear_interrupt_group();
+
 }  // namespace valk::sys

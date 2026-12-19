@@ -15,6 +15,8 @@ namespace valk::shell {
 namespace {
 
 constexpr lib::StringView kBinDirectory = "/bin";
+// A program ended for writing to a pipe nobody reads (syscall::kExitBrokenPipe).
+constexpr int32_t kBrokenPipeExitCode = 141;
 
 [[nodiscard]] bool has_slash(lib::StringView text) {
     for (const char c : text) {
@@ -48,45 +50,11 @@ constexpr lib::StringView kBinDirectory = "/bin";
     return true;
 }
 
-// "<name>: how it ended", on a row of its own.
-void show_exit(const sys::ProcessExit& exit, bool background) {
-    sys::fresh_line();
-    const bool success = exit.m_reason == sys::ExitReason::kExited && exit.m_code == 0;
-    sys::set_color(success ? sys::Color::kLightGray : sys::Color::kYellow);
-    if (background) {
-        sys::print("[%u] ", exit.m_pid);
-    }
-    const lib::StringView name{exit.m_name};
-    switch (exit.m_reason) {
-    case sys::ExitReason::kExited:
-        sys::print("%s: exited with code %d\n", name, exit.m_code);
-        break;
-    case sys::ExitReason::kTerminated:
-        sys::print("%s: %s, exit code %d\n", name,
-                   exit.m_code == sys::kInterruptedExitCode ? "interrupted by Ctrl+C"
-                                                            : "terminated",
-                   exit.m_code);
-        break;
-    case sys::ExitReason::kFaulted:
-        sys::print("%s: crashed with exception %u (%s), exit code %d\n", name, exit.m_vector,
-                   lib::StringView{exit.m_fault}, exit.m_code);
-        break;
-    }
-    sys::set_color(sys::Color::kLightGray);
-}
-
 // Starts the executable items[0] names with the rest as its arguments, and in the
 // foreground waits for it. Errors are the caller's to report.
 [[nodiscard]] sys::Status start(lib::Span<const lib::StringView> items, bool background) {
-    char buffer[sys::kMaxPath + 1] = {};
-    lib::StringView path;
-    if (!make_path(items[0], buffer, path)) {
-        return sys::Status::kNameTooLong;
-    }
     sys::ProcessId pid = 0;
-    if (const sys::Status status =
-            sys::start_executable(path, items.subspan(1, items.size()),
-                                  background ? 0 : sys::kRunForeground, pid);
+    if (const sys::Status status = spawn_program(items, !background, pid);
         status != sys::Status::kOk) {
         return status;
     }
@@ -118,6 +86,50 @@ void list_bin() {
 }
 
 }  // namespace
+
+sys::Status spawn_program(lib::Span<const lib::StringView> items, bool foreground,
+                          sys::ProcessId& pid) {
+    char buffer[sys::kMaxPath + 1] = {};
+    lib::StringView path;
+    if (!make_path(items[0], buffer, path)) {
+        return sys::Status::kNameTooLong;
+    }
+    return sys::start_executable(path, items.subspan(1, items.size()),
+                                 foreground ? sys::kRunForeground : 0, pid);
+}
+
+void show_exit(const sys::ProcessExit& exit, bool background) {
+    sys::fresh_line();
+    const bool success = exit.m_reason == sys::ExitReason::kExited && exit.m_code == 0;
+    sys::set_color(success ? sys::Color::kLightGray : sys::Color::kYellow);
+    if (background) {
+        sys::print_console("[%u] ", exit.m_pid);
+    }
+    const lib::StringView name{exit.m_name};
+    switch (exit.m_reason) {
+    case sys::ExitReason::kExited:
+        if (exit.m_code == kBrokenPipeExitCode) {
+            sys::print_console("%s: ended: its output pipe has no reader, exit code %d\n", name,
+                               exit.m_code);
+        } else {
+            sys::print_console("%s: exited with code %d\n", name, exit.m_code);
+        }
+        break;
+    case sys::ExitReason::kTerminated:
+        sys::print_console("%s: %s, exit code %d\n", name,
+                           exit.m_code == sys::kInterruptedExitCode ? "interrupted by Ctrl+C"
+                           : exit.m_code == kBrokenPipeExitCode
+                               ? "ended: its output pipe has no reader"
+                               : "terminated",
+                           exit.m_code);
+        break;
+    case sys::ExitReason::kFaulted:
+        sys::print_console("%s: crashed with exception %u (%s), exit code %d\n", name,
+                           exit.m_vector, lib::StringView{exit.m_fault}, exit.m_code);
+        break;
+    }
+    sys::set_color(sys::Color::kLightGray);
+}
 
 void run_programs(const Arguments& /*args*/) {
     const bool desktop = sys::gui::available();

@@ -29,6 +29,7 @@ constinit uint64_t exit_count = 0;
 constinit uint64_t termination_count = 0;
 constinit uint64_t fault_count = 0;
 constinit EndHook end_hook = nullptr;
+constinit StartHook start_hook = nullptr;
 // The foreground chain (ROADMAP 9.7.3), the keyboard's owner last. Each PID is in
 // the table, so there is room for all of them.
 constinit ProcessId foreground_chain[kMaxProcesses] = {};
@@ -233,6 +234,9 @@ void make_zombie(Process& process) {
         if (child.m_state == ProcessState::kCreated) {
             child.m_exit_reason = ExitReason::kCreationFailed;
             set_state(child, ProcessState::kTerminated);
+            if (end_hook != nullptr) {
+                end_hook(child.m_pid);
+            }
             release(child);
         } else if (child.m_state == ProcessState::kZombie) {
             release(child);
@@ -485,6 +489,9 @@ struct FirstThread {
             process->m_created_tick = timer::ticks();
             process->m_creator = sched::current_id();
             ++created_count;
+            if (start_hook != nullptr) {
+                start_hook(parent->m_pid, new_pid);
+            }
             if (options.m_foreground) {
                 // Before its thread exists: it cannot read a key too early.
                 foreground_chain[foreground_depth++] = new_pid;
@@ -512,6 +519,9 @@ struct FirstThread {
             process->m_exit_reason = ExitReason::kCreationFailed;
         }
         set_state(*process, ProcessState::kTerminated);
+        if (end_hook != nullptr) {
+            end_hook(new_pid);  // what the start hook gave it
+        }
         release(*process);
         return ending ? Status::kEnding : Status::kNoMemory;
     }
@@ -715,6 +725,11 @@ ProcessId foreground_pid() {
 void set_end_hook(EndHook hook) {
     const arch::InterruptGuard guard;
     end_hook = hook;
+}
+
+void set_start_hook(StartHook hook) {
+    const arch::InterruptGuard guard;
+    start_hook = hook;
 }
 
 Stats stats() {

@@ -6,7 +6,9 @@
 
 #include <stdint.h>
 
+#include "lib/span.hpp"
 #include "lib/string_view.hpp"
+#include "sys/process.hpp"
 #include "sys/types.hpp"
 #include "tokenizer.hpp"
 
@@ -43,6 +45,19 @@ void run_kill(const Arguments& args);  // ROADMAP 9.7
 void run_external(const Arguments& args);
 // Says which programs started with run -b have ended since the last time.
 void report_ended_programs();
+// Starts the program items[0] names (a path, or a name in /bin) with the rest as
+// its arguments, in the foreground or not, without waiting (ROADMAP 9.8). It gets
+// the shell's current directory and standard streams.
+[[nodiscard]] sys::Status spawn_program(lib::Span<const lib::StringView> items, bool foreground,
+                                        sys::ProcessId& pid);
+// "<name>: how it ended", on a row of its own; "[pid] " first for a background one.
+void show_exit(const sys::ProcessExit& exit, bool background);
+
+// pipeline.cpp (ROADMAP 9.8): a line with `|`, `<`, `>` or `>>`.
+void run_pipeline(const Arguments& args);
+
+// shell.cpp: the built-in command called `name`, or nullptr.
+[[nodiscard]] const Command* find_command(lib::StringView name);
 
 // file_commands.cpp
 void run_ls(const Arguments& args);
@@ -74,7 +89,8 @@ void run_partitions(const Arguments& args);
 void run_readsector(const Arguments& args);
 
 // shell.cpp: an error line in red, "<command>: <message>" or
-// "<command>: <subject>: <status>".
+// "<command>: <subject>: <status>". Always on the console, also while the
+// command's output goes to a file or a pipe (ROADMAP 9.8).
 void report(lib::StringView command, lib::StringView message);
 void report(lib::StringView command, lib::StringView subject, sys::Status status);
 

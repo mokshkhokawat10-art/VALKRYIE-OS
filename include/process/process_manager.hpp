@@ -186,8 +186,15 @@ void init();
 // services close the files it left open (ROADMAP 9.6) and the readers of the
 // keyboard look again whose it is (9.7.3: the chain has changed by then). In the
 // reaper thread, with interrupts off: it must not block or take a lock.
+// Also called for a process whose first thread could not be created.
 using EndHook = void (*)(ProcessId pid);
 void set_end_hook(EndHook hook);
+
+// A function called for each new process, before its first thread exists: the file
+// services give it its parent's current directory and standard streams (ROADMAP
+// 9.8). In the thread that creates it, with interrupts off: it must not block.
+using StartHook = void (*)(ProcessId parent, ProcessId child);
+void set_start_hook(StartHook hook);
 
 [[nodiscard]] Stats stats();
 

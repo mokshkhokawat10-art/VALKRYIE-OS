@@ -45,6 +45,8 @@ enum class Status : int32_t {
     kNotExecutable = -21,     // not an ELF executable this kernel can run
     kTooManyProcesses = -22,  // no process slot left for a program
     kNotForeground = -23,     // the keyboard is another program's, or the shell's
+    // ROADMAP 9.8: pipes.
+    kBrokenPipe = -24,        // writing to a pipe that no process reads any more
 };
 
 [[nodiscard]] constexpr lib::StringView status_name(Status status) {
@@ -97,6 +99,8 @@ enum class Status : int32_t {
         return "too many processes";
     case Status::kNotForeground:
         return "not in the foreground";
+    case Status::kBrokenPipe:
+        return "broken pipe (no reader)";
     }
     return "unknown error";
 }

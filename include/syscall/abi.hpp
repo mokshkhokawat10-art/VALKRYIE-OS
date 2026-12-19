@@ -49,8 +49,10 @@ enum class Number : uint64_t {
     // (`pid` 0 or its own PID) or one of its children. Returns
     // sizeof(ProcessRecord).
     kGetProcessInfo = 5,
-    // Files (ROADMAP 9.6). A path is NUL-terminated, at most kMaxPathLength
-    // characters, and absolute: a program has no current directory.
+    // Files (ROADMAP 9.6). A path is NUL-terminated and at most kMaxPathLength
+    // characters. Since ROADMAP 9.8 it may be relative: to the calling process's
+    // current directory (kChangeDirectory below), which a program inherits from
+    // the process that started it.
     //
     // open(path, flags): opens the file at `path` (kOpen... below). Returns a
     // descriptor, kFirstDescriptor or more, the lowest one free in the calling
@@ -75,7 +77,8 @@ enum class Number : uint64_t {
     //
     // spawn(path, arguments, count, flags): starts the ELF executable at `path`
     // in a new process, a child of the caller, and returns its PID without
-    // waiting for it. `arguments` is the address of `count` addresses, at most
+    // waiting for it. The child inherits the caller's current directory and its
+    // standard input and output (ROADMAP 9.8). `arguments` is the address of `count` addresses, at most
     // kMaxProgramArguments, each of a NUL-terminated string; the new program
     // finds them after its path, which is its argument 0. flags: kSpawnForeground
     // or 0. Nothing has been started if an error is returned.
@@ -101,10 +104,51 @@ enum class Number : uint64_t {
     // Ctrl+C never is: it ends the program. Nothing is shown on the screen.
     // kErrorNotForeground unless the caller has the keyboard.
     kReadKey = 13,
+    // Directories, pipes and standard streams (ROADMAP 9.8).
+    //
+    // change_directory(path): makes the directory at `path` the caller's current
+    // directory. Returns 0. kErrorNotDirectory for a file. While a process is in a
+    // directory, nobody can remove, move or unmount it (kErrorBusy).
+    kChangeDirectory = 14,
+    // current_directory(buffer, size): copies the caller's current directory,
+    // absolute and normalized, with a NUL, into `buffer` of `size` bytes. Returns
+    // its length without the NUL; kErrorNameTooLong if `size` is too small.
+    kCurrentDirectory = 15,
+    // read_directory(descriptor, index, buffer, size): fills the DirRecord at
+    // `buffer`, `size` bytes at least sizeof(DirRecord), with entry `index` (0
+    // first) of the directory open on `descriptor`. Returns sizeof(DirRecord), or
+    // 0 past the last entry. kErrorNotDirectory for a file.
+    kReadDirectory = 16,
+    // make_directory(path): creates an empty directory; its parent must exist.
+    // Returns 0. kErrorExists for a name that is taken.
+    kMakeDirectory = 17,
+    // remove(path): removes a file or an empty directory. Returns 0.
+    // kErrorNotEmpty; kErrorBusy for an open file, a mount point, or a directory
+    // some process is in.
+    kRemove = 18,
+    // rename(from, to): renames or moves a file or directory; `to` must not exist,
+    // its directory must, both on one file system. Returns 0. kErrorExists,
+    // kErrorCrossDevice; kErrorInvalidArgument for a directory moved into itself.
+    kRename = 19,
+    // pipe(buffer, size): creates a pipe and fills the PipeRecord at `buffer`,
+    // `size` bytes at least sizeof(PipeRecord), with two new descriptors: one to
+    // read from it, one to write to it. Returns 0. What is written waits in the
+    // kernel, kPipeCapacity bytes at most: write() waits for room, read() for data.
+    // read() returns 0 once no descriptor or stream for writing is left;
+    // write() fails with kErrorBrokenPipe once none for reading is.
+    kPipe = 20,
+    // set_stream(stream, descriptor): makes the open `descriptor` the caller's
+    // standard input (kStreamInput: read() of kChannelInput reads it) or standard
+    // output (kStreamOutput: write() of kChannelConsole writes to it), or, with a
+    // descriptor below kFirstDescriptor, the keyboard or the console again.
+    // Returns 0. The stream keeps the file or pipe after the descriptor is closed.
+    // A program inherits both streams from the process that starts it: how a
+    // parent gives a child a file or a pipe as its input or output.
+    kSetStream = 21,
 };
 
 // The number of calls: Number values are 0 to kCallCount - 1.
-inline constexpr uint64_t kCallCount = 14;
+inline constexpr uint64_t kCallCount = 22;
 
 [[nodiscard]] constexpr bool is_call(uint64_t number) {
     return number < kCallCount;
@@ -137,13 +181,31 @@ inline constexpr int64_t kErrorNotSupported = -18;     // no file system can do 
 inline constexpr int64_t kErrorNotExecutable = -19;    // not an ELF executable the kernel can run
 inline constexpr int64_t kErrorTooManyProcesses = -20;  // no process slot left for a program
 inline constexpr int64_t kErrorNotForeground = -21;    // the keyboard is not the caller's
+// ROADMAP 9.8: directories and pipes.
+inline constexpr int64_t kErrorBrokenPipe = -22;       // a pipe that no process reads any more
+inline constexpr int64_t kErrorExists = -23;           // the name is taken
+inline constexpr int64_t kErrorNotEmpty = -24;         // removing a directory with entries
+inline constexpr int64_t kErrorCrossDevice = -25;      // a move between two file systems
 
-// Descriptors 0-2 are the standard channels, the same in every process: the
-// keyboard, for read() only (ROADMAP 9.7), and the console, for write() only (the
-// kernel log's sinks: serial port and screen). Any other use of 0-2 is
-// kErrorInvalidArgument.
+// Descriptors 0-2 are the standard channels: the standard input, for read() only
+// (ROADMAP 9.7), and the standard output, for write() only. By default they are
+// the keyboard and the console (the kernel log's sinks: serial port and screen);
+// set_stream() (ROADMAP 9.8) or the parent's streams make them a file or a pipe.
+// A redirected input is read one line at a time, as the keyboard is. Any other
+// use of 0-2 is kErrorInvalidArgument.
 inline constexpr uint64_t kChannelInput = 0;
 inline constexpr uint64_t kChannelConsole = 1;
+
+// set_stream(): which stream.
+inline constexpr uint64_t kStreamInput = 0;
+inline constexpr uint64_t kStreamOutput = 1;
+
+// pipe(): the bytes one pipe holds.
+inline constexpr uint64_t kPipeCapacity = 4096;
+
+// The exit code of a program ended because it wrote to its standard output while
+// that was a pipe nobody reads any more (128 + 13, as SIGPIPE).
+inline constexpr int32_t kExitBrokenPipe = 141;
 
 // Descriptors from open(): each process has its own (ROADMAP 9.6).
 inline constexpr uint64_t kFirstDescriptor = 3;
@@ -325,5 +387,25 @@ static_assert(offsetof(FileRecord, m_type) == 16 && offsetof(FileRecord, m_attri
                   offsetof(FileRecord, m_accessed) == 40 &&
                   offsetof(FileRecord, m_file_system) == 48,
               "FileRecord is ABI: its layout is fixed");
+
+// read_directory(): one entry of a directory (ROADMAP 9.8). Fixed layout.
+inline constexpr size_t kMaxNameLength = 63;
+struct DirRecord {
+    uint64_t m_size;        // bytes of a file, entries of a directory
+    uint8_t m_type;         // FileType
+    uint8_t m_reserved[7];  // 0
+    char m_name[kMaxNameLength + 1];  // NUL-terminated
+};
+
+static_assert(sizeof(DirRecord) == 80 && offsetof(DirRecord, m_name) == 16,
+              "DirRecord is ABI: its layout is fixed");
+
+// pipe(): the two descriptors of a new pipe (ROADMAP 9.8).
+struct PipeRecord {
+    uint64_t m_read;   // the descriptor to read from
+    uint64_t m_write;  // the descriptor to write to
+};
+
+static_assert(sizeof(PipeRecord) == 16, "PipeRecord is ABI: its size is fixed");
 
 }  // namespace valk::syscall
