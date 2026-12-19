@@ -110,6 +110,15 @@ int32_t draw_cpu(const Monitor& m, int32_t top) {
     lib::FixedString<48> line;
     line.format("CPU  %u%%", now);
     text(m, kMargin, top, line.view(), kText);
+    // The uptime between the load and the graph's span, on the same row: once at
+    // the top right, it overlapped "last 32 seconds".
+    sys::TimeInfo time;
+    if (sys::time_info(time) == sys::Status::kOk) {
+        const uint64_t seconds = time.m_uptime_ms / 1000;
+        lib::FixedString<48> uptime;
+        uptime.format("Up %u:%02u:%02u", seconds / 3600, seconds / 60 % 60, seconds % 60);
+        text(m, kMargin + 12 * sys::gui::kGlyphWidth, top, uptime.view(), kDim);
+    }
     const lib::StringView span = "last 32 seconds";
     const int32_t span_width = static_cast<int32_t>(span.size()) * sys::gui::kGlyphWidth;
     text(m, kMargin + width - span_width, top, span, kDim);
@@ -207,15 +216,6 @@ void redraw(Monitor& m) {
         return;
     }
     fill(m, Rect{0, 0, m.m_width, m.m_height}, kBackground);
-
-    sys::TimeInfo time;
-    if (sys::time_info(time) == sys::Status::kOk) {
-        const uint64_t seconds = time.m_uptime_ms / 1000;
-        lib::FixedString<48> uptime;
-        uptime.format("Up %u:%02u:%02u", seconds / 3600, seconds / 60 % 60, seconds % 60);
-        const int32_t width = static_cast<int32_t>(uptime.size()) * sys::gui::kGlyphWidth;
-        text(m, m.m_width - kMargin - width, kMargin, uptime.view(), kDim);
-    }
     int32_t top = kMargin;
     top = draw_cpu(m, top);
     top = draw_memory(m, top);

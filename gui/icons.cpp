@@ -144,6 +144,52 @@ void draw_logo(Grid& g) {
     g.triangle(Point{13, 5}, Point{19, 5}, Point{16, 13}, kBlueMid);
 }
 
+constexpr Color kFolderTab = rgb(0xD9, 0x9A, 0x1E);
+constexpr Color kFolderBody = rgb(0xF5, 0xC1, 0x4E);
+
+void draw_folder(Grid& g) {
+    g.rounded(2, 6, 14, 12, 2, kFolderTab);
+    g.rounded(2, 9, 30, 27, 2, kFolderTab);
+    g.rounded(2, 11, 30, 27, 2, kFolderBody);
+}
+
+void draw_file(Grid& g) {
+    g.fill(7, 3, 20, 29, kPaper);
+    g.fill(20, 10, 25, 29, kPaper);
+    g.triangle(Point{20, 3}, Point{20, 10}, Point{25, 10}, kInk);
+    g.fill(10, 14, 22, 16, kInk);
+    g.fill(10, 19, 22, 21, kInk);
+    g.fill(10, 24, 18, 26, kInk);
+}
+
+void draw_settings(Grid& g) {
+    g.fill(14, 2, 18, 30, kFrame);
+    g.fill(2, 14, 30, 18, kFrame);
+    g.line(Point{6, 6}, Point{24, 24}, 4, kFrame);
+    g.line(Point{24, 6}, Point{6, 24}, 4, kFrame);
+    g.disc(16, 16, 10, kFrame);
+    g.disc(16, 16, 4, kScreen);
+}
+
+void draw_system_info(Grid& g) {
+    for (int32_t i = 0; i < 4; ++i) {
+        const int32_t at = 10 + 4 * i;
+        g.fill(at, 4, at + 2, 8, kFrame);
+        g.fill(at, 24, at + 2, 28, kFrame);
+        g.fill(4, at, 8, at + 2, kFrame);
+        g.fill(24, at, 28, at + 2, kFrame);
+    }
+    g.rounded(7, 7, 25, 25, 2, kBlue);
+    g.fill(11, 11, 21, 21, kBlueLight);
+}
+
+void draw_applications(Grid& g) {
+    g.rounded(4, 4, 14, 14, 2, kBlue);
+    g.rounded(18, 4, 28, 14, 2, kGreen);
+    g.rounded(4, 18, 14, 28, 2, kAmber);
+    g.rounded(18, 18, 28, 28, 2, kCyan);
+}
+
 // clang-format off
 constexpr lib::StringView kCursorSheet[kCursorHeight] = {
     "X...........",
@@ -214,6 +260,21 @@ void draw_icon(Surface& surface, Icon icon, Point at, int32_t size) {
         return;
     case Icon::kLogo:
         draw_logo(grid);
+        return;
+    case Icon::kFolder:
+        draw_folder(grid);
+        return;
+    case Icon::kFile:
+        draw_file(grid);
+        return;
+    case Icon::kSettings:
+        draw_settings(grid);
+        return;
+    case Icon::kSystemInfo:
+        draw_system_info(grid);
+        return;
+    case Icon::kApplications:
+        draw_applications(grid);
         return;
     }
     draw_application(grid);

@@ -49,6 +49,11 @@ enum class Icon : uint8_t {
     kPower,
     kReboot,
     kLogo,
+    kFolder,  // ROADMAP 9.8
+    kFile,
+    kSettings,
+    kSystemInfo,
+    kApplications,
 };
 
 struct WindowSpec {
@@ -177,5 +182,21 @@ struct Event {
 // (wait). kBadHandle once the window is gone.
 [[nodiscard]] Status poll_event(Window window, Event& out);
 [[nodiscard]] Status wait_event(Window window, Event& out);
+
+// ---- The desktop itself (ROADMAP 9.8: System Information, Settings) -------------------
+
+// The screen's size in pixels. kUnsupported without the desktop.
+[[nodiscard]] Status screen_size(int32_t& width, int32_t& height);
+
+// The wallpaper: one of kWallpaperCount presets, by number, 0 the default. The
+// desktop redraws with it at its next frame. kInvalidArgument past the last,
+// kUnsupported without the desktop. Not kept across a restart.
+inline constexpr uint32_t kWallpaperCount = 4;
+[[nodiscard]] Status set_wallpaper(uint32_t index);
+[[nodiscard]] uint32_t wallpaper();
+// A preset's name ("Ocean", ...); empty past the last.
+[[nodiscard]] lib::StringView wallpaper_name(uint32_t index);
+// A preset's two gradient colours, top and bottom, for a preview.
+[[nodiscard]] Status wallpaper_colors(uint32_t index, Color& top, Color& bottom);
 
 }  // namespace valk::sys::gui

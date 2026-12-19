@@ -1,6 +1,7 @@
 #include "kmain.hpp"
 
 #include "about/about.hpp"
+#include "applications/applications.hpp"
 #include "arch/x86/cpu.hpp"
 #include "arch/x86/cpuid.hpp"
 #include "boot/boot_info.hpp"
@@ -22,6 +23,7 @@
 #include "drivers/rtc.hpp"
 #include "drivers/vga_text.hpp"
 #include "exec/demos.hpp"
+#include "filemanager/filemanager.hpp"
 #include "fs/initrd.hpp"
 #include "fs/mounts.hpp"
 #include "fs/node.hpp"
@@ -47,6 +49,7 @@
 #include "process/scheduler.hpp"
 #include "process/user_mode.hpp"
 #include "services/services.hpp"
+#include "settings/settings.hpp"
 #include "shell/shell.hpp"
 #include "storage/ata_disks.hpp"
 #include "storage/demos.hpp"
@@ -57,6 +60,7 @@
 #include "syscall/demos.hpp"
 #include "syscall/file_demos.hpp"
 #include "syscall/syscall.hpp"
+#include "systeminfo/systeminfo.hpp"
 #include "sys/system.hpp"
 #include "terminal/terminal.hpp"
 #include "time/timer.hpp"
@@ -94,14 +98,27 @@ constinit valk::terminal::Terminal terminal{kernel_console};
 // The graphical desktop (ROADMAP Day 6): the PS/2 mouse, and the applications
 // its start menu and icons launch, each as a kernel thread.
 constinit valk::drivers::ps2::Mouse mouse;
+// The names differ from the ring-3 programs in /bin (files, sysinfo, launcher).
 constexpr valk::gfx::desktop::App kDesktopApps[] = {
+    {"filemanager", "File Manager", "Files", valk::gfx::Icon::kFolder,
+     &valk::filemanager::main},
+    {"apps", "Applications", "Apps", valk::gfx::Icon::kApplications,
+     &valk::applications::main},
     {"monitor", "System Monitor", "Monitor", valk::gfx::Icon::kMonitor, &valk::monitor::main},
+    {"systeminfo", "System Information", "System", valk::gfx::Icon::kSystemInfo,
+     &valk::systeminfo::main},
+    {"settings", "Settings", "Settings", valk::gfx::Icon::kSettings, &valk::settings::main},
     {"about", "About VALKRYIE", "About", valk::gfx::Icon::kAbout, &valk::about::main},
 };
 
 // The same applications for the shell's `run` (ROADMAP 7.1).
 constexpr valk::services::Program kPrograms[] = {
+    {"filemanager", "File Manager: browse, create, rename, delete", &valk::filemanager::main,
+     true},
+    {"apps", "Applications: start programs from /bin", &valk::applications::main, true},
     {"monitor", "System Monitor: CPU load, memory, threads", &valk::monitor::main, true},
+    {"systeminfo", "System Information: hardware, storage", &valk::systeminfo::main, true},
+    {"settings", "Settings: wallpaper, display, power", &valk::settings::main, true},
     {"about", "About VALKRYIE OS: version and build", &valk::about::main, true},
 };
 

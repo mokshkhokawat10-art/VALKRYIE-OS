@@ -35,6 +35,7 @@
 #include "drivers/framebuffer.hpp"
 #include "drivers/ps2_keyboard.hpp"
 #include "drivers/ps2_mouse.hpp"
+#include "gui/color.hpp"
 #include "gui/icons.hpp"
 #include "gui/window_manager.hpp"
 #include "lib/span.hpp"
@@ -96,5 +97,14 @@ struct Info {
 };
 
 [[nodiscard]] Info info();
+
+// The wallpaper presets (ROADMAP 9.8, the Settings application): 0 is the
+// theme's own. set_wallpaper() may be called from any thread; the desktop
+// thread redraws the work area at its next frame. False past the last.
+inline constexpr uint32_t kWallpaperCount = 4;
+[[nodiscard]] bool set_wallpaper(uint32_t index);
+[[nodiscard]] uint32_t wallpaper();
+[[nodiscard]] lib::StringView wallpaper_name(uint32_t index);  // empty past the last
+[[nodiscard]] bool wallpaper_colors(uint32_t index, Color& top, Color& bottom);
 
 }  // namespace valk::gfx::desktop

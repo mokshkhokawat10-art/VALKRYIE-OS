@@ -90,6 +90,40 @@ constinit lib::FixedString<40> info_text;
 // The frame's dirty region (too large for the thread's stack comfort).
 constinit DirtyRegion frame_region;
 
+// ---- Wallpapers (ROADMAP 9.8) ------------------------------------------------------------
+
+struct Wallpaper {
+    lib::StringView m_name;
+    Color m_top;
+    Color m_bottom;
+    Color m_logo;
+    Color m_logo_shadow;
+    Color m_tagline;
+};
+
+constexpr Wallpaper kWallpapers[kWallpaperCount] = {
+    {"Ocean", kWallpaperTop, kWallpaperBottom, kWallpaperLogo, kWallpaperLogoShadow,
+     kWallpaperTagline},
+    {"Dusk", rgb(0x1A, 0x10, 0x2E), rgb(0x6B, 0x2D, 0x5C), rgb(0x8E, 0x4A, 0x7E),
+     rgb(0x10, 0x08, 0x1C), rgb(0xB0, 0x7A, 0xA8)},
+    {"Forest", rgb(0x0B, 0x1E, 0x16), rgb(0x1F, 0x5A, 0x3A), rgb(0x2F, 0x76, 0x52),
+     rgb(0x06, 0x12, 0x0C), rgb(0x6F, 0xA8, 0x88)},
+    {"Graphite", rgb(0x12, 0x14, 0x18), rgb(0x3A, 0x3F, 0x48), rgb(0x55, 0x5C, 0x68),
+     rgb(0x08, 0x09, 0x0B), rgb(0x8A, 0x92, 0x9E)},
+};
+
+// Set by set_wallpaper(), from any thread, with interrupts off; the desktop thread
+// draws with the index and takes the flag (take_wallpaper_change()).
+constinit uint32_t wallpaper_index = 0;
+constinit bool wallpaper_changed = false;
+
+[[nodiscard]] bool take_wallpaper_change() {
+    const arch::InterruptGuard guard;
+    const bool changed = wallpaper_changed;
+    wallpaper_changed = false;
+    return changed;
+}
+
 // ---- Actions: what an icon or a menu item does ----------------------------------------
 
 enum class ActionKind : uint8_t { kNone, kTerminal, kApp, kReboot, kShutdown };
@@ -316,7 +350,8 @@ void draw_shadowed_text(Surface& s, Point at, lib::StringView text, Color color,
 }
 
 void draw_wallpaper(Surface& s) {
-    s.fill_gradient_v(work_area, kWallpaperTop, kWallpaperBottom);
+    const Wallpaper& paper = kWallpapers[wallpaper_index % kWallpaperCount];
+    s.fill_gradient_v(work_area, paper.m_top, paper.m_bottom);
 
     // The system's mark and name, centred in the work area.
     const int32_t scale = work_area.m_width >= 1280 ? 6 : (work_area.m_width >= 1000 ? 5 : 3);
@@ -330,14 +365,14 @@ void draw_wallpaper(Surface& s) {
 
     draw_icon(s, Icon::kLogo, Point{center - logo_size / 2, top}, logo_size);
     const Point name_at{center - name_width / 2, top + logo_size + 8};
-    s.draw_text(Point{name_at.m_x + 3, name_at.m_y + 3}, name, kWallpaperLogoShadow, scale);
-    s.draw_text(name_at, name, kWallpaperLogo, scale);
+    s.draw_text(Point{name_at.m_x + 3, name_at.m_y + 3}, name, paper.m_logo_shadow, scale);
+    s.draw_text(name_at, name, paper.m_logo, scale);
 
     lib::FixedString<64> tagline;
     tagline.format("%s %s  -  x86_64  -  freestanding C++20", core::kOsName, core::kOsVersion);
     const int32_t tagline_width = Surface::text_width(tagline.view());
     s.draw_text(Point{center - tagline_width / 2, name_at.m_y + name_height + 12}, tagline.view(),
-                kWallpaperTagline);
+                paper.m_tagline);
 }
 
 void draw_desktop_icons(Surface& s) {
@@ -923,6 +958,9 @@ void run(void*) {
         const bool pointer = process_mouse();
         const uint64_t now = timer::uptime_ms();
         update_status(now);
+        if (take_wallpaper_change()) {
+            display.invalidate(work_area);
+        }
         terminal_screen.update_cursor(now, wm::focused() == terminal_window);
         const bool drew = render_frame();
         if (keys || pointer || drew || wm::has_capture()) {
@@ -933,6 +971,36 @@ void run(void*) {
             wait_for_work(next_timed_change(now));
         }
     }
+}
+
+bool set_wallpaper(uint32_t index) {
+    if (index >= kWallpaperCount) {
+        return false;
+    }
+    {
+        const arch::InterruptGuard guard;
+        wallpaper_index = index;
+        wallpaper_changed = true;
+    }
+    wake();
+    return true;
+}
+
+uint32_t wallpaper() {
+    return wallpaper_index;
+}
+
+lib::StringView wallpaper_name(uint32_t index) {
+    return index < kWallpaperCount ? kWallpapers[index].m_name : lib::StringView{};
+}
+
+bool wallpaper_colors(uint32_t index, Color& top, Color& bottom) {
+    if (index >= kWallpaperCount) {
+        return false;
+    }
+    top = kWallpapers[index].m_top;
+    bottom = kWallpapers[index].m_bottom;
+    return true;
 }
 
 Info info() {

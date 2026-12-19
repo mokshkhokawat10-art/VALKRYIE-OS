@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "drivers/keyboard.hpp"
+#include "gui/desktop.hpp"
 #include "gui/event.hpp"
 #include "gui/geometry.hpp"
 #include "gui/icons.hpp"
@@ -27,7 +28,8 @@ static_assert(static_cast<uint8_t>(Key::kEnter) == static_cast<uint8_t>(drivers:
                   static_cast<uint8_t>(Key::kScrollLock) ==
                       static_cast<uint8_t>(drivers::Key::kScrollLock),
               "sys::gui::Key mirrors drivers::Key");
-static_assert(static_cast<uint8_t>(Icon::kLogo) == static_cast<uint8_t>(gfx::Icon::kLogo),
+static_assert(static_cast<uint8_t>(Icon::kApplications) ==
+                  static_cast<uint8_t>(gfx::Icon::kApplications),
               "sys::gui::Icon mirrors gfx::Icon");
 static_assert(kClosable == wm::kFlagClosable && kMinimizable == wm::kFlagMinimizable &&
                   kResizable == wm::kFlagResizable && kMaxTitle == wm::kMaxTitle &&
@@ -40,7 +42,7 @@ static_assert(kModifierShift == drivers::kModifierShift &&
               "sys::gui modifier and button bits mirror the drivers'");
 
 // The number of icons; an icon value past the last wraps around.
-constexpr uint8_t kIconCount = static_cast<uint8_t>(gfx::Icon::kLogo) + 1;
+constexpr uint8_t kIconCount = static_cast<uint8_t>(gfx::Icon::kApplications) + 1;
 
 [[nodiscard]] gfx::Icon to_icon(Icon icon) {
     return static_cast<gfx::Icon>(static_cast<uint8_t>(icon) % kIconCount);
@@ -246,6 +248,47 @@ Status wait_event(Window window, Event& out) {
         out = to_event(event);
     }
     return status;
+}
+
+// ---- ROADMAP 9.8 -----------------------------------------------------------------
+
+static_assert(kWallpaperCount == gfx::desktop::kWallpaperCount,
+              "sys::gui's wallpapers are the desktop's");
+
+Status screen_size(int32_t& width, int32_t& height) {
+    if (!gfx::desktop::ready()) {
+        return Status::kUnsupported;
+    }
+    const gfx::desktop::Info info = gfx::desktop::info();
+    width = info.m_width;
+    height = info.m_height;
+    return Status::kOk;
+}
+
+Status set_wallpaper(uint32_t index) {
+    if (!gfx::desktop::ready()) {
+        return Status::kUnsupported;
+    }
+    return gfx::desktop::set_wallpaper(index) ? Status::kOk : Status::kInvalidArgument;
+}
+
+uint32_t wallpaper() {
+    return gfx::desktop::wallpaper();
+}
+
+lib::StringView wallpaper_name(uint32_t index) {
+    return gfx::desktop::wallpaper_name(index);
+}
+
+Status wallpaper_colors(uint32_t index, Color& top, Color& bottom) {
+    gfx::Color first = 0;
+    gfx::Color second = 0;
+    if (!gfx::desktop::wallpaper_colors(index, first, second)) {
+        return Status::kInvalidArgument;
+    }
+    top = first;
+    bottom = second;
+    return Status::kOk;
 }
 
 }  // namespace valk::sys::gui

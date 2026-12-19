@@ -22,6 +22,12 @@ enum class Icon : uint8_t {
     kPower,
     kReboot,
     kLogo,  // the system's mark, on the start button
+    // ROADMAP 9.8: the desktop applications added for the release.
+    kFolder,
+    kFile,
+    kSettings,
+    kSystemInfo,
+    kApplications,
 };
 
 // Draws `icon` in the `size` x `size` square whose top left corner is `at`.
