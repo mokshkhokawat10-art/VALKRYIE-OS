@@ -10,6 +10,40 @@ working in QEMU, as recorded in the ROADMAP row. Neither means "tested": the
 boot and compile-time test suites have not been run since the x86_64
 migration.
 
+## Unreleased: Phase 10 (2026-12-21, branch `x86_64-migration`)
+
+Hardware discovery and device management, after 0.2.0. Status and evidence: the
+Phase 10 section of [docs/ROADMAP.md](docs/ROADMAP.md); design: ARCHITECTURE.md §5,
+§7, §9, §10.
+
+- **PCI** (10.1–10.3): configuration access through ports `0xCF8`/`0xCFC` or ECAM
+  (from ACPI's MCFG, checked against the ports), every access checked; enumeration
+  of every configured bus, across PCI-to-PCI bridges, with BARs sized and
+  capabilities walked; a table of functions with class, vendor and model names.
+- **Interrupts** (10.4): the local APIC in virtual-wire mode for MSI; 64 MSI vectors
+  (`0x40`–`0x7F`); shared IRQ lines; MSI-X, MSI or INTx for PCI functions, released
+  cleanly; `nomsi` on the kernel command line.
+- **ACPI** (10.5, 10.6): the RSDP from GRUB (BIOS and UEFI) or the BIOS areas,
+  RSDT/XSDT, FADT, MADT, MCFG, HPET, DSDT, with checksums; ACPI mode, `\_S5`
+  soft-off, the FADT's reset register, the PM timer, the SCI and the power button.
+  `shutdown` and `reboot` sync the file systems and try ACPI first.
+- **Drivers** (10.7): a driver framework (match tables; BARs as MMIO windows,
+  interrupts, DMA buffers, `attach`/`start`/`detach`); a driver for QEMU's edu
+  device with a self-test (MSI, factorial, DMA); system drivers for the chipset,
+  the IDE controller and the display.
+- **Device registry** (10.8): every device of every bus in one tree, with driver,
+  state, resources and interrupt counts; detach and attach. Shell: `devices`,
+  `devinfo`, `devctl`, `lspci`, `acpi`, `interrupts`, `drivers`.
+- **Ring 3** (10.9): system calls 22 `device_info` and 23 `hardware_info`;
+  `/bin/hwinfo`.
+- **Desktop** (10.10): the Device Manager (Devices icon, start menu); System
+  Information's Hardware section.
+- Demonstrated in QEMU, 135 of 135 checks (i440FX and Q35, BIOS and UEFI); MSI-X
+  not demonstrated; no test suite run.
+- `make clean`, run for the clean build, deleted the git-ignored `build/dev/`
+  (earlier phases' demonstration evidence) and `build/release/` (the 0.1.0 and
+  0.2.0 release builds); see the ROADMAP's status summary.
+
 ## 0.2.0 (2026-12-19, branch `x86_64-migration`)
 
 Everything after 0.1.0: processes and ring 3 (Phase 8), storage and FAT32,

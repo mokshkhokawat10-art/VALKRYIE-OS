@@ -28,6 +28,8 @@ enum class Icon : uint8_t {
     kSettings,
     kSystemInfo,
     kApplications,
+    // ROADMAP 10.10: the Device Manager.
+    kHardware,
 };
 
 // Draws `icon` in the `size` x `size` square whose top left corner is `at`.

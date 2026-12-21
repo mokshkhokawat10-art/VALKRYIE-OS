@@ -88,6 +88,15 @@ void run_diskinfo(const Arguments& args);
 void run_partitions(const Arguments& args);
 void run_readsector(const Arguments& args);
 
+// hardware_commands.cpp (ROADMAP 10.8)
+void run_devices(const Arguments& args);
+void run_devinfo(const Arguments& args);
+void run_devctl(const Arguments& args);
+void run_lspci(const Arguments& args);
+void run_acpi(const Arguments& args);
+void run_interrupts(const Arguments& args);
+void run_drivers(const Arguments& args);
+
 // shell.cpp: an error line in red, "<command>: <message>" or
 // "<command>: <subject>: <status>". Always on the console, also while the
 // command's output goes to a file or a pipe (ROADMAP 9.8).

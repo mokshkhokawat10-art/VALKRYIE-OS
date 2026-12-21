@@ -1,5 +1,6 @@
 // System Information (ROADMAP 9.8, include/systeminfo/systeminfo.hpp): two
-// columns of labelled values, read again from the services once a second.
+// columns of labelled values, read again from the services once a second;
+// since ROADMAP 10.10 with what hardware discovery found.
 
 #include "systeminfo/systeminfo.hpp"
 
@@ -11,6 +12,7 @@
 #include "lib/string_view.hpp"
 #include "sys/fs.hpp"
 #include "sys/gui.hpp"
+#include "sys/hardware.hpp"
 #include "sys/process.hpp"
 #include "sys/storage.hpp"
 #include "sys/system.hpp"
@@ -120,6 +122,44 @@ void draw_processor(Column& c) {
     c.row("Features", list.view());
 }
 
+// ROADMAP 10.10: what hardware discovery found (sys/hardware.hpp). The Device
+// Manager has the details.
+void draw_hardware(Column& c) {
+    c.heading("Hardware");
+    sys::HardwareSummary h;
+    if (sys::hardware_summary(h) != sys::Status::kOk) {
+        c.line("unavailable", kDim);
+        return;
+    }
+    lib::FixedString<96> value;
+    if ((h.m_flags & sys::kHardwareAcpi) != 0) {
+        value.format("%s, OEM \"%s\", %u tables", h.m_acpi_revision >= 2 ? "2.0+" : "1.0",
+                     view_of(h.m_acpi_oem, sizeof(h.m_acpi_oem)), h.m_acpi_tables);
+        c.row("ACPI", value.view());
+    } else {
+        c.row("ACPI", "no tables", kDim);
+    }
+    value.format("%u of %u enabled; one used", h.m_cpus_enabled, h.m_cpus);
+    c.row("CPUs", value.view());
+    if ((h.m_flags & sys::kHardwareLocalApic) != 0) {
+        value.format("8259 PICs, local APIC; MSI %u/%u", h.m_msi_vectors_used,
+                     h.m_msi_vectors_total);
+    } else {
+        value.format("8259 PICs; no MSI");
+    }
+    c.row("Interrupts", value.view());
+    value.format("%u functions, %s", h.m_pci_functions,
+                 (h.m_flags & sys::kHardwareEcam) != 0 ? "ECAM" : "mechanism #1");
+    c.row("PCI", value.view());
+    value.format("%u: %u bound, %u without a driver", h.m_devices, h.m_bound, h.m_no_driver);
+    c.row("Devices", value.view(), h.m_failed == 0 ? kText : kError);
+    value.format("%s%s%s",
+                 (h.m_flags & sys::kHardwareSoftOff) != 0 ? "ACPI S5 soft-off" : "emulator ports",
+                 (h.m_flags & sys::kHardwarePowerButton) != 0 ? ", power button" : "",
+                 (h.m_flags & sys::kHardwareResetRegister) != 0 ? ", reset register" : "");
+    c.row("Power", value.view());
+}
+
 void draw_memory(Column& c) {
     c.heading("Memory");
     sys::MemoryInfo memory;
@@ -209,6 +249,7 @@ void redraw(Window window) {
     Column left{window, kMargin, kMargin, column_width};
     draw_system(left);
     draw_processor(left);
+    draw_hardware(left);
     Column right{window, 2 * kMargin + column_width, kMargin, column_width};
     draw_memory(right);
     draw_display(right);
@@ -223,7 +264,7 @@ void main(void*) {
     sys::gui::WindowSpec spec;
     sys::copy_string("System Information", spec.m_title);
     spec.m_width = 760;
-    spec.m_height = 440;
+    spec.m_height = 520;  // ROADMAP 10.10: room for the hardware rows
     spec.m_flags = sys::gui::kClosable | sys::gui::kMinimizable | sys::gui::kResizable;
     spec.m_background = kBackground;
     spec.m_icon = sys::gui::Icon::kSystemInfo;

@@ -19,15 +19,26 @@ demonstrated*: implemented, never seen running (the backlogs list these).
 
 ## Status summary
 
-As of 2026-12-19:
+As of 2026-12-21:
 
 | State | Scope |
 |---|---|
-| Implemented | Day 1 to 9.8 and the stabilization pass, except 1.8, 2.8 and 4.7 |
-| Demonstrated in QEMU | Day 1 and X.1 (their boot tests passed at the time); the desktop, shell and System Monitor (0.1.0); 8.4–8.6; 9.1–9.8; parts of the stabilization pass. **UEFI boot** since 2026-12-19 (9.8.7); everything else on BIOS. The **release image 0.2.0** on BIOS and UEFI (9.8.8) |
-| Released | 0.1.0 (2026-12-12) and **0.2.0** (2026-12-19), local builds in `build/release/`, never published (docs/RELEASE.md) |
-| Implemented, not yet demonstrated | The VGA text fallback (3.6); the items of the verification backlogs |
-| Not started | 1.8, 2.8, 4.7 (P1). Nothing is planned after 9.8 |
+| Implemented | Day 1 to 9.8, the stabilization pass and Phase 10 (10.1–10.10), except 1.8, 2.8 and 4.7 |
+| Demonstrated in QEMU | Day 1 and X.1 (their boot tests passed at the time); the desktop, shell and System Monitor (0.1.0); 8.4–8.6; 9.1–9.8; parts of the stabilization pass. **UEFI boot** since 2026-12-19 (9.8.7); everything else on BIOS. The **release image 0.2.0** on BIOS and UEFI (9.8.8). **Phase 10** on 2026-12-21: i440FX and Q35, BIOS and UEFI (the Phase 10 section) |
+| Released | 0.1.0 (2026-12-12) and **0.2.0** (2026-12-19), never published (docs/RELEASE.md). Phase 10 is not in a release |
+| Implemented, not yet demonstrated | The VGA text fallback (3.6); MSI-X (10.4); the items of the verification backlogs |
+| Not started | 1.8, 2.8, 4.7 (P1). Nothing is planned after Phase 10 |
+
+> **Lost on 2026-12-21: `build/dev/` and `build/release/`.** A `make clean` run for
+> Phase 10's from-scratch build check removed `build/`, and with it the
+> development evidence of Phases 8.4–9.8 and of release 0.2.0 (ISOs, serial logs,
+> transcripts, screenshots and the QMP scripts) and the local release builds of
+> 0.1.0 and 0.2.0. They were git-ignored and are not recoverable. The results this
+> file records for them were written when the evidence existed and stand as
+> written; references below to files in `build/dev/` and `build/release/` point to
+> what is gone. The releases can be rebuilt from their commits (docs/RELEASE.md:
+> same kernel and initrd, different ISO bytes). Phase 10's evidence was made again
+> afterwards and is in `build/dev/phase10/`.
 
 | Phase | Scope | Status |
 |---|---|---|
@@ -42,6 +53,7 @@ As of 2026-12-19:
 | Day 7 | Integration, release, docs, UEFI | In progress, on branch `x86_64-migration`: 7.1–7.6 implemented or written 2026-12-12 (plan revised: implementation only), committed 2026-12-12 (`1a85eed`). Release image 0.1.0 generated 2026-12-12, BIOS + UEFI; **booted on BIOS** in QEMU 2026-12-12 into the graphical desktop, the shell and the System Monitor explored interactively (reported by you); **UEFI boot not demonstrated** (7.3, 7.6). No tests run. Verification backlog in the Day 7 section. UEFI boot was first demonstrated on 2026-12-19, with the 9.8 kernel (9.8.7) |
 | Phase 8 | Processes | In progress, on branch `x86_64-migration`: 8.1 (process control block and process manager), 8.2 (private address spaces, CR3 switching), 8.3 (process lifecycle) and 8.4 (ring 3 foundation) implemented 2026-12-12; build with zero warnings; committed 2026-12-12 in one commit for 8.1–8.4. The ring 3 demonstration was exercised 2026-12-12 in QEMU with the Phase 8.4 development ISO: `ring3-exit` ran in ring 3 and exited with code 55; `ring3-fault` took a user-mode page fault on kernel memory and ended with exit code 142; the kernel and the shell went on (8.4 row). 8.5A (kernel system-call infrastructure: dispatcher, six calls, checked user-memory copies, `SYSCALL`/`SYSRET` beside `int 0x80`) implemented 2026-12-12; its eight ring-3 demonstration programs added 2026-12-13; build with zero warnings; **demonstrated** 2026-12-13 in QEMU with the Phase 8.5A development ISO: all eight programs ended as expected, through both `SYSCALL` and `int 0x80`, in two boots (8.5A row); committed 2026-12-13 (see the changelog). 8.5B (user-space system-call library: C++ wrappers over the 8.5A ABI, `Result`/`Error`, process information, console output, a minimal runtime, a separate user build; eight applications in C++) implemented 2026-12-13; build with zero warnings; **demonstrated** 2026-12-13 in QEMU with the Phase 8.5B development ISO: all eight applications ended as expected, every call through the library's `SYSCALL` (8.5B row); committed 2026-12-13 (see the changelog). 8.6 (ELF64 executable loader: static ET_EXEC files from the VFS into their own address spaces, per-segment permissions, zero-filled .bss, a System V initial stack below a guard gap, `exec::spawn_elf()`; four ELF programs in the initrd's `/bin`) implemented 2026-12-13; build with zero warnings; **demonstrated** 2026-12-13 in QEMU with the Phase 8.6 development ISO: 31 of 31 checks passed in each of three boots (8.6 row); committed 2026-12-13 (see the changelog). The rest of Phase 8 is not verified (backlogs in the Phase 8 section) |
 | Phase 9 | Persistent storage; interactive user programs (9.7); shell, pipes, desktop applications, release 0.2.0 (9.8) | In progress, on branch `x86_64-migration`: 9.1 (block device subsystem: a generic `BlockDevice` interface whose public calls check every request, a device registry with stable ids and names, a RAM-backed device and its factory, the `fs::Volume` boundary for future file systems) implemented 2026-12-13; build with zero warnings; **demonstrated** 2026-12-13 in QEMU with the Phase 9.1 development ISO: 69 of 69 checks passed in each of two boots (9.1 row); committed 2026-12-13 (see the changelog). 9.2 (ATA/IDE PIO driver: both legacy channels, master and slave, IDENTIFY DEVICE, LBA28 PIO reads and writes with bounded waits, FLUSH CACHE, read-only disks, a sleeping lock per channel, registration as `ata0`…; a persistent raw development disk for QEMU; `lsblk` and `readsec` in the shell) implemented 2026-12-13; build with zero warnings; **demonstrated** 2026-12-13 in QEMU with the Phase 9.2 development ISO and the development disk as primary IDE master: 48 of 48 checks in each boot with the disk, the writes of each boot found intact by the next, 35 of 35 with the disk read-only (`ataro`, on a copy), absent drives handled without a disk attached (9.2 row); committed 2026-12-13 (see the changelog). 9.3 (storage I/O manager: multi-sector and byte-range transfers with every argument checked first, one sleeping lock per disk shared by its partitions, counters and error records; MBR partition tables, primary partitions registered as block devices `ata0p1`… with partition-relative I/O; shell commands `disks`, `partitions`, `diskinfo`, `readsector`; a partitioned development disk) implemented 2026-12-13; full rebuild with zero warnings; **demonstrated** 2026-12-14 in QEMU with the Phase 9.3 development ISO: 93 of 93 and 94 of 94 checks with the partitioned disk, 96 of 96 in both two-disk runs, each of five runs found the previous run's writes, 27 of 29 without a disk (the two failed checks need a disk) (9.3 row); committed 2026-12-14 (see the changelog). 9.4 (FAT32: boot sector and BPB, FAT and cluster management with free-cluster tracking and chain checks against loops and bad or reserved values, 8.3 and long names, subdirectories, files over many clusters with create, read, write, append, truncate and delete; VFS mount points and a VFS lock, mount, unmount and detection; every FAT32 volume mounted on `/mnt/<device>` at boot; shell `mount`, `umount`, `df`, `write`, `rm`, `truncate`; a FAT32 development disk made by mtools) implemented 2026-12-14; full rebuild with zero warnings; **demonstrated** 2026-12-14 in QEMU with the Phase 9.4 development ISO: 130 of 130 checks on the fresh disk, then 133 of 133 in each of four further runs, each finding the previous run's files; no disk handled; the new shell commands used; mtools read back what the kernel wrote; the 8.6 and 9.3 demonstrations still pass on this kernel (9.4 row); committed 2026-12-14 (see the changelog). 9.5 (FAT32 services: metadata with attributes and timestamps, rename and move of files and directories with cycle checks, an access-control abstraction with read-only and read-write mount policies and FAT's read-only attribute, lookups through cached directory entries, `rmdir`/`rm -r`/`mkdir -p`, a bounded 32 KiB sector cache per volume with explicit invalidation; service calls `rename`, `set_attributes`, `sync`, a richer `stat`; shell `mv`, `stat`, `attrib`, `rmdir`, `sync`, `ls -l`) implemented 2026-12-14; builds with zero warnings; **demonstrated** 2026-12-14 in one QEMU shell session with the Phase 9.5 development image on a copy of the FAT32 disk, mtools reading the result back (9.5 row); the paths that session did not reach are implemented only (9.5 backlog); no test suite run; committed 2026-12-15 (see the changelog). 9.6 (reliability: recursive removal stops at mount points, a missing source is reported, directory moves undone or the volume stopped when the disk refuses a write; user-space file access: system calls `open`, `read`, `write`, `close`, `stat`, descriptor tables per process with clean-up when it ends, termination deferred inside file operations, user library wrappers) implemented 2026-12-15; builds with zero warnings; **demonstrated** 2026-12-15 in QEMU on copies of the FAT32 disk: 7 of 7 checks in each of two boots, the shell fixes, and moves with injected disk errors (9.6 row); no test suite run; committed 2026-12-15 (see the changelog). A stabilization pass followed on 2026-12-16: ten defects fixed, outdated test expectations updated; builds with zero warnings; **demonstrated in part** in one QEMU boot (the section after 9.6); no test suite run. 9.7 (interactive user programs: child processes, arguments, foreground programs, keyboard input in ring 3, Ctrl+C, programs from the shell, user library) implemented 2026-12-16; builds with zero warnings; **demonstrated** 2026-12-16 in QEMU in the text console and on the desktop (the 9.7 section); no test suite run; committed 2026-12-17. 9.8 (current directory per process, system calls 14–21, pipes and standard streams, redirection and pipelines in the shell, background output fixed, eight programs; File Manager, Applications, System Information, Settings; UEFI boot and persistence across boots shown) implemented 2026-12-18 to 2026-12-19; builds with zero warnings; **demonstrated** 2026-12-19 in QEMU on BIOS and UEFI (the 9.8 section); committed `56f5b7d`, `8f49343`; no test suite run. **Release 0.2.0** (9.8.8): built with `make release` 2026-12-19, the image demonstrated in QEMU on BIOS and UEFI, committed as `release: VALKRYIE OS 0.2.0` (the 9.8 section, docs/RELEASE.md) |
+| Phase 10 | Hardware discovery and device management | **Implemented and demonstrated** 2026-12-21 on branch `x86_64-migration`, in one local commit: PCI configuration access, enumeration and identification (10.1–10.3); the local APIC, MSI vectors, shared IRQ lines and PCI interrupt routing (10.4); ACPI tables (10.5) and fixed-hardware power management (10.6); the driver framework with the edu driver and the system drivers (10.7); the device registry and its management (10.8); `/bin/hwinfo` over system calls 22–23 (10.9); the Device Manager and System Information's hardware rows (10.10). A clean build with zero warnings; 135 checks in four demonstration scripts on i440FX and Q35, BIOS and UEFI, all passed (the Phase 10 section). MSI-X not demonstrated; no test suite run |
 
 > **Dependency fix.** In the original plan the keyboard (Day 3) comes before
 > interrupt handling (Day 4), but an IRQ-driven keyboard needs the IDT and the remapped
@@ -812,14 +824,127 @@ scripts, logs and screenshots are in `build/dev/release-0.2.0/` (not in the repo
 
 ---
 
+## Phase 10 — Hardware discovery and device management (2026-12-21)
+
+Scope: your brief of 2026-12-21. Ten tasks in order on the 0.2.0 baseline, a QEMU
+demonstration, documentation and one local commit; no test suites. Design in
+ARCHITECTURE.md §5 (local APIC, MSI, shared lines, PCI interrupts) and §7 (PCI,
+ACPI, driver framework and device registry), with §9 and §10 for the user side.
+
+| Task | Scope | Status |
+|---|---|---|
+| 10.1 | PCI configuration access: mechanism #1 with its presence test; ECAM from ACPI's MCFG, used only if it reads 00:00.0 as mechanism #1 does; every access checked (alignment, size, ECAM window), a refused one reads all ones and is counted; the configuration format as constexpr code with compile-time checks (`include/pci/config.hpp`, `kernel/pci/config.cpp`, `pci_checks.cpp`) | Done: implemented, demonstrated: mechanism #1 on i440FX, ECAM (4096 bytes per function) on Q35 |
+| 10.2 | Enumeration: root buses (bus 0, or one per function of a multi-function host bridge), bridges' secondary buses through a bounded queue, each bus once, no recursion; headers, BARs sized with decoding off and restored, capability lists bounded against loops (`kernel/pci/enumerate.cpp`) | Done: implemented, demonstrated, a bus behind a PCI-to-PCI bridge included |
+| 10.3 | The table of functions (64) and identification: class, subclass and programming-interface names, vendors, the models of QEMU's and common devices; one log line or more per function (`include/pci/pci.hpp`, `ids.hpp`) | Done: implemented, demonstrated |
+| 10.4 | Interrupt routing and MSI: the local APIC in virtual-wire mode (xAPIC or x2APIC), MSI vectors `0x40`–`0x7F` with allocation, dispatch and the spurious vector; shared IRQ lines in the IRQ module; PCI MSI-X, MSI and INTx (the firmware's routing) with release; `nomsi` (`kernel/interrupts/apic.cpp`, `msi.cpp`, `irq.cpp`, `kernel/pci/interrupts.cpp`) | MSI and INTx: done, demonstrated (edu, both). MSI-X: implemented, not demonstrated (no driver for a device that has it) |
+| 10.5 | ACPI: the RSDP from Multiboot2 tags 14/15 or the BIOS areas; RSDT or XSDT; every table's header and checksum; the FADT, MADT, MCFG, HPET and DSDT; the I/O APICs' and the HPET's registers read; constexpr parsers with compile-time checks on sample tables (`include/acpi/tables.hpp`, `kernel/acpi/acpi.cpp`, `acpi_checks.cpp`) | Done: implemented, demonstrated on SeaBIOS (ACPI 1.0, RSDT) and OVMF (2.0 and later, XSDT) |
+| 10.6 | ACPI power management, fixed hardware only: ACPI mode through the SMI port, `\_S0`–`\_S5` from the DSDT and SSDTs, S5 power-off, the FADT's reset register, the PM timer, every GPE disabled, the SCI as a shared handler, the power button through the `acpi` thread to a clean shutdown (file systems synced); `sys::shutdown()` and `sys::reboot()` try ACPI first (`include/acpi/aml.hpp`, `kernel/acpi/power.cpp`) | Done: implemented, demonstrated: the power button powered off through S5 after a sync, and `reboot` reset Q35 through its reset register |
+| 10.7 | The driver framework: the `Driver` contract with match tables, `attach()`, `start()` and `detach()`; the `PciDevice` a driver gets (configuration space, BARs as MMIO windows, bus mastering, interrupts, DMA buffers, sleeping, a status line); clean-up of a failed attach; the QEMU edu driver; six system drivers; the driver table (`include/drivers/driver.hpp`, `include/arch/x86/mmio.hpp`, `drivers/edu/`, `kernel/devices/`) | Done: implemented, demonstrated: two edu devices with their self-tests (MSI, factorial interrupt, DMA round trip), the system drivers' checks |
+| 10.8 | The central device registry: every device of five buses in one tree, states, drivers, status lines, resources, live interrupt counts; detach and attach of PCI drivers under a sleeping lock; the hardware services (`include/sys/hardware.hpp`); the shell's `devices`, `devinfo`, `devctl`, `lspci`, `acpi`, `interrupts`, `drivers` | Done: implemented, demonstrated, detach and attach included |
+| 10.9 | The hardware information application: system calls 22 (`device_info`) and 23 (`hardware_info`) with fixed ABI records; user library wrappers; `/bin/hwinfo` (summary and tree, `list`, `pci`, `irq`, one device) in ring 3 | Done: implemented, demonstrated |
+| 10.10 | Desktop: the Device Manager (desktop icon, start menu, `run devmgr`; tree, details, live counters, Detach and Attach); System Information's Hardware rows | Done: implemented, demonstrated |
+
+**Decisions.** The 8259s stay the controller of every line: the local APIC is on
+only to receive MSI (moving the lines to the I/O APIC would change every driver's
+interrupt path). No AML is interpreted: the fixed hardware and the tables' static
+data are used, `_PRT` is not (INTx uses the firmware's routing), and only S5 is
+entered. The legacy drivers are still set up by `kmain`, and the registry records
+them with the outcome; PCI functions go through the driver table. The edu device is
+QEMU's test device: it is the one PCI device that answers interrupts and DMA
+without a large driver, so it exercises the framework end to end.
+
+**Demonstrated** 2026-12-21 in QEMU 8.2 (`qemu64`, 256 MiB, headless), on the final
+tree after a clean build, with scripts in `build/dev/phase10/scripts/` (not in the
+repository; the serial logs, transcripts `final-*.txt` and screenshots are in
+`build/dev/phase10/`). 135 checks, all passed.
+- *Boot, four machines (`demo_boot.py`, 54 checks).*
+  - **i440FX, SeaBIOS**, with two edu devices, one behind a PCI-to-PCI bridge, an
+    xHCI and an HD Audio controller:
+    - ACPI 1.0 through the RSDT (FACP, APIC, HPET, WAET, DSDT), the MADT (one
+      processor, I/O APIC 0 with GSI 0–23, five overrides), the HPET (3 timers,
+      100 MHz);
+    - the local APIC in virtual-wire mode, MSI vectors `0x40`–`0x7F`;
+    - mechanism #1, the bridge to bus 01 and the edu device on it, 2 buses;
+    - `\_S5` (types 0, 0), ACPI mode entered through port `0xB2`, the SCI on IRQ 9;
+    - the bindings: host, ISA and PCI bridges, `ata` (legacy ports), `framebuffer`
+      (BAR0), `acpi` (PM base `0x600` as the FADT says), both edu devices (MSI
+      `0x40` and `0x41`); the e1000, xHCI and HD Audio controllers recorded as
+      having no driver yet;
+    - both edu self-tests passed (interrupt, 10! = 3628800, 256-byte DMA out and
+      back), then the desktop.
+  - **Q35**: the MCFG, ECAM at `0xB0000000`, every function through ECAM; the reset
+    register `0xCF9`; the ICH9 LPC bridge's ACPI base; the AHCI controller without
+    a driver; the edu self-test.
+  - **UEFI (OVMF)**: the RSDP from tag 15 (ACPI 2.0 or later), the XSDT, the MADT,
+    the local APIC, `\_S5`, the edu self-test.
+  - **`nomsi`**: the edu device on INTA, IRQ 11 (vector `0x2B`), a shared
+    level-triggered line; its self-test passed through INTx.
+- *Shell and ring 3 (`demo_shell.py`, 70 checks)*, text console with a copy of the
+  FAT32 development disk:
+  - `devices` (the tree, the disk and its partitions under the IDE controller),
+    `devices -l`, `lspci -v`, `acpi`, `interrupts` (IRQ 9 shared, by `acpipm`;
+    MSI 1 of 64), `drivers`, `devinfo` of the edu device;
+  - `devctl detach`: interrupt released, MSI 0 of 64; `devctl attach`: bound
+    again, self-test passed, MSI 1 of 64; detaching the IDE controller refused
+    (its driver cannot), an unknown id refused;
+  - `/bin/hwinfo`, `hwinfo pci`, `hwinfo irq`, `hwinfo <id>`, `hwinfo list`,
+    and `hwinfo 999` (exit code 1);
+  - **the power button**: a file written to `/mnt/ata0p1`, then QMP
+    `system_powerdown`; the kernel logged the press, synced the file systems and
+    entered S5 through PM1a control `0x604`; QEMU stopped (status `shutdown`)
+    without the emulators' fallback; mtools then read the file from the disk copy.
+- *Desktop (`demo_desktop.py`, 4 checks and 7 screenshots)*: the Devices icon; the
+  Device Manager opened by a double click on it; the edu device selected (MSI
+  `0x40`, its interrupt count, resources), detached (Delete) and attached again
+  (Insert; the self-test ran again); System Information's Hardware rows; the start
+  menu's Device Manager entry.
+- *Reset (`demo_reboot.py`, 7 checks)*: `reboot` on Q35 logged the reset through
+  `0xCF9` = `0x0F`, and the machine reset (with `-no-reboot`, QEMU stopped it). The
+  8042's commands were traced (`-trace pckbd_kbd_write_command`): none came after
+  that line, so the 8042 reset pulse was not needed.
+- *Build*: from scratch, `make` and `make iso` with zero warnings; no
+  `.init_array` or `.ctors`; the ISO boots on BIOS and UEFI.
+- *Not run:* `make test`, `make check-i686`, `make check-x86_64` (your brief);
+  real hardware.
+
+**Implemented, not demonstrated (verification backlog).**
+- MSI-X (e1000e, virtio and NVMe have it, but none has a driver); x2APIC mode;
+  a local APIC the firmware disabled; MSI with a 32-bit message address only.
+- ECAM below a PCIe root port or bridge on Q35; a bridge without bus numbers; a
+  multi-function host bridge; more than 64 functions; capability lists that loop.
+- ACPI: PM1b blocks; a reset register in memory or PCI configuration space; GPEs
+  raised while disabled; a control-method power button; hardware-reduced ACPI;
+  tables above 4 GiB or with a bad checksum; an RSDP found in the BIOS areas only.
+- The registry full; a driver whose `attach()` fails after taking an interrupt (the
+  clean-up path); the IDE driver refusing native-PCI mode; the display driver on
+  VGA text; SMP machines (more processors in the MADT).
+- The Device Manager with the mouse beyond the icon (its buttons, the wheel), and
+  with more devices than its list shows.
+
+**Known limitations.**
+- No AML interpreter: no `_PRT`, `_PTS`, `_WAK` or other methods, no sleep state
+  but S5, no thermal zones or battery, no GPE handling (all disabled).
+- One processor; the I/O APICs are described, not used; one MSI vector per
+  function (no multiple-message MSI), entry 0 of an MSI-X table.
+- PCI keeps the firmware's bus numbers and BARs (no resource assignment, no
+  hot-plug); memory BARs and ECAM above 4 GiB are out of the direct map's reach.
+- 96 devices, 64 PCI functions, four DMA buffers per device, DMA below 4 GiB.
+- Drivers: the edu test device and the system drivers. No AHCI, USB, audio or
+  network driver yet; the framework is ready for them (ARCHITECTURE.md §7). The
+  ATA driver still finds its disks on the legacy ports by itself; the `ata`
+  binding records that the IDE controller is in compatibility mode.
+- Ring 3 reads the registry; only the kernel's services (shell, desktop) manage it.
+
+---
+
 ## Feature classification
 
 | Priority | Features |
 |---|---|
 | **P0** | Multiboot2 boot into a 32-bit kernel · x86_64 migration (long-mode switch, higher-half kernel) · serial log · VGA text and framebuffer consoles · GDT and TSS, IDT, exceptions · PIC + PIT · PS/2 keyboard · PMM · in-kernel shell with system commands · basic desktop with terminal window · bootable ISO · headless boot test |
 | **P1** | #DF on an IST stack · VMM + direct map · kernel heap · kernel threads + preemptive scheduler · VFS + ramfs + initrd · shell history/editing, `ls`/`cat`/`date`/`ps` · double buffering · window manager · PS/2 mouse · host unit tests |
-| **P2** | Ring 3 processes, `int 0x80`/`SYSCALL` syscalls, ELF loader · per-process address spaces · block device layer and RAM disk (9.1) · ATA PIO (9.2) · storage I/O manager and MBR partitions (9.3) · FAT32 file system, mount points (9.4) · FAT32 metadata, rename and move, mount policies, sector cache (9.5) · file system calls, descriptors per process (9.6) · APIC · UEFI boot · second GUI app |
-| **Out of scope** | SMP, networking, USB, sound, full ACPI, swap, dynamic linking, real-hardware validation, security hardening |
+| **P2** | Ring 3 processes, `int 0x80`/`SYSCALL` syscalls, ELF loader · per-process address spaces · block device layer and RAM disk (9.1) · ATA PIO (9.2) · storage I/O manager and MBR partitions (9.3) · FAT32 file system, mount points (9.4) · FAT32 metadata, rename and move, mount policies, sector cache (9.5) · file system calls, descriptors per process (9.6) · APIC · UEFI boot · second GUI app · PCI enumeration, MSI, ACPI tables and fixed-hardware power management, a driver framework and device registry (Phase 10) |
+| **Out of scope** | SMP, networking, USB, sound, an AML interpreter, swap, dynamic linking, real-hardware validation, security hardening |
 
 Realistic outcome for 7 days: all P0 items and some P1 items. P2 items are
 listed so the architecture leaves room for them, not as commitments.
@@ -840,9 +965,33 @@ listed so the architecture leaves room for them, not as commitments.
 | Builds slow on `/mnt/c` | Slow iteration | Resolved 2026-12-06: the canonical repo is on ext4 (`/home/moksh/VALKRYIE-OS`) |
 | GRUB's `x86_64-efi` platform is missing | The ISO boots on BIOS only; UEFI untestable | Resolved 2026-12-12: `grub-efi-amd64-bin` installed; the 0.1.0 image has a UEFI boot entry. `make iso`, `make release` and `make check-toolchain` still report a missing platform, and `REQUIRE_UEFI=1` makes a release fail without it |
 | Days 3–7 have run only in demonstration boots on BIOS (release 0.1.0, then each phase's development ISO), never under the boot tests | Unknown bugs in the demo path | The verification backlog (Day 7 section), boot tests first |
+| Phase 10 switches the local APIC on and runs ACPI's SMI handshake; only QEMU's SeaBIOS and OVMF have seen it | On real firmware the PICs' delivery or the SCI could misbehave | Each step logs what it found and leaves out what is missing; `nomsi` keeps PCI on INTx; the APIC is left alone when the firmware disabled it (Phase 10 section) |
+| `make clean` is `rm -rf build/`, and `build/` also holds hand-made evidence (`build/dev/`) and release builds (`build/release/`) | Lost on 2026-12-21 (status summary) | Never run it without listing `build/` first; move evidence that must last out of `build/` |
 
 ## Changelog
 
+- 2026-12-21 — Phase 10, hardware discovery and device management, on branch
+  `x86_64-migration`, local only, one commit (`feat(hardware): ...`).
+  - New: `include/pci/`, `kernel/pci/` (10.1–10.4); `include/interrupts/apic.hpp`,
+    `msi.hpp`, `kernel/interrupts/apic.cpp`, `msi.cpp` (10.4); `include/acpi/`,
+    `kernel/acpi/` (10.5, 10.6); `include/arch/x86/mmio.hpp`,
+    `include/drivers/driver.hpp`, `include/drivers/edu.hpp`, `drivers/edu/` (10.7);
+    `include/devices/`, `kernel/devices/`, `include/sys/hardware.hpp`,
+    `kernel/services/hardware_service.cpp`, `userspace/shell/hardware_commands.cpp`
+    (10.8); `kernel/syscall/hardware_calls.cpp`, `include/user/hardware.hpp`,
+    `userspace/lib/hardware.cpp`, `userspace/programs/hwinfo.cpp` (10.9);
+    `include/hardware/`, `userspace/hardware/` (10.10).
+  - Changed: shared handlers in `kernel/interrupts/irq.cpp`; MSI and the spurious
+    vector in `dispatch.cpp`; 32-bit port I/O in `arch/x86/io.hpp`; the RSDP tags in
+    the Multiboot2 parser; ACPI first in `sys::shutdown()` and `sys::reboot()`, which
+    now sync the file systems; system calls 22–23 (`kCallCount` 24, and the 8.5A
+    demonstration's "past the table" number with it); `Icon::kHardware`; System
+    Information's Hardware rows; `kmain` steps 9b and 12b, the `acpi` and `devices`
+    threads, the Device Manager in the desktop's and the shell's tables.
+  - Documentation: README.md, ARCHITECTURE.md (key decisions, §1, §3, §5, §7, §9,
+    §10), RELEASE.md (the lost local builds), CHANGELOG.md, DEMO.md, this file.
+  - `make clean`, run for the clean build, also deleted `build/dev/` and
+    `build/release/` (status summary).
 - 2026-12-19 — 9.8 and release 0.2.0 on branch `x86_64-migration`, local only.
   - `56f5b7d` (`feat(shell): directories, redirection and pipes`): directories per process,
     system calls 14–21, pipes and standard streams, the shell's `<`, `>`, `>>` and `|`,

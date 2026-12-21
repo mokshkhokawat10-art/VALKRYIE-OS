@@ -1,7 +1,8 @@
 #pragma once
 
 // Hardware IRQs (ROADMAP 2.7, ARCHITECTURE.md §5): the 16 lines of the two
-// 8259 PICs, remapped to vectors 32-47, one handler per line.
+// 8259 PICs, remapped to vectors 32-47, one handler per line or, since
+// ROADMAP 10.4, up to kMaxSharedHandlers shared ones.
 //
 //   irq::init();                                               kmain, once
 //   if (irq::register_handler(irq::kKeyboard, on_key, &kbd) != irq::Status::kOk) ...
@@ -14,6 +15,7 @@
 // Every line starts masked. A line can be unmasked only while it has a handler,
 // and unregistering a handler masks its line first.
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "interrupts/vectors.hpp"
@@ -40,9 +42,22 @@ enum class Status : uint8_t {
     kInvalidIrq,         // 16 or more
     kReservedIrq,        // kCascade
     kInvalidHandler,     // a null handler
-    kAlreadyRegistered,  // the line has a handler; lines are not shared
+    kAlreadyRegistered,  // the line has an exclusive handler, or this one already
     kNotRegistered,      // no handler, or another one than named
+    // ROADMAP 10.4: shared lines.
+    kLineShared,         // an exclusive handler for a line that has shared ones
+    kTooManyHandlers,    // kMaxSharedHandlers shared handlers on the line already
 };
+
+// Shared lines (ROADMAP 10.4). PCI INTx lines and the ACPI SCI are
+// level-triggered and may share one PIC input. A line has either one exclusive
+// handler (register_handler()) or up to kMaxSharedHandlers shared ones
+// (register_shared_handler()); on each IRQ of a shared line every shared
+// handler runs, in registration order, and each checks whether its own device
+// raised it. The PIC is acknowledged before them, as for an exclusive handler:
+// a level-triggered line still asserted when the handlers return would raise
+// the IRQ again, so each must clear its device's condition before it returns.
+inline constexpr size_t kMaxSharedHandlers = 4;
 
 [[nodiscard]] lib::StringView status_name(Status status);
 
@@ -70,7 +85,26 @@ void init();
 // from interrupt context.
 [[nodiscard]] Status unregister_handler(uint8_t irq, Handler handler);
 
-// Opens or closes one line at the PIC. unmask() needs a registered handler.
+// Adds a shared handler to `irq` (above); the line stays as it is, masked
+// until unmask() if it was. Not from interrupt context.
+[[nodiscard]] Status register_shared_handler(uint8_t irq, Handler handler, void* context);
+
+// Removes the shared handler registered with `handler` and `context`. The last
+// one to go masks the line first. Not from interrupt context.
+[[nodiscard]] Status unregister_shared_handler(uint8_t irq, Handler handler, void* context);
+
+// Who uses a line: an exclusive handler, or how many shared ones.
+struct LineUse {
+    bool m_exclusive = false;
+    uint8_t m_shared = 0;
+    bool m_masked = true;
+};
+
+// Precondition: irq < intr::kIrqCount.
+[[nodiscard]] LineUse line_use(uint8_t irq);
+
+// Opens or closes one line at the PIC. unmask() needs a registered handler
+// (exclusive or shared).
 // Both work in interrupt context too: a handler may mask its own line. Call
 // after init().
 [[nodiscard]] Status unmask(uint8_t irq);

@@ -38,6 +38,8 @@ constexpr Handler kHandlers[] = {
     &calls::rename,            // Number::kRename
     &calls::pipe,              // Number::kPipe
     &calls::set_stream,        // Number::kSetStream
+    &calls::device_info,       // Number::kDeviceInfo (ROADMAP 10.9)
+    &calls::hardware_info,     // Number::kHardwareInfo
 };
 
 static_assert(sizeof(kHandlers) / sizeof(kHandlers[0]) == kCallCount,
@@ -63,7 +65,9 @@ static_assert(static_cast<uint64_t>(Number::kExit) == 0 &&
                   static_cast<uint64_t>(Number::kRemove) == 18 &&
                   static_cast<uint64_t>(Number::kRename) == 19 &&
                   static_cast<uint64_t>(Number::kPipe) == 20 &&
-                  static_cast<uint64_t>(Number::kSetStream) == 21,
+                  static_cast<uint64_t>(Number::kSetStream) == 21 &&
+                  static_cast<uint64_t>(Number::kDeviceInfo) == 22 &&
+                  static_cast<uint64_t>(Number::kHardwareInfo) == 23,
               "kHandlers is in Number order");
 
 }  // namespace

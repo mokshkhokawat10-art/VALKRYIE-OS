@@ -145,10 +145,23 @@ enum class Number : uint64_t {
     // A program inherits both streams from the process that starts it: how a
     // parent gives a child a file or a pipe as its input or output.
     kSetStream = 21,
+    // Hardware (ROADMAP 10.9). Read-only: managing devices stays with the
+    // kernel's own services (the shell, the desktop), never ring 3.
+    //
+    // device_info(index, buffer, size): fills the DeviceRecord at `buffer`, `size`
+    // bytes at least sizeof(DeviceRecord), with device `index` (0 first) of the
+    // kernel's device registry, in id order. Returns sizeof(DeviceRecord), or 0
+    // past the last.
+    kDeviceInfo = 22,
+    // hardware_info(buffer, size): fills the HardwareRecord at `buffer`, `size`
+    // bytes at least sizeof(HardwareRecord): ACPI, processors, interrupt
+    // controllers, PCI, power management and the registry's counts. Returns
+    // sizeof(HardwareRecord).
+    kHardwareInfo = 23,
 };
 
 // The number of calls: Number values are 0 to kCallCount - 1.
-inline constexpr uint64_t kCallCount = 22;
+inline constexpr uint64_t kCallCount = 24;
 
 [[nodiscard]] constexpr bool is_call(uint64_t number) {
     return number < kCallCount;
@@ -407,5 +420,146 @@ struct PipeRecord {
 };
 
 static_assert(sizeof(PipeRecord) == 16, "PipeRecord is ABI: its size is fixed");
+
+// ---- Hardware (ROADMAP 10.9) ------------------------------------------------------------------
+//
+// The values below are the kernel's device registry's (include/sys/hardware.hpp
+// names them); a value this kernel adds later is new, an old one keeps its meaning.
+
+// DeviceRecord::m_bus.
+enum class DeviceBus : uint8_t { kRoot = 0, kPlatform = 1, kAcpi = 2, kPci = 3, kStorage = 4 };
+
+// DeviceRecord::m_state.
+enum class DeviceState : uint8_t {
+    kBound = 0,        // a driver handles it
+    kNoDriver = 1,     // no driver matches it
+    kUnsupported = 2,  // a driver matched, not this variant
+    kFailed = 3,       // its driver failed (m_status says why)
+    kDetached = 4,     // its driver let it go
+    kUnused = 5,       // present, not used by the kernel
+    kAbsent = 6,       // not found where it was looked for
+};
+
+// DeviceRecord::m_class: 0 unknown, 1 system, 2 bridge, 3 processor, 4 interrupt
+// controller, 5 timer, 6 power, 7 storage, 8 network, 9 display, 10 multimedia,
+// 11 input, 12 serial port, 13 serial bus (USB, SMBus), 14 memory, 15 other.
+inline constexpr uint8_t kDeviceClassCount = 16;
+
+// DeviceRecord::m_interrupt_mode: 0 none, 1 a PIC line of its own, 2 PCI INTx
+// (shared line), 3 MSI, 4 MSI-X, 5 a line its driver polls instead.
+// DeviceResourceRecord::m_kind: 0 none, 1 I/O ports, 2 memory, 3 IRQ (PIC line),
+// 4 MSI vector, 5 PCI bus range.
+
+// DeviceRecord::m_flags.
+inline constexpr uint8_t kDeviceCanDetach = 1u << 0;
+inline constexpr uint8_t kDeviceCanAttach = 1u << 1;
+
+inline constexpr size_t kMaxDeviceResources = 6;
+
+struct DeviceResourceRecord {
+    uint8_t m_kind;
+    uint8_t m_reserved[7];  // 0
+    uint64_t m_start;       // first port, physical address, line, vector or bus
+    uint64_t m_size;        // ports, bytes, 1, 1 or buses
+};
+
+// device_info(): one device. Fixed layout; the kernel zeroes it before filling
+// it. Physical addresses of device registers are in it (as lspci shows them);
+// no kernel address is.
+struct DeviceRecord {
+    uint32_t m_id;            // 1 is the root; stable until shutdown
+    uint32_t m_parent;        // 0 for the root
+    uint8_t m_bus;            // DeviceBus
+    uint8_t m_class;          // above
+    uint8_t m_state;          // DeviceState
+    uint8_t m_flags;          // kDeviceCan...
+    uint16_t m_vendor;        // PCI functions: IDs, class code, position
+    uint16_t m_device;
+    uint8_t m_class_code;
+    uint8_t m_subclass;
+    uint8_t m_prog_if;
+    uint8_t m_revision;
+    uint8_t m_pci_bus;
+    uint8_t m_pci_device;
+    uint8_t m_pci_function;
+    uint8_t m_interrupt_mode;  // above
+    uint8_t m_irq;             // its PIC line, 0xFF if none
+    uint8_t m_vector;          // its CPU vector, 0 if none
+    uint8_t m_resource_count;
+    uint8_t m_reserved[5];     // 0
+    uint64_t m_interrupts;     // delivered to its driver since it got the interrupt
+    char m_name[16];           // NUL-terminated, as are the other strings
+    char m_description[48];
+    char m_driver[16];         // empty if it has none
+    char m_status[64];         // its driver's account, or why it has none
+    DeviceResourceRecord m_resources[kMaxDeviceResources];
+};
+
+static_assert(sizeof(DeviceResourceRecord) == 24, "DeviceResourceRecord is ABI");
+static_assert(sizeof(DeviceRecord) == 328 && offsetof(DeviceRecord, m_vendor) == 12 &&
+                  offsetof(DeviceRecord, m_interrupt_mode) == 23 &&
+                  offsetof(DeviceRecord, m_interrupts) == 32 &&
+                  offsetof(DeviceRecord, m_name) == 40 &&
+                  offsetof(DeviceRecord, m_description) == 56 &&
+                  offsetof(DeviceRecord, m_driver) == 104 &&
+                  offsetof(DeviceRecord, m_status) == 120 &&
+                  offsetof(DeviceRecord, m_resources) == 184,
+              "DeviceRecord is ABI: its layout is fixed");
+
+// HardwareRecord::m_flags.
+inline constexpr uint32_t kHardwareAcpi = 1u << 0;          // ACPI tables found
+inline constexpr uint32_t kHardwareXsdt = 1u << 1;          // through the XSDT
+inline constexpr uint32_t kHardwareLocalApic = 1u << 2;     // on, delivering MSI
+inline constexpr uint32_t kHardwareX2Apic = 1u << 3;
+inline constexpr uint32_t kHardwareAcpiMode = 1u << 4;
+inline constexpr uint32_t kHardwareSoftOff = 1u << 5;       // ACPI S5 available
+inline constexpr uint32_t kHardwarePowerButton = 1u << 6;
+inline constexpr uint32_t kHardwareResetRegister = 1u << 7;
+inline constexpr uint32_t kHardwareHpet = 1u << 8;
+inline constexpr uint32_t kHardwarePmTimer32 = 1u << 9;
+inline constexpr uint32_t kHardwarePmTimer = 1u << 10;
+inline constexpr uint32_t kHardwareEcam = 1u << 11;         // PCI through ECAM
+
+// hardware_info(): the machine as a whole. Fixed layout, zeroed, as DeviceRecord.
+struct HardwareRecord {
+    uint32_t m_flags;              // kHardware...
+    uint32_t m_devices;            // in the registry
+    uint32_t m_bound;
+    uint32_t m_no_driver;
+    uint32_t m_failed;             // failed or unsupported
+    uint32_t m_drivers;            // in the kernel's driver table
+    uint32_t m_cpus;               // processors the MADT lists
+    uint32_t m_cpus_enabled;
+    uint32_t m_lapic_id;
+    uint32_t m_io_apics;
+    uint32_t m_msi_vectors_used;
+    uint32_t m_msi_vectors_total;
+    uint32_t m_pci_functions;
+    uint32_t m_pci_buses;
+    uint32_t m_pci_bridges;
+    uint32_t m_acpi_tables;
+    uint32_t m_hpet_period_fs;     // 0 without an HPET
+    uint32_t m_pm_timer;           // the ACPI PM timer's count when read
+    uint8_t m_acpi_revision;       // the RSDP's: 0 for ACPI 1.0, 2 for 2.0 and later
+    uint8_t m_sleep_states;        // bit n: \_Sn found
+    uint8_t m_sci_irq;             // 0xFF if none
+    uint8_t m_hpet_timers;
+    uint16_t m_pm_timer_port;      // 0 if none
+    uint8_t m_reserved[2];         // 0
+    char m_acpi_oem[8];            // NUL-terminated
+    uint64_t m_lapic_base;         // physical
+    uint64_t m_ecam_base;          // physical, 0 without ECAM
+    uint64_t m_hpet_base;          // physical, 0 without an HPET
+    uint64_t m_msi_interrupts;     // delivered through MSI and MSI-X since boot
+    uint64_t m_lapic_spurious;
+    uint64_t m_sci_count;
+    uint64_t m_power_button_presses;
+};
+
+static_assert(sizeof(HardwareRecord) == 144 && offsetof(HardwareRecord, m_acpi_revision) == 72 &&
+                  offsetof(HardwareRecord, m_acpi_oem) == 80 &&
+                  offsetof(HardwareRecord, m_lapic_base) == 88 &&
+                  offsetof(HardwareRecord, m_power_button_presses) == 136,
+              "HardwareRecord is ABI: its layout is fixed");
 
 }  // namespace valk::syscall

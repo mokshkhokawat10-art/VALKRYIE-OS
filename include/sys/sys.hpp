@@ -5,6 +5,7 @@
 #include "sys/console.hpp"
 #include "sys/fs.hpp"
 #include "sys/gui.hpp"
+#include "sys/hardware.hpp"
 #include "sys/process.hpp"
 #include "sys/storage.hpp"
 #include "sys/system.hpp"

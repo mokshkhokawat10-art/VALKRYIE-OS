@@ -28,8 +28,8 @@ static_assert(static_cast<uint8_t>(Key::kEnter) == static_cast<uint8_t>(drivers:
                   static_cast<uint8_t>(Key::kScrollLock) ==
                       static_cast<uint8_t>(drivers::Key::kScrollLock),
               "sys::gui::Key mirrors drivers::Key");
-static_assert(static_cast<uint8_t>(Icon::kApplications) ==
-                  static_cast<uint8_t>(gfx::Icon::kApplications),
+static_assert(static_cast<uint8_t>(Icon::kHardware) ==
+                  static_cast<uint8_t>(gfx::Icon::kHardware),
               "sys::gui::Icon mirrors gfx::Icon");
 static_assert(kClosable == wm::kFlagClosable && kMinimizable == wm::kFlagMinimizable &&
                   kResizable == wm::kFlagResizable && kMaxTitle == wm::kMaxTitle &&
@@ -42,7 +42,7 @@ static_assert(kModifierShift == drivers::kModifierShift &&
               "sys::gui modifier and button bits mirror the drivers'");
 
 // The number of icons; an icon value past the last wraps around.
-constexpr uint8_t kIconCount = static_cast<uint8_t>(gfx::Icon::kApplications) + 1;
+constexpr uint8_t kIconCount = static_cast<uint8_t>(gfx::Icon::kHardware) + 1;
 
 [[nodiscard]] gfx::Icon to_icon(Icon icon) {
     return static_cast<gfx::Icon>(static_cast<uint8_t>(icon) % kIconCount);

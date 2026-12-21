@@ -59,6 +59,10 @@ using Arguments = uint64_t[kMaxArguments];
 // read() from kChannelInput.
 [[nodiscard]] int64_t read_input(const Arguments& args);
 
+// Hardware (ROADMAP 10.9, hardware_calls.cpp).
+[[nodiscard]] int64_t device_info(const Arguments& args);
+[[nodiscard]] int64_t hardware_info(const Arguments& args);
+
 // A service's error as the ABI's: the one place that decides what a program sees
 // (file_calls.cpp).
 [[nodiscard]] int64_t error_of(sys::Status status);

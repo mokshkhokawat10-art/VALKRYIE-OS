@@ -45,7 +45,7 @@ default rel
 %define SYS_YIELD 3
 %define SYS_UPTIME 4
 %define SYS_GET_PROCESS_INFO 5
-%define CALL_COUNT 22
+%define CALL_COUNT 24              ; ROADMAP 10.9: device_info, hardware_info
 
 %define E_NO_SUCH_CALL -1
 %define E_INVALID_ARGUMENT -2

@@ -20,14 +20,14 @@ Version **0.2.0**, released 2026-12-19 ([release notes](release/RELEASE-NOTES.tx
 [docs/RELEASE.md](docs/RELEASE.md)), on branch `x86_64-migration`. It follows
 0.1.0, the result of a seven-day prototype sprint ([docs/ROADMAP.md](docs/ROADMAP.md)).
 
-Where the project stands on 2026-12-19. None of these states means "tested":
+Where the project stands on 2026-12-21. None of these states means "tested":
 
 | State | What it covers |
 |---|---|
-| **Implemented**: written, builds with zero warnings, committed | Day 1 to Phase 9.8 and the stabilization pass after 9.6, except the tasks under "Not started" |
-| **Demonstrated in QEMU**: seen working | The boot to the desktop with the shell and the System Monitor (0.1.0); ring 3, system calls, the user library, the ELF loader (8.4–8.6); RAM disks, ATA disks, storage I/O and partitions, FAT32 and its services, files from ring 3 (9.1–9.6); interactive user programs (9.7); directories, pipes, redirection and the four new desktop applications (9.8); five of the ten stabilization fixes, in part or whole. **UEFI boot** since 2026-12-19; everything else on BIOS. The 0.2.0 release image on BIOS and UEFI (below) |
-| **Implemented, not yet demonstrated** | The VGA text console as a fallback when GRUB grants no framebuffer; most window operations of the desktop; the failure paths listed per phase in the roadmap's backlogs; real hardware. The boot tests and the full compile-only checks have not been run on the current kernel |
-| **Not started** | Roadmap tasks 1.8 (editor configuration), 2.8 and 4.7 (host unit tests), all P1. Nothing is planned after Phase 9.8 |
+| **Implemented**: written, builds with zero warnings, committed | Day 1 to Phase 9.8, the stabilization pass after 9.6 and Phase 10 (hardware discovery and device management), except the tasks under "Not started" |
+| **Demonstrated in QEMU**: seen working | The boot to the desktop with the shell and the System Monitor (0.1.0); ring 3, system calls, the user library, the ELF loader (8.4–8.6); RAM disks, ATA disks, storage I/O and partitions, FAT32 and its services, files from ring 3 (9.1–9.6); interactive user programs (9.7); directories, pipes, redirection and the four new desktop applications (9.8); five of the ten stabilization fixes, in part or whole. **UEFI boot** since 2026-12-19; everything else on BIOS. The 0.2.0 release image on BIOS and UEFI (below). Phase 10 on QEMU's i440FX and Q35 machines, BIOS and UEFI (below) |
+| **Implemented, not yet demonstrated** | The VGA text console as a fallback when GRUB grants no framebuffer; MSI-X (Phase 10.4); most window operations of the desktop; the failure paths listed per phase in the roadmap's backlogs; real hardware. The boot tests and the full compile-only checks have not been run on the current kernel |
+| **Not started** | Roadmap tasks 1.8 (editor configuration), 2.8 and 4.7 (host unit tests), all P1. Nothing is planned after Phase 10 |
 
 By stage:
 
@@ -53,12 +53,39 @@ By stage:
 | Stabilization pass before Phase 9.7: FAT32 error handling, ramfs, file services, shell, outdated test expectations | Implemented 2026-12-16; builds with zero warnings. **Demonstrated in part** 2026-12-16 in one QEMU boot (BIOS) with injected disk errors (below). The updated boot tests have not been run; UEFI not demonstrated |
 | Phase 9.7: interactive user programs: the shell runs ELF programs from `/bin` or a disk by name, with arguments; programs read the keyboard, start, wait for and end other programs; Ctrl+C ends the program in the foreground; exit statuses are shown; system calls `spawn`, `wait`, `terminate` and `read_key`, keyboard input through `read`, the user library's wrappers; six programs (`args`, `guess`, `keys`, `spin`, `launcher`, `spawntest`) | Implemented 2026-12-16, after 0.1.0; builds with zero warnings; **committed 2026-12-17**. **Demonstrated** 2026-12-16 in QEMU (BIOS) in the text console and on the desktop (below). Not run: the boot and compile-time test suites, UEFI. Design: [ARCHITECTURE.md §6, §7, §9](docs/ARCHITECTURE.md) |
 | Phase 9.8: a current directory per process; system calls 14–21 (directories, `rename`, `pipe`, `set_stream`); pipes and standard streams; the shell's `<`, `>`, `>>` and `\|`; `seq`, `wc`, `grep`, `upper`, `head`, `ticker`, `fstest`, `pipetest`; File Manager, Applications, System Information, Settings | Implemented 2026-12-18 to 2026-12-19; builds with zero warnings; committed (`56f5b7d`, `8f49343`). **Demonstrated** 2026-12-19 in QEMU on BIOS and **UEFI**, with a FAT32 file kept across BIOS and UEFI boots (the ROADMAP's 9.8 section). No test suite run |
+| Phase 10: hardware discovery and device management: PCI configuration access, enumeration and identification; the local APIC for MSI, MSI vectors, shared IRQ lines, PCI interrupt routing; ACPI tables and fixed-hardware power management (S5, reset register, power button); a driver framework (with a driver for QEMU's edu device); a device registry with detach and attach; `/bin/hwinfo`; the Device Manager | Implemented 2026-12-21, after 0.2.0; a clean build with zero warnings; one local commit. **Demonstrated** 2026-12-21 in QEMU: 135 of 135 checks on i440FX and Q35, BIOS and UEFI (below). MSI-X not demonstrated; no test suite run; not in a release |
 | Release image 0.2.0 | Generated 2026-12-19 with `make release REQUIRE_UEFI=1`, for BIOS and UEFI. **Demonstrated** the same day in QEMU: BIOS, UEFI and BIOS boots on one copy of the FAT32 disk, 37 of 37 checks, and a boot driven by mouse alone (below). No test suite run; never on real hardware |
 
 "Not run" and "not verified" are literal: the boot test suite (`make test`) and
 the systematic checks of Days 3–8 are in the verification backlog in
 [docs/ROADMAP.md](docs/ROADMAP.md). "Exercised" means the path was seen working in
 QEMU, not that it was tested systematically. Expect bugs.
+
+### Hardware discovery and device management (Phase 10, 2026-12-21, after 0.2.0)
+
+What the kernel now finds on its own, and how to look at it:
+
+- **At boot** the log shows the ACPI tables (RSDP from GRUB, RSDT or XSDT, FADT, MADT,
+  HPET, MCFG on Q35), the local APIC switched on for MSI, every PCI function with its
+  class, names, BARs, interrupt and capabilities (ECAM on Q35, mechanism #1 on the
+  i440FX), ACPI mode and the power button, then which driver took each PCI function
+  (`dev: 00:01.1 bound to ata: ...`) and which have none yet (`no AHCI driver yet`).
+- **Shell**: `devices` (the device tree), `devices -l`, `devinfo <id>`, `lspci -v`,
+  `acpi`, `interrupts`, `drivers`, and `devctl detach|attach <id>` for a driver that
+  can let go of its device.
+- **Ring 3**: `hwinfo`, `hwinfo pci`, `hwinfo irq`, `hwinfo <id>` read the same
+  registry through system calls 22 and 23.
+- **Desktop**: the Devices icon opens the Device Manager (tree, details, live interrupt
+  counters, Detach and Attach); System Information has a Hardware section.
+- **Power**: `shutdown` and the machine's power button (`system_powerdown` in QEMU's
+  monitor) sync the disks and power off through ACPI S5; `reboot` uses the FADT's reset
+  register where there is one (Q35).
+- **Try it** with QEMU's edu test device, which the edu driver drives with MSI and DMA:
+  `make run QEMU_EXTRA="-device edu"`, or `-M q35` for ECAM. `nomsi` on the kernel
+  command line puts PCI on INTx.
+
+Details, evidence and limits: the Phase 10 section of [docs/ROADMAP.md](docs/ROADMAP.md);
+design: [ARCHITECTURE.md §5, §7](docs/ARCHITECTURE.md).
 
 ### Release 0.2.0
 
@@ -804,15 +831,16 @@ Evidence: [docs/ROADMAP.md](docs/ROADMAP.md), task 9.1.
 | Area | What there is |
 |---|---|
 | Boot | GRUB 2, Multiboot2, 32-bit entry, own long-mode switch, higher-half kernel at `0xFFFFFFFF80000000`; BIOS, and UEFI when the ISO carries GRUB's EFI loader |
-| CPU | GDT + TSS (double fault on its own stack), IDT, exception reports with a register dump, 8259 PIC, PIT at 100 Hz |
+| CPU | GDT + TSS (double fault on its own stack), IDT, exception reports with a register dump, 8259 PIC, PIT at 100 Hz; the local APIC in virtual-wire mode for MSI and MSI-X, shared IRQ lines (Phase 10) |
 | Memory | Bitmap frame allocator (RAM below 4 GiB), kernel page tables with a 4 GiB direct map and per-section permissions (NX, W^X), kernel heap |
 | Threads | Kernel threads, preemptive round-robin scheduler (10 ms), sleeping, wait queues with timeouts |
-| Drivers | Serial COM1 (kernel log), VGA text, linear framebuffer, PS/2 keyboard and mouse, CMOS RTC, reboot and power off, ATA/IDE disks (polled PIO, LBA28; Phase 9.2) |
+| Drivers | Serial COM1 (kernel log), VGA text, linear framebuffer, PS/2 keyboard and mouse, CMOS RTC, reboot and power off (ACPI S5 and reset register since Phase 10), ATA/IDE disks (polled PIO, LBA28; Phase 9.2), QEMU's edu device (Phase 10) |
+| Hardware | ACPI tables (RSDT/XSDT, FADT, MADT, MCFG, HPET) and fixed-hardware power management (ACPI mode, S5, reset register, PM timer, power button); PCI configuration access (mechanism #1 or ECAM), enumeration across bridges, names; MSI-X, MSI and INTx for PCI functions; a driver framework (match tables, BARs, interrupts, DMA buffers); one device registry for every bus, with detach and attach (Phase 10) |
 | Files | VFS with an in-memory filesystem, filled at boot from an initrd (USTAR); mount points, and FAT32 volumes on disk partitions mounted on `/mnt/<device>` at boot (Phase 9.4); metadata, rename and move, read-only mount policies and attributes, a sector cache (Phase 9.5); system calls on files and descriptors per process for ring-3 programs (Phase 9.6); a current directory per process, directory calls, pipes, standard input and output per process (Phase 9.8) |
 | Storage | Block device interface with checked sector requests, a device registry, RAM disks, volumes for future disk file systems (Phase 9.1); ATA/IDE disks as block devices `ata0`…, found at boot (Phase 9.2); a storage I/O manager (multi-sector and byte-range transfers, a lock per disk) and MBR primary partitions as block devices `ata0p1`… (Phase 9.3); FAT32 on a partition or a whole disk: 8.3 and long names, subdirectories, files over many clusters, create, read, write, append, truncate, remove, mount and unmount, read-only mounts (Phase 9.4); timestamps and attributes, rename and move, a bounded sector cache (Phase 9.5) |
-| Shell | Line editing and history; redirection `<`, `>`, `>>` and pipelines of up to four commands with `\|` (Phase 9.8); `help`, `clear`, `echo`, `version`, `meminfo`, `uptime`, `date`, `cpuinfo`, `ps`, `programs`, `run [-b]`, `kill`, `sleep`, `ls`, `cat`, `pwd`, `cd`, `mkdir`, `touch`, `write`, `rm [-r]`, `truncate`, `mv`, `stat`, `attrib`, `rmdir`, `mkdir -p`, `ls -l`, `mount`, `umount`, `df`, `sync`, `lsblk`, `readsec`, `disks`, `partitions`, `diskinfo`, `readsector`, `reboot`, `shutdown` |
-| Programs | Static ELF64 executables in ring 3 (Phase 8.6), each a process with its own address space; started from the shell by name with arguments, or by other programs; keyboard input, Ctrl+C, background programs, exit statuses (Phase 9.7); pipes and redirection, `seq`, `wc`, `grep`, `upper`, `head`, `ticker` among the 21 programs in `/bin` (Phase 9.8); 22 system calls and a C++ library |
-| Desktop | Double-buffered compositor with dirty rectangles; window manager (move, resize, minimize, maximize, close, focus, Alt+Tab); wallpaper, icons, taskbar with clock and CPU/RAM use, start menu; resizable terminal window with a blinking cursor; File Manager, Applications (a launcher), System Monitor, System Information, Settings (four wallpapers, restart, shut down) and About |
+| Shell | Line editing and history; redirection `<`, `>`, `>>` and pipelines of up to four commands with `\|` (Phase 9.8); `help`, `clear`, `echo`, `version`, `meminfo`, `uptime`, `date`, `cpuinfo`, `ps`, `programs`, `run [-b]`, `kill`, `sleep`, `ls`, `cat`, `pwd`, `cd`, `mkdir`, `touch`, `write`, `rm [-r]`, `truncate`, `mv`, `stat`, `attrib`, `rmdir`, `mkdir -p`, `ls -l`, `mount`, `umount`, `df`, `sync`, `lsblk`, `readsec`, `disks`, `partitions`, `diskinfo`, `readsector`, `devices`, `devinfo`, `devctl`, `lspci`, `acpi`, `interrupts`, `drivers` (Phase 10), `reboot`, `shutdown` |
+| Programs | Static ELF64 executables in ring 3 (Phase 8.6), each a process with its own address space; started from the shell by name with arguments, or by other programs; keyboard input, Ctrl+C, background programs, exit statuses (Phase 9.7); pipes and redirection, `seq`, `wc`, `grep`, `upper`, `head`, `ticker` among the programs in `/bin` (Phase 9.8); `hwinfo` (Phase 10), 22 programs in all; 24 system calls and a C++ library |
+| Desktop | Double-buffered compositor with dirty rectangles; window manager (move, resize, minimize, maximize, close, focus, Alt+Tab); wallpaper, icons, taskbar with clock and CPU/RAM use, start menu; resizable terminal window with a blinking cursor; File Manager, Applications (a launcher), System Monitor, System Information, the Device Manager (Phase 10), Settings (four wallpapers, restart, shut down) and About |
 
 The shell and the desktop applications use only a system service API
 (`include/sys/`) shaped like system calls, though they still run in ring 0
@@ -924,6 +952,14 @@ a few files of their own on `/mnt/ata0p1`.
     FAT32 services (9.5, 9.6, the stabilization pass) and of the user programs
     (9.7); the 9.8 sessions on BIOS and UEFI; and the 0.2.0 release image on BIOS
     and UEFI.
+  - Phase 10: four demonstration scripts on QEMU's i440FX and Q35, BIOS and UEFI.
+- **Hardware (Phase 10).** Only QEMU's firmware and devices have been seen. No AML
+  is interpreted: interrupt routing is the firmware's, the only sleep state is S5,
+  general-purpose ACPI events are off. One processor; the I/O APIC is not used.
+  PCI keeps the firmware's bus numbers and BARs; anything above 4 GiB is out of reach.
+  The only new device driver is for QEMU's edu test device: no AHCI, USB, audio or
+  network driver yet, though the framework is ready for them. MSI-X is implemented
+  but has not been seen working.
 - Seen in the Phase 8 demonstrations: log lines from two threads can interleave in
   the middle of a line. In the same demonstrations the shell redrew its input line
   and output at its first prompt's row, over messages printed after that prompt.
@@ -1027,18 +1063,19 @@ a few files of their own on `/mnt/ata0p1`.
 ```
 VALKRYIE/
 ├── boot/            Multiboot2 header, 32-bit entry, long-mode switch, grub.cfg
-├── kernel/          core (kmain, log, panic, GDT), memory, interrupts, process,
-│                    syscall, exec (ELF loader), storage (block device registry,
+├── kernel/          core (kmain, log, panic, GDT), memory, interrupts (PIC, local
+│                    APIC, MSI), process, syscall, exec (ELF loader), acpi, pci,
+│                    devices (registry, driver framework), storage (block device registry,
 │                    RAM disks, ATA disks, I/O manager, MBR partitions), boot info,
 │                    console, terminal, time, services (system service API)
 ├── drivers/         serial, VGA, framebuffer, PS/2 keyboard and mouse, PIT, RTC, power,
 │                    block (block device interface, RAM disk, partition device),
-│                    ata (ATA/IDE PIO)
+│                    ata (ATA/IDE PIO), edu (QEMU edu device)
 ├── filesystem/      VFS (mount points), ramfs, initrd, volumes, the mount layer,
 │                    fat32/ (the FAT32 driver)
 ├── gui/             surfaces, display, window manager, desktop, terminal window
 ├── userspace/       shell, File Manager, Applications, System Monitor, System
-│                    Information, Settings, About (system service API only);
+│                    Information, Device Manager, Settings, About (service API only);
 │                    ring3/ (8.5A demo programs), lib/ (ring-3 user-space library),
 │                    apps/ (ring-3 C++ applications), programs/ (ELF executables
 │                    for the initrd's /bin)
@@ -1073,10 +1110,10 @@ VALKRYIE/
 
 ## Future objectives
 
-Nothing is planned after 0.2.0 (Phase 9.8). Possible directions, none started: the
-shell and the desktop applications in ring 3, signals and job control, storage beyond
-today's FAT32 (a file system check, a block cache; AHCI and VirtIO drivers after PCI
-enumeration), APIC and SMP, and eventually networking.
+Nothing is planned after Phase 10. Possible directions, none started: drivers on the
+Phase 10 framework (AHCI and VirtIO storage, a network card, USB, audio), the shell
+and the desktop applications in ring 3, signals and job control, the I/O APIC and SMP,
+an AML interpreter, and eventually networking.
 
 ## License
 

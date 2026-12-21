@@ -16,10 +16,18 @@ namespace {
 
 static_assert(kCascade == pic::kCascadeIrq, "the cascade line is the PIC's");
 
-struct Line {
+struct SharedHandler {
     Handler m_handler;
     void* m_context;
+};
+
+struct Line {
+    Handler m_handler;  // the exclusive handler, or null
+    void* m_context;
     Stats m_stats;
+    SharedHandler m_shared[kMaxSharedHandlers];  // ROADMAP 10.4, in registration order
+    uint8_t m_shared_count;
+    bool m_open;  // unmasked at the PIC
 };
 
 // One entry per IRQ. Changed only outside interrupt context and with interrupts
@@ -63,6 +71,10 @@ lib::StringView status_name(Status status) {
         return "IRQ already has a handler";
     case Status::kNotRegistered:
         return "handler not registered";
+    case Status::kLineShared:
+        return "IRQ is shared";
+    case Status::kTooManyHandlers:
+        return "IRQ has its most shared handlers";
     }
     return "unknown status";
 }
@@ -94,6 +106,9 @@ Status register_handler(uint8_t irq, Handler handler, void* context) {
     if (line.m_handler != nullptr) {
         return Status::kAlreadyRegistered;
     }
+    if (line.m_shared_count != 0) {
+        return Status::kLineShared;
+    }
     line.m_handler = handler;
     line.m_context = context;
     return Status::kOk;
@@ -114,10 +129,70 @@ Status unregister_handler(uint8_t irq, Handler handler) {
     // all, as a spurious IRQ7 or IRQ15; dispatch() copes with either.
     if (initialized) {
         pic::mask(irq);
+        line.m_open = false;
     }
     line.m_handler = nullptr;
     line.m_context = nullptr;
     return Status::kOk;
+}
+
+Status register_shared_handler(uint8_t irq, Handler handler, void* context) {
+    check_not_in_handler();
+    if (const Status status = check_line(irq); status != Status::kOk) {
+        return status;
+    }
+    if (handler == nullptr) {
+        return Status::kInvalidHandler;
+    }
+
+    const arch::InterruptGuard guard;
+    Line& line = lines[irq];
+    if (line.m_handler != nullptr) {
+        return Status::kAlreadyRegistered;
+    }
+    for (uint8_t i = 0; i < line.m_shared_count; ++i) {
+        if (line.m_shared[i].m_handler == handler && line.m_shared[i].m_context == context) {
+            return Status::kAlreadyRegistered;
+        }
+    }
+    if (line.m_shared_count == kMaxSharedHandlers) {
+        return Status::kTooManyHandlers;
+    }
+    line.m_shared[line.m_shared_count++] = SharedHandler{handler, context};
+    return Status::kOk;
+}
+
+Status unregister_shared_handler(uint8_t irq, Handler handler, void* context) {
+    check_not_in_handler();
+    if (const Status status = check_line(irq); status != Status::kOk) {
+        return status;
+    }
+
+    const arch::InterruptGuard guard;
+    Line& line = lines[irq];
+    for (uint8_t i = 0; i < line.m_shared_count; ++i) {
+        if (line.m_shared[i].m_handler != handler || line.m_shared[i].m_context != context) {
+            continue;
+        }
+        if (line.m_shared_count == 1 && initialized) {
+            pic::mask(irq);  // the last one: the line closes first, as above
+            line.m_open = false;
+        }
+        for (uint8_t j = i; j + 1 < line.m_shared_count; ++j) {
+            line.m_shared[j] = line.m_shared[j + 1];
+        }
+        --line.m_shared_count;
+        line.m_shared[line.m_shared_count] = SharedHandler{nullptr, nullptr};
+        return Status::kOk;
+    }
+    return Status::kNotRegistered;
+}
+
+LineUse line_use(uint8_t irq) {
+    VALK_ASSERT(irq < intr::kIrqCount, "irq: no such IRQ");
+    const arch::InterruptGuard guard;
+    const Line& line = lines[irq];
+    return LineUse{line.m_handler != nullptr, line.m_shared_count, !line.m_open};
 }
 
 Status unmask(uint8_t irq) {
@@ -127,10 +202,11 @@ Status unmask(uint8_t irq) {
     }
 
     const arch::InterruptGuard guard;
-    if (lines[irq].m_handler == nullptr) {
+    if (lines[irq].m_handler == nullptr && lines[irq].m_shared_count == 0) {
         return Status::kNotRegistered;
     }
     pic::unmask(irq);
+    lines[irq].m_open = true;
     return Status::kOk;
 }
 
@@ -142,6 +218,7 @@ Status mask(uint8_t irq) {
 
     const arch::InterruptGuard guard;
     pic::mask(irq);
+    lines[irq].m_open = false;
     return Status::kOk;
 }
 
@@ -180,12 +257,25 @@ bool dispatch(const intr::InterruptFrame& frame) {
     }
 
     const Handler handler = line.m_handler;
+    if (handler == nullptr && line.m_shared_count != 0) {
+        // A shared line (ROADMAP 10.4): every handler looks at its own device.
+        // A handler only reads the table, so the count cannot change meanwhile.
+        pic::end_of_interrupt(irq);
+        ++line.m_stats.m_handled;
+        ++handler_depth;
+        for (uint8_t i = 0; i < line.m_shared_count; ++i) {
+            line.m_shared[i].m_handler(line.m_shared[i].m_context);
+        }
+        --handler_depth;
+        return true;
+    }
     if (handler == nullptr) {
         // unmask() opens only lines with a handler, so the request was in
         // flight when its handler went, or the hardware misbehaves. The line
         // closes so that it cannot repeat; the count records it. No log line:
         // the log is not safe in interrupt context (core/log.hpp).
         pic::mask(irq);
+        line.m_open = false;
         ++line.m_stats.m_unhandled;
         pic::end_of_interrupt(irq);
         return true;

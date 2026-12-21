@@ -30,6 +30,18 @@ inline void outw(uint16_t port, uint16_t value) {
     return value;
 }
 
+// 32-bit port I/O (PCI configuration mechanism #1 at 0xCF8/0xCFC, the ACPI
+// power-management timer, ROADMAP 10.1, 10.6).
+inline void outl(uint16_t port, uint32_t value) {
+    asm volatile("outl %0, %1" : : "a"(value), "Nd"(port) : "memory");
+}
+
+[[nodiscard]] inline uint32_t inl(uint16_t port) {
+    uint32_t value;
+    asm volatile("inl %1, %0" : "=a"(value) : "Nd"(port) : "memory");
+    return value;
+}
+
 // Reads `count` 16-bit words from `port` into `buffer` (rep insw: the ATA data
 // register, ROADMAP 9.2). `buffer` needs room for 2 * count bytes and may be
 // unaligned.

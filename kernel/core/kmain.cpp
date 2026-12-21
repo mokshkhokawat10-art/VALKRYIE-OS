@@ -1,6 +1,8 @@
 #include "kmain.hpp"
 
 #include "about/about.hpp"
+#include "acpi/acpi.hpp"
+#include "acpi/power.hpp"
 #include "applications/applications.hpp"
 #include "arch/x86/cpu.hpp"
 #include "arch/x86/cpuid.hpp"
@@ -15,6 +17,8 @@
 #include "core/log_sinks.hpp"
 #include "core/panic.hpp"
 #include "core/version.hpp"
+#include "devices/manager.hpp"
+#include "drivers/driver.hpp"
 #include "drivers/framebuffer.hpp"
 #include "drivers/keyboard.hpp"
 #include "drivers/ps2_keyboard.hpp"
@@ -31,10 +35,15 @@
 #include "fs/ustar.hpp"
 #include "fs/vfs.hpp"
 #include "gui/desktop.hpp"
+#include "hardware/hardware.hpp"
+#include "interrupts/apic.hpp"
 #include "interrupts/idt.hpp"
 #include "interrupts/irq.hpp"
+#include "interrupts/msi.hpp"
 #include "interrupts/syscall_entry.hpp"
 #include "interrupts/vectors.hpp"
+#include "lib/fixed_string.hpp"
+#include "lib/span.hpp"
 #include "memory/address.hpp"
 #include "memory/frame_bitmap.hpp"
 #include "memory/heap.hpp"
@@ -44,6 +53,8 @@
 #include "memory/pmm.hpp"
 #include "memory/vmm.hpp"
 #include "monitor/monitor.hpp"
+#include "pci/interrupts.hpp"
+#include "pci/pci.hpp"
 #include "process/process.hpp"
 #include "process/process_manager.hpp"
 #include "process/scheduler.hpp"
@@ -107,6 +118,8 @@ constexpr valk::gfx::desktop::App kDesktopApps[] = {
     {"monitor", "System Monitor", "Monitor", valk::gfx::Icon::kMonitor, &valk::monitor::main},
     {"systeminfo", "System Information", "System", valk::gfx::Icon::kSystemInfo,
      &valk::systeminfo::main},
+    // ROADMAP 10.10: devices, drivers, interrupts.
+    {"devmgr", "Device Manager", "Devices", valk::gfx::Icon::kHardware, &valk::hardware::main},
     {"settings", "Settings", "Settings", valk::gfx::Icon::kSettings, &valk::settings::main},
     {"about", "About VALKRYIE", "About", valk::gfx::Icon::kAbout, &valk::about::main},
 };
@@ -118,6 +131,8 @@ constexpr valk::services::Program kPrograms[] = {
     {"apps", "Applications: start programs from /bin", &valk::applications::main, true},
     {"monitor", "System Monitor: CPU load, memory, threads", &valk::monitor::main, true},
     {"systeminfo", "System Information: hardware, storage", &valk::systeminfo::main, true},
+    {"devmgr", "Device Manager: devices, drivers, interrupts (ROADMAP 10.10)",
+     &valk::hardware::main, true},
     {"settings", "Settings: wallpaper, display, power", &valk::settings::main, true},
     {"about", "About VALKRYIE OS: version and build", &valk::about::main, true},
 };
@@ -235,6 +250,164 @@ void start_memory() {
     heap::init();
     log::info("heap: at 0x%016X, %u KiB mapped, up to %u MiB", mm::kHeapBase,
               heap::stats().m_mapped_bytes >> 10, mm::kHeapMaxSize >> 20);
+}
+
+// ACPI, the local APIC, PCI and the ACPI fixed hardware (ROADMAP 10.1-10.6).
+// Whatever is missing is logged and left out; the kernel runs as before
+// without it: no MSI without the local APIC, mechanism #1 without a usable
+// MCFG, the emulators' power-off ports without ACPI.
+void start_hardware_discovery() {
+    using namespace valk;
+
+    static_cast<void>(acpi::init());
+
+    const acpi::Madt* const madt = acpi::madt();
+    const uint64_t madt_apic =
+        madt == nullptr ? 0
+        : madt->m_local_apic_override != 0 ? madt->m_local_apic_override
+                                           : madt->m_local_apic_address;
+    if (const apic::Status status = apic::init(madt_apic); status == apic::Status::kOk) {
+        const apic::Info apic = apic::info();
+        log::info("apic: local APIC %u at 0x%08X (%s), version 0x%02X, %u LVT entries; "
+                  "virtual-wire mode: LINT0 ExtINT (the 8259s), LINT1 NMI",
+                  apic.m_id, apic.m_base,
+                  apic.m_x2apic ? StringView{"x2APIC, MSRs"} : StringView{"xAPIC, MMIO"},
+                  apic.m_version, apic.m_lvt_entries);
+        log::info("msi: vectors 0x%02X-0x%02X for MSI and MSI-X, to APIC %u", msi::kFirstVector,
+                  msi::kLastVector, apic.m_id);
+        if (madt_apic != 0 && madt_apic != apic.m_base) {
+            log::warn("apic: the MADT says 0x%08X; the MSR's address is used", madt_apic);
+        }
+    } else {
+        log::warn("apic: %s; no MSI: PCI functions use INTx", apic::status_name(status));
+    }
+
+    // ECAM where the MCFG describes segment 0, else mechanism #1.
+    pci::EcamWindow window;
+    const pci::EcamWindow* ecam = nullptr;
+    if (const acpi::Mcfg* const mcfg = acpi::mcfg(); mcfg != nullptr) {
+        for (uint8_t i = 0; i < mcfg->m_count; ++i) {
+            const acpi::McfgEntry& entry = mcfg->m_entries[i];
+            if (entry.m_segment == 0) {
+                window = pci::EcamWindow{mm::PhysAddr{entry.m_base}, 0, entry.m_start_bus,
+                                         entry.m_end_bus};
+                ecam = &window;
+                break;
+            }
+        }
+    }
+    const pci::Access access = pci::init_access(ecam);
+    if (ecam != nullptr && access != pci::Access::kEcam) {
+        log::warn("pci: the MCFG's ECAM window does not answer as the bus does; not used");
+    }
+    pci::enumerate();
+
+    static_cast<void>(acpi::power::init());
+}
+
+// The legacy devices kmain set up itself, for the device registry (ROADMAP
+// 10.8), with the outcome of their initialization. The mouse's record is
+// updated when the desktop starts it (start_mouse()).
+constinit valk::dev::DeviceId mouse_device = valk::dev::kNoDevice;
+
+void register_platform_devices(bool serial_ok, bool keyboard_ok, bool on_framebuffer) {
+    using namespace valk;
+    using dev::InterruptMode;
+    using dev::Resource;
+    using dev::ResourceKind;
+    using dev::State;
+    using drivers::DeviceClass;
+
+    constexpr Resource kPic[] = {{ResourceKind::kIoPorts, 0x20, 2},
+                                 {ResourceKind::kIoPorts, 0xA0, 2}};
+    constexpr Resource kPit[] = {{ResourceKind::kIoPorts, 0x40, 4}, {ResourceKind::kIrq, 0, 1}};
+    constexpr Resource kRtc[] = {{ResourceKind::kIoPorts, 0x70, 2}};
+    constexpr Resource kCom1[] = {{ResourceKind::kIoPorts, 0x3F8, 8}};
+    constexpr Resource kKeyboard[] = {{ResourceKind::kIoPorts, 0x60, 1},
+                                      {ResourceKind::kIoPorts, 0x64, 1},
+                                      {ResourceKind::kIrq, 1, 1}};
+    constexpr Resource kMouse[] = {{ResourceKind::kIrq, 12, 1}};
+    constexpr Resource kVga[] = {{ResourceKind::kIoPorts, 0x3D4, 2},
+                                 {ResourceKind::kMemory, 0xB8000, 4000}};
+
+    const dev::PlatformDevice devices[] = {
+        {"pic", "Two 8259A PICs, vectors 32-47", DeviceClass::kInterruptController, "pic",
+         State::kBound, "every ISA and PCI line; the cascade on IRQ 2", InterruptMode::kNone,
+         0xFF, lib::Span<const Resource>{kPic}},
+        {"pit", "8254 programmable interval timer", DeviceClass::kTimer, "pit", State::kBound,
+         "channel 0 at 99.998 Hz: the system tick", InterruptMode::kIrq, 0,
+         lib::Span<const Resource>{kPit}},
+        {"rtc", "CMOS real-time clock", DeviceClass::kTimer, "rtc", State::kBound,
+         "the date and time, polled", InterruptMode::kNone, 0xFF, lib::Span<const Resource>{kRtc}},
+        {"com1", "16550 UART (COM1)", DeviceClass::kSerial, serial_ok ? "uart16550" : "",
+         serial_ok ? State::kBound : State::kAbsent,
+         serial_ok ? "115200 8N1, polled; the log's first sink" : "no UART at port 0x3F8",
+         InterruptMode::kNone, 0xFF, lib::Span<const Resource>{kCom1}},
+        {"ps2kbd", "PS/2 keyboard (8042 port 1)", DeviceClass::kInput,
+         keyboard_ok ? "ps2-keyboard" : "", keyboard_ok ? State::kBound : State::kAbsent,
+         keyboard_ok ? "scancode set 1, US layout" : "the 8042 or the keyboard did not answer",
+         keyboard_ok ? InterruptMode::kIrq : InterruptMode::kNone, 1,
+         lib::Span<const Resource>{kKeyboard}},
+        {"ps2mouse", "PS/2 mouse (8042 port 2)", DeviceClass::kInput, "", State::kUnused,
+         "not started: only the desktop reads it", InterruptMode::kNone, 12,
+         lib::Span<const Resource>{kMouse}},
+    };
+    for (const dev::PlatformDevice& device : devices) {
+        dev::DeviceId id = dev::kNoDevice;
+        if (dev::add_platform(device, id) != dev::Status::kOk) {
+            log::warn("dev: registry full; %s not recorded", device.m_name);
+            continue;
+        }
+        if (device.m_name == "ps2mouse") {
+            mouse_device = id;
+        }
+    }
+
+    // The display: the framebuffer, under the PCI function whose BAR holds it.
+    dev::DeviceId id = dev::kNoDevice;
+    if (on_framebuffer) {
+        const boot::FramebufferInfo& mode = boot::info().framebuffer();
+        const Resource memory[] = {{ResourceKind::kMemory, mode.m_address.value(),
+                                    uint64_t{mode.m_pitch} * mode.m_height}};
+        lib::FixedString<dev::kMaxDescription + 1> description;
+        description.format("Linear framebuffer %ux%u, %u bpp", mode.m_width, mode.m_height,
+                           mode.m_bpp);
+        dev::PlatformDevice fb{"fb0", description.view(), DeviceClass::kDisplay, "framebuffer",
+                               State::kBound, "the console and the desktop draw on it",
+                               InterruptMode::kNone, 0xFF, lib::Span<const Resource>{memory},
+                               dev::find_by_memory(mode.m_address.value())};
+        static_cast<void>(dev::add_platform(fb, id));
+    } else {
+        const dev::PlatformDevice vga{"vga", "VGA text mode, 80x25", DeviceClass::kDisplay,
+                                      "vga-text", State::kBound, "the console",
+                                      InterruptMode::kNone, 0xFF,
+                                      lib::Span<const Resource>{kVga}};
+        static_cast<void>(dev::add_platform(vga, id));
+    }
+}
+
+// The central device registry (ROADMAP 10.7, 10.8): the ACPI-described
+// devices, the PCI functions, the legacy devices and the block devices, then
+// the driver table offered every PCI function. Interrupts are still off: a
+// driver that needs them for its self-test does it in start(), later.
+void start_device_registry(bool serial_ok, bool keyboard_ok, bool on_framebuffer) {
+    using namespace valk;
+    dev::init();
+    dev::add_acpi_devices();
+    dev::add_pci_functions();
+    register_platform_devices(serial_ok, keyboard_ok, on_framebuffer);
+    dev::add_storage_devices();
+    dev::bind_drivers();
+    const dev::Stats s = dev::stats();
+    log::info("dev: %u devices: %u bound, %u without a driver, %u refused; %u drivers",
+              s.m_devices, s.m_bound, s.m_no_driver, s.m_failed, s.m_drivers);
+}
+
+// A press of the power button (ROADMAP 10.6), in the "acpi" thread: what the
+// shell's shutdown does, the disks synced first.
+void on_power_button() {
+    valk::log::info("acpi: shutting down at the power button's request");
+    valk::sys::shutdown();
 }
 
 // The keyboard on IRQ1. False, with the reason logged, if there is none. The
@@ -419,6 +592,8 @@ bool start_mouse() {
 
     if (const ps2::MouseStatus status = mouse.init(); status != ps2::MouseStatus::kOk) {
         log::warn("mouse: %s, no pointer", ps2::status_name(status));
+        static_cast<void>(valk::dev::set_state(mouse_device, valk::dev::State::kAbsent,
+                                               ps2::status_name(status)));
         return false;
     }
     const irq::Status registered = irq::register_handler(irq::kMouse, &on_mouse_irq, &mouse);
@@ -427,6 +602,13 @@ bool start_mouse() {
     VALK_ASSERT(unmasked == irq::Status::kOk, "irq: cannot unmask the mouse line");
     log::info("mouse: PS/2 mouse on IRQ%u, %s", irq::kMouse,
               mouse.has_wheel() ? StringView{"with wheel"} : StringView{"3 buttons"});
+    static_cast<void>(valk::dev::set_state(
+        mouse_device, valk::dev::State::kBound,
+        mouse.has_wheel() ? StringView{"IntelliMouse with wheel, 100 samples/s"}
+                          : StringView{"3 buttons, 100 samples/s"},
+        "ps2-mouse"));
+    static_cast<void>(valk::dev::set_interrupt(mouse_device, valk::dev::InterruptMode::kIrq,
+                                               irq::kMouse));
     return true;
 }
 
@@ -439,6 +621,10 @@ void stop_mouse(bool mouse_ok) {
     const valk::irq::Status masked = valk::irq::mask(valk::irq::kMouse);
     VALK_ASSERT(masked == valk::irq::Status::kOk, "irq: cannot mask the mouse line");
     valk::log::info("mouse: line masked, the desktop did not start");
+    static_cast<void>(valk::dev::set_state(mouse_device, valk::dev::State::kUnused,
+                                           "line masked: the desktop did not start"));
+    static_cast<void>(
+        valk::dev::set_interrupt(mouse_device, valk::dev::InterruptMode::kNone, 12));
 }
 
 // Once the desktop has the display, a panic would be written into the
@@ -667,6 +853,17 @@ extern "C" void kmain(uint32_t magic, uint32_t boot_info_phys) {
     log::info("timer: PIT channel 0 on IRQ%u, divisor %u, %u.%03u Hz", irq::kTimer,
               timer::divisor(), millihz / 1000, millihz % 1000);
 
+    // 9b. Hardware discovery (ROADMAP 10.1-10.6, ARCHITECTURE.md §3, §7): the
+    //     ACPI tables, which locate the APICs and the ECAM window; the local
+    //     APIC in virtual-wire mode, for MSI; PCI configuration access and the
+    //     enumeration of every bus; the ACPI fixed hardware: ACPI mode, the SCI
+    //     on its PIC line, the power button. Interrupts stay off.
+    start_hardware_discovery();
+    if (command_line_has("nomsi")) {
+        pci::set_message_interrupts_allowed(false);
+        log::info("pci: \"nomsi\" on the command line: PCI functions get INTx only");
+    }
+
     // 10. The PS/2 keyboard on IRQ1, its line unmasked; interrupts stay off
     //     until the scheduler starts (ROADMAP 3.1).
     const bool keyboard_ok = start_keyboard();
@@ -689,6 +886,10 @@ extern "C" void kmain(uint32_t magic, uint32_t boot_info_phys) {
 
     // 12. The real-time clock (ROADMAP 5.6).
     log_clock();
+
+    // 12b. The central device registry and the driver framework (ROADMAP 10.7,
+    //      10.8): every device found so far, and the PCI drivers bound.
+    start_device_registry(serial_ok, keyboard_ok, on_framebuffer);
 
     // 13. Processes and threads (ROADMAP 8.1, 5.7): the process table with
     //     process 0, the kernel; kmain becomes thread 0, its first thread; and
@@ -713,6 +914,19 @@ extern "C" void kmain(uint32_t magic, uint32_t boot_info_phys) {
               "the TSS's RSP0",
               syscall::kCallCount, intr::kSystemCall,
               intr::syscall_instruction_enabled() ? " and SYSCALL" : " (no SYSCALL in this CPU)");
+
+    // The ACPI event thread (ROADMAP 10.6): the power button shuts the system
+    // down cleanly. It runs once the scheduler does.
+    acpi::power::set_power_button_handler(&on_power_button);
+    if (acpi::power::start_event_thread()) {
+        log::info("acpi: event thread started; the power button shuts down");
+    } else if (acpi::power::info().m_sci_handled) {
+        log::error("acpi: no memory for the event thread; the power button does nothing");
+    }
+    // The drivers' start(), which needs interrupts (ROADMAP 10.7).
+    if (!dev::start_late_thread()) {
+        log::error("dev: no memory for the \"devices\" thread; the drivers' start() does not run");
+    }
 
     log::info("kmain: initialization complete");
     log::flush();

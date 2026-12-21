@@ -290,6 +290,12 @@ public:
     [[nodiscard]] constexpr Firmware firmware() const { return m_firmware; }
     [[nodiscard]] constexpr mm::PhysAddr efi_system_table() const { return m_efi_system_table; }
 
+    // The copy of the ACPI RSDP the loader passed (ROADMAP 10.5): tag 15's
+    // (ACPI 2.0 and later) if there is one, else tag 14's; empty without
+    // either. The bytes are the tag's, unchecked: acpi::init() validates them.
+    [[nodiscard]] constexpr lib::Span<const char> acpi_rsdp() const { return m_acpi_rsdp; }
+    [[nodiscard]] constexpr bool acpi_rsdp_is_new() const { return m_acpi_rsdp_new; }
+
     // Tags before the end tag, and how many of them the parser does not read
     // (types it does not use or does not know).
     [[nodiscard]] constexpr size_t tag_count() const { return m_tag_count; }
@@ -316,6 +322,8 @@ private:
         m_modules_dropped = 0;
         m_firmware = Firmware::kBios;
         m_efi_system_table = mm::PhysAddr{};
+        m_acpi_rsdp = {};
+        m_acpi_rsdp_new = false;
         m_tag_count = 0;
         m_unused_tag_count = 0;
     }
@@ -336,6 +344,8 @@ private:
     size_t m_modules_dropped = 0;
     Firmware m_firmware = Firmware::kBios;
     mm::PhysAddr m_efi_system_table;
+    lib::Span<const char> m_acpi_rsdp;
+    bool m_acpi_rsdp_new = false;
     size_t m_tag_count = 0;
     size_t m_unused_tag_count = 0;
 };
@@ -498,6 +508,16 @@ namespace detail {
         case mb2::TagType::kEfiMemoryMap:
             out.m_firmware = Firmware::kUefi;  // not read: the Multiboot2 memory map is enough
             ++out.m_unused_tag_count;
+            break;
+        case mb2::TagType::kAcpiOldRsdp:
+            // The new RSDP wins whatever the tags' order.
+            if (!out.m_acpi_rsdp_new) {
+                out.m_acpi_rsdp = tag.subspan(mb2::kAcpiRsdpOffset, size - mb2::kAcpiRsdpOffset);
+            }
+            break;
+        case mb2::TagType::kAcpiNewRsdp:
+            out.m_acpi_rsdp = tag.subspan(mb2::kAcpiRsdpOffset, size - mb2::kAcpiRsdpOffset);
+            out.m_acpi_rsdp_new = true;
             break;
         default:
             ++out.m_unused_tag_count;

@@ -7,7 +7,9 @@
 #include "core/log.hpp"
 #include "core/panic.hpp"
 #include "exceptions.hpp"
+#include "interrupts/apic.hpp"
 #include "interrupts/interrupt_frame.hpp"
+#include "interrupts/msi.hpp"
 #include "interrupts/irq.hpp"
 #include "interrupts/user_entry.hpp"
 #include "interrupts/vectors.hpp"
@@ -23,7 +25,8 @@ constinit UserExceptionHandler user_exception_handler = nullptr;
 constinit SystemCallHandler system_call_handler = nullptr;
 
 // A vector that no source of the kernel raises: 48-255 but the system-call
-// gate (nothing in the kernel executes INT), INT kSystemCall from ring 0, the
+// gate (nothing in the kernel executes INT) and, with the local APIC on, the
+// MSI vectors and the spurious vector (ROADMAP 10.4), INT kSystemCall from ring 0, the
 // cascade's vector 34, or 32-47 before irq::init() has remapped the PICs
 // (until then the BIOS mapping holds, 8-15 and 0x70-0x77, and interrupts are
 // off). Each is a bug: ring 3 can raise no vector but the system call's.
@@ -65,6 +68,16 @@ extern "C" void interrupt_dispatch(valk::intr::InterruptFrame* frame) {
         return;
     }
     if (intr::is_irq_vector(vector) && irq::ready() && irq::dispatch(*frame)) {
+        return;
+    }
+    // Message-signalled interrupts and the local APIC's spurious vector, once
+    // the local APIC is on (ROADMAP 10.4). A spurious interrupt is not
+    // acknowledged (Intel SDM Vol. 3, 11.9).
+    if (msi::is_msi_vector(vector) && msi::dispatch(*frame)) {
+        return;
+    }
+    if (vector == apic::kSpuriousVector && apic::ready()) {
+        apic::count_spurious();
         return;
     }
     intr::handle_unexpected_interrupt(*frame);

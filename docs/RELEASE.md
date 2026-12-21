@@ -2,6 +2,14 @@
 
 How a release image is made (ROADMAP 7.3), and the releases so far.
 
+> **2026-12-21: the local release builds are gone.** A `make clean` during Phase 10
+> deleted `build/`, and with it `build/release/` (both release directories below)
+> and the release demonstration's evidence in `build/dev/release-0.2.0/`. Nothing was
+> published, so no copy exists. Either release can be rebuilt from its commit with
+> `make release` and its `SOURCE_DATE_EPOCH`: the kernel and initrd come out
+> byte-identical (their hashes are below), the ISO does not (*Reproducibility*).
+> `make clean` removes all of `build/`: never run it with anything there worth keeping.
+
 ## Current release: 0.2.0
 
 | | |

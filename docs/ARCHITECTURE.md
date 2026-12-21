@@ -5,7 +5,9 @@
 > marks it *Done*. Each section separates the **7-day prototype** scope from the
 > longer-term **target** design. Sections 4–11 describe the x86_64 kernel that
 > exists after the migration in §12. As of 2026-12-19 they describe **VALKRYIE OS
-> 0.2.0**, the code through ROADMAP 9.8 (release build: [RELEASE.md](RELEASE.md)).
+> 0.2.0**, the code through ROADMAP 9.8 (release build: [RELEASE.md](RELEASE.md)),
+> and as of 2026-12-21 also Phase 10, hardware discovery and device management
+> (ROADMAP 10.1–10.10: §5, §7, §9, §10), which is not in a release yet.
 
 ## Key decisions
 
@@ -16,7 +18,8 @@
 | Boot | GRUB 2 → Multiboot2 → **32-bit** entry `_start` → `kmain`. After the migration, our own long-mode switch runs before `kmain` | Multiboot2 (BIOS path) enters in 32-bit protected mode with paging off. GRUB does **not** provide a 64-bit entry, so the migration adds paging and long mode to `boot/` |
 | Kernel placement | Day 1: linked and loaded at 1 MiB, paging off. x86_64: loaded at 1 MiB physical, linked at `0xFFFFFFFF80000000` | Day 1 needs no paging. The x86_64 address is required by `-mcmodel=kernel` and leaves the lower half free for user space |
 | Firmware | BIOS (SeaBIOS in QEMU) first; UEFI (OVMF in QEMU) through GRUB x86_64-efi since ROADMAP 7.6, same kernel entry (§3) | VGA text mode is available for early output on BIOS; UEFI needs the framebuffer |
-| Interrupt controller | 8259 PIC remapped to vectors 32–47, plus the 8254 PIT | Minimal and well documented. The APIC is P2 |
+| Interrupt controller | 8259 PIC remapped to vectors 32–47, plus the 8254 PIT. Since ROADMAP 10.4 the local APIC is on in virtual-wire mode for MSI and MSI-X; the I/O APICs are described (MADT), not used | Minimal and well documented. Moving the lines to the I/O APIC would change every driver's interrupt path; MSI needs only the local APIC |
+| Device discovery | Since Phase 10: ACPI tables (RSDP from Multiboot2), PCI enumeration (mechanism #1, or ECAM from the MCFG), one device registry for every bus, drivers bound by match tables | No AML interpreter: the fixed hardware and the tables' static data only (§7) |
 | Output | Serial COM1 → VGA text → linear framebuffer | Serial is always available and can be scripted for automated tests |
 | C++ runtime | No exceptions, RTTI, global constructors, thread-safe statics or libstdc++. libgcc only in its no-red-zone build (§12) | No hosted runtime exists in the kernel. The linker script rejects global constructors |
 | Testing | Host unit tests for pure logic, plus headless QEMU boot tests (serial markers + `isa-debug-exit`) | Results can be reproduced without a display |
@@ -75,13 +78,16 @@ is `panic()` and `VALK_ASSERT` (§2): every layer may use them.
 | `kernel/terminal/` | The terminal, the kernel's line discipline: prompt, line editing and history on the console (3.5, 5.2, 5.4, §7). The line editor and the history are in `include/terminal/` |
 | `kernel/memory/` | PMM (4.1), VMM/paging (4.5), kernel heap (4.6), kernel image ranges, thread stacks (5.7), address spaces (8.2), checked copies to and from user memory (8.5A) (§4, §9) |
 | `kernel/time/` | The system tick on the PIT: ticks, uptime, `sleep_ms`, the scheduler's tick hook (4.2, §7) |
-| `kernel/interrupts/` | IDT, ISR stubs (NASM), exception handlers, PIC, IRQ dispatch; routing of ring-3 faults and `int 0x80` (8.4); the `SYSCALL` entry stub (NASM) and its MSR setup (8.5A) |
+| `kernel/interrupts/` | IDT, ISR stubs (NASM), exception handlers, PIC, IRQ dispatch; routing of ring-3 faults and `int 0x80` (8.4); the `SYSCALL` entry stub (NASM) and its MSR setup (8.5A); the local APIC and the I/O APIC probe (`apic.cpp`), MSI vectors (`msi.cpp`), shared IRQ lines (`irq.cpp`) (10.4, §5) |
 | `kernel/process/` | The process manager and its process control blocks (8.1), kernel threads, the round-robin scheduler, the context switch (NASM) (5.7, §6); ring 3: user context, fault handler, flat-program loader (8.4, §9), the table of applications embedded in the kernel image (8.5B, §9) |
 | `kernel/syscall/` | The system-call layer (8.5A, §9): the frame adapter, the dispatcher table, the calls, the counters and the demonstration runners (8.5A, 8.5B). The ABI is `include/syscall/abi.hpp` |
 | `kernel/exec/` | The ELF loader (8.6, §9): executables from the VFS into processes of their own, its compile-time checks and its demonstration runner. The parser is the constexpr `include/exec/elf.hpp` |
 | `kernel/storage/` | The block device registry, the RAM disk factory and the block device demonstration runner (9.1, §7); the ATA disk setup (the two channels, their sleeping locks, the boot-time probe and registration) and the ATA demonstration runner (9.2, §7); the storage I/O manager, the partition registry, the MBR parser's `static_assert`s and the I/O demonstration runner (9.3, §7); the FAT32 demonstration runner (9.4, §8). Interfaces in `include/storage/` |
 | `kernel/services/` | The system service API's kernel side (5.1, §9): console, system, file and thread services; since 9.4 the file services also mount, unmount, remove and truncate, since 9.5 rename, report metadata, set attributes and sync; since 9.6 the open files of each process, `open_files.cpp` (§8) |
-| `drivers/` | One subdirectory or file pair per device. `drivers/block/` (9.1, §7): the block device interface's common checks, the RAM disk and the request checks' `static_assert`s; the partition device, a window of a parent device (9.3). `drivers/ata/` (9.2, §7): the ATA/IDE PIO driver and the `static_assert`s on its constexpr protocol helpers (`include/drivers/ata_identify.hpp`) |
+| `kernel/acpi/` | ACPI (10.5, 10.6, §7): table discovery and parsing (`acpi.cpp`), the fixed hardware: ACPI mode, S5, the reset register, the PM timer, the SCI and the power button (`power.cpp`); the parsers' compile-time checks (`acpi_checks.cpp`). The constexpr parsers are `include/acpi/tables.hpp` and `aml.hpp` |
+| `kernel/pci/` | PCI (10.1–10.4, §7): configuration access, mechanism #1 or ECAM (`config.cpp`), the enumeration and the table of functions (`enumerate.cpp`), MSI-X, MSI and shared INTx (`interrupts.cpp`), compile-time checks (`pci_checks.cpp`). The format and the names are `include/pci/config.hpp` and `ids.hpp` |
+| `kernel/devices/` | The device registry and the driver framework's kernel side (10.7, 10.8, §7): the records (`registry.cpp`), PCI binding, the PciDevice given to drivers, attach and detach (`pci_devices.cpp`), the ACPI-described and block devices (`discovery.cpp`), the system drivers and the driver table (`system_drivers.cpp`) |
+| `drivers/` | One subdirectory or file pair per device. `drivers/block/` (9.1, §7): the block device interface's common checks, the RAM disk and the request checks' `static_assert`s; the partition device, a window of a parent device (9.3). `drivers/ata/` (9.2, §7): the ATA/IDE PIO driver and the `static_assert`s on its constexpr protocol helpers (`include/drivers/ata_identify.hpp`). `drivers/edu/` (10.7, §7): the QEMU edu device's driver, on the driver framework (`include/drivers/driver.hpp`) |
 | `filesystem/` | VFS, ramfs, initrd unpacking (5.5, §8); volumes, the file systems' view of a block device (9.1, §8); mount points and the VFS lock in `vfs.cpp`, the mount layer `mounts.cpp` and the FAT32 driver `filesystem/fat32/` with its format checks (9.4, §8); the sector cache `sector_cache.cpp`, mount policies, rename and metadata (9.5, §8). The path logic, the USTAR reader, the FAT32 on-disk format and the access rules (`access.hpp`) are constexpr headers in `include/fs/` |
 | `gui/` | Surfaces and drawing primitives, icons, font (8×16, 3.3), display (double buffering), window manager, terminal window, desktop (Day 6, §10) |
 | `userspace/` | Shell (`userspace/shell/`, 5.2–5.5) and the graphical applications `userspace/monitor/` and `userspace/about/` (6.7). May only include `include/sys/` (the service API) and the header-only `include/lib/`. `userspace/ring3/`: ring-3 programs in NASM that use only the system calls, the system-call demonstration (8.5A, §9); the kernel embeds them as data. `userspace/lib/` and `userspace/apps/` (8.5B, §9): the ring-3 user-space library and the C++ applications built on it, compiled and linked apart from the kernel (never in its sources), which embeds the applications' flat binaries. `userspace/programs/` (8.6, §9): standalone ELF64 programs on the same library, linked by `linker/user_elf.ld` and stored in the initrd's `/bin`, never in the kernel image |
@@ -359,10 +365,12 @@ Day 7 (ROADMAP 7.1) completes the order without moving any step. Final order, as
 | 5–7 | GDT + TSS, IDT, PIC remap (all lines masked) | — |
 | 8 | PMM, VMM, heap | panic: no kernel without memory |
 | 9 | PIT on IRQ0 | — |
+| 9b | Hardware discovery (Phase 10, §5, §7): ACPI tables; the local APIC in virtual-wire mode and the MSI vectors; PCI configuration access (ECAM from the MCFG, else mechanism #1) and the enumeration; the ACPI fixed hardware (ACPI mode, the SCI's shared handler, the power button). Then `nomsi` on the command line restricts PCI to INTx | each part logs what is missing and the boot goes on: no ACPI (the emulators' power-off ports), no MSI (INTx), no PCI (no PCI devices) |
 | 10 | PS/2 keyboard on IRQ1 (the handler wakes the line readers and the desktop) | warning; no shell |
 | 11 | Block device registry (9.1, §7), the ATA probe of both legacy IDE channels, which registers the ATA disks it finds as `ata0`… (9.2, §7; `ataro` registers them read-only), the partition scan of every registered disk, which registers MBR primary partitions as `ata0p1`… (9.3, §7), then the root ramfs + initrd | registry: — ; ATA: a floating or failing channel and a drive that fails IDENTIFY are logged and skipped, each wait bounded; partitions: a disk whose sector 0 cannot be read, or holds no MBR, is logged and gets none; ramfs: warning without a module, panic without memory |
 | 12 | RTC | warning |
-| 13 | Process table with process 0 (8.1), scheduler, services, program registry (the shell's `run`) | — |
+| 12b | The device registry (10.8, §7): the ACPI-described devices, the PCI functions, the legacy devices `kmain` set up (with the outcome of their setup), the block devices; then the driver table offered every PCI function (`attach()`, interrupts still off) | a device a driver refuses is recorded with the reason; the registry full: logged |
+| 13 | Process table with process 0 (8.1), scheduler, services, program registry (the shell's `run`); the `acpi` thread (power button) and the `devices` thread (the drivers' `start()`, 10.7), which run once the scheduler does | — |
 | — | `kmain: initialization complete`, `qemu_debug_exit()` (the boot tests end here) | — |
 | 14 | Desktop: mouse on IRQ12, window manager, terminal window, `desktop` thread, panic and thread-exit hooks, key routing. Then the shell process and `run_idle()` | desktop: the console stays on the full screen and the mouse line is masked again; shell: none without a keyboard |
 
@@ -441,7 +449,9 @@ flowchart LR
   more are counted), basic memory information (4), memory map (6), the
   framebuffer (8, with the RGB field layout) and, since ROADMAP 7.6, the EFI
   system tables (11, 12) and the presence of the EFI memory map (17), which mark
-  a UEFI boot. All other tags, known or not,
+  a UEFI boot, and since ROADMAP 10.5 the ACPI RSDP copies (14 and 15; 15 wins
+  whatever the order), handed unchecked to `acpi::init()` (§7). All other tags,
+  known or not,
   are skipped by their size and counted. A known tag too short for its fields,
   a string without its NUL inside the tag, a memory map entry size below 24 or
   not a multiple of 8, or a module ending before its start is an error
@@ -830,7 +840,8 @@ replace them behind the same interface. The vector layout is in
   constexpr). A slave line is thus masked in one place, the slave's IMR.
 - **Registration.** One handler per line, `void (*)(void* context)`, with the
   context pointer given at registration. ISA lines are edge-triggered and not
-  shared. `register_handler()` and `unregister_handler()` return a
+  shared (since 10.4 a line may instead have shared handlers, for PCI INTx and
+  the ACPI SCI: below). `register_handler()` and `unregister_handler()` return a
   `[[nodiscard]] irq::Status`: an IRQ of 16 or more, the cascade line, a null
   handler, a line that already has a handler, or removing a handler that is not
   the one installed is refused. A line is registered masked. `unmask()` opens it
@@ -890,6 +901,67 @@ flowchart TB
   restores that count per thread (`irq::nesting()`/`set_nesting()`). A software
   `INT` to vectors 32–47 would be taken as an IRQ. Those gates have DPL 0, so only
   kernel code could execute one, and none does.
+
+**Local APIC, MSI and shared lines (ROADMAP 10.4).** The 8259s stay the
+controller of every ISA and PCI line; what Phase 10 adds sits beside them.
+
+- **Local APIC** (`include/interrupts/apic.hpp`, `kernel/interrupts/apic.cpp`,
+  `valk::apic`). `apic::init()` runs after ACPI (step 9b, §3), with interrupts
+  off. It needs CPUID's APIC bit and `IA32_APIC_BASE.EN`: a local APIC the
+  firmware disabled stays so, because enabling it would reset every LVT entry
+  to masked, LINT0 with them, and cut the PICs off. It sets virtual-wire mode,
+  as firmware leaves it: LINT0 ExtINT (the 8259s' INTR, acknowledged at the
+  PIC as before), LINT1 NMI, the timer, thermal, performance, CMCI and error
+  entries masked, task priority 0, the spurious vector `0xFF` with the
+  software-enable bit. xAPIC registers go through an MMIO window on the direct
+  map; in x2APIC mode (if the firmware chose it) through MSRs `0x800 +
+  offset/16`. The MADT's address is compared with the MSR's and logged if
+  different; the MSR's is used. The spurious vector is counted and never
+  acknowledged (`interrupt_dispatch()`).
+- **MSI vectors** (`include/interrupts/msi.hpp`, `kernel/interrupts/msi.cpp`,
+  `valk::msi`). Vectors `0x40`–`0x7F` (64), above the PICs' 32–47 and below the
+  system call's `0x80`, so of a higher priority class than any PIC line.
+  `msi::allocate(handler, context, owner)` hands out the lowest free one (owner
+  name kept, 15 characters); `release()` frees it; `message(vector)` is the
+  constexpr `compose()`: address `0xFEE00000 | apic_id << 12` (physical
+  destination, no redirection hint), data the vector (fixed delivery, edge).
+  `interrupt_dispatch()` sends MSI vectors to `msi::dispatch()`, which sends the
+  local APIC's EOI first (as the PIC path does), counts, and calls the handler
+  with `irq::nesting()` raised, so `in_interrupt()` is true in it. An MSI for a
+  vector nobody holds (in flight while it was released) is counted as unclaimed.
+- **Shared lines** (`irq::register_shared_handler()`). A line has one exclusive
+  handler (as before) or up to four shared ones; registering the other kind is
+  refused (`kLineShared`, `kAlreadyRegistered`). On each IRQ of a shared line
+  every shared handler runs, in registration order, after the PIC's EOI; each
+  checks its own device. On a PIIX the firmware makes the PCI lines and the SCI
+  level-triggered (ELCR): a handler clears its device's condition before
+  `iretq`, so the line is low when interrupts come back on. The last shared
+  handler to go masks the line. `irq::line_use()` reports a line's handlers and
+  whether it is open.
+- **PCI interrupts** (`include/pci/interrupts.hpp`, `kernel/pci/interrupts.cpp`).
+  `pci::request_interrupt(index, handler, context, owner, best)` tries MSI-X
+  (entry 0 of the table in the BAR the capability names, reached through the
+  direct map; enabled with the function mask set, entry written, unmasked, then
+  the mask cleared), then MSI (one vector, multiple-message enable 0, 32- or
+  64-bit address, per-vector mask cleared), then INTx, each only from `best`
+  down. MSI and MSI-X set the command register's bus-master bit (the message is
+  a memory write by the function) and its INTx-disable bit. INTx uses the line
+  the firmware routed and wrote into the interrupt line register: in PIC mode
+  that is the PIRQ router's choice, and the kernel interprets no AML, so ACPI's
+  `_PRT` is not consulted. INTx registers a shared handler that calls the
+  driver's only when the function's status register shows an interrupt
+  pending. `release_interrupt()` undoes each step. `nomsi` on the kernel
+  command line makes every request INTx (`set_message_interrupts_allowed()`).
+
+```mermaid
+flowchart LR
+    DEV["PCI function"] -- "MSI / MSI-X:<br/>write vector to 0xFEE00000" --> LAPIC["Local APIC<br/>(virtual wire)"]
+    DEV -- "INTx pin" --> PIRQ["PIRQ router<br/>(firmware's routing)"] --> PIC["8259 PICs"]
+    ISA["ISA devices, ACPI SCI"] --> PIC
+    PIC -- "INTR via LINT0 ExtINT" --> LAPIC --> CPU["CPU: interrupt_dispatch()"]
+    CPU -- "32-47" --> IRQ["irq::dispatch: exclusive or shared handlers"]
+    CPU -- "0x40-0x7F" --> MSI["msi::dispatch: LAPIC EOI, handler"]
+```
 
 ## 6. Process management
 
@@ -1154,9 +1226,13 @@ stateDiagram-v2
 
 ## 7. Device driver architecture
 
-Drivers are compiled into the kernel and initialized explicitly by `kmain`.
-There is no dynamic loading and no bus enumeration in the prototype. Each driver
-exposes a narrow interface in `include/drivers/` and uses only HAL primitives.
+Drivers are compiled into the kernel. There is no dynamic loading. Until Phase 10
+every driver was initialized explicitly by `kmain`, and there was no bus
+enumeration; since then PCI is enumerated, every device is recorded in one
+registry, and PCI drivers are bound by match tables (the subsections PCI, ACPI
+and Driver framework below). The legacy drivers are still set up by `kmain` and
+recorded with the outcome. Each driver exposes a narrow interface in
+`include/drivers/` and uses only HAL primitives.
 Drivers do not translate physical addresses themselves: core code calls
 `phys_to_virt()` (§4) and gives the driver memory that is already mapped, for
 example the VGA text buffer in ROADMAP 1.6. That keeps drivers below core (§1).
@@ -1186,10 +1262,14 @@ flowchart LR
 | PIT 8254 | `0x40–0x43`, IRQ0 | Channel 0, mode 2, divisor 11932 (99.998 Hz). The driver (`drivers/pit/`) only programs the rate; the timer service (`kernel/time/`) owns IRQ0, counts 64-bit ticks and gives `uptime_ms()` from the exact rate and `sleep_ms()` (halts between ticks). Since 9.2 the driver also reads channel 0's counter (latch command) for `pit::Stopwatch`, which measures short waits even with interrupts off (the ATA driver's timeouts) | P0 · Day 4 (4.2) |
 | PS/2 mouse | 8042 second port (`0xD4` prefix), IRQ12 | Port test and enable, defaults, IntelliMouse wheel detection, 100 samples/s; IRQ12 handler queues bytes, `poll()` decodes 3- or 4-byte packets → `MouseEvent` (`drivers/ps2/ps2_mouse.cpp`) | P1 · Day 6 (6.6) |
 | CMOS RTC | `0x70/0x71` | Polled. Each register read with interrupts off and NMI masked (bit 7 of `0x70`); waits out update-in-progress (bounded); reads until two agree; BCD or binary, 12/24 h, century register `0x32` (`drivers/rtc/`) | P1 · Day 5 (5.6) |
-| Power control | 8042 `0x64`; emulator ports `0x604`, `0xB004`, `0x4004` | Reset: 8042 pulse `0xFE`, then a triple fault. Power-off: the QEMU, Bochs and VirtualBox ports only; real ACPI is P2 (`drivers/power/`) | P0 · Day 5 (5.3) |
+| Power control | 8042 `0x64`; emulator ports `0x604`, `0xB004`, `0x4004` | Reset: 8042 pulse `0xFE`, then a triple fault. Power-off: the QEMU, Bochs and VirtualBox ports (`drivers/power/`). Since 10.6 these are the fallbacks: ACPI S5 and the FADT's reset register come first, and the file systems are synced before either (`sys::shutdown()`, `sys::reboot()`) | P0 · Day 5 (5.3) |
 | RAM disk | Kernel memory | A block device over memory core provides; memory copies within checked bounds (`drivers/block/ram_disk.cpp`, below) | P2 · 9.1 |
 | ATA/IDE PIO | Primary `0x1F0`/`0x3F6`, secondary `0x170`/`0x376`; IRQ 14/15 unused | Polled (nIEN). IDENTIFY DEVICE; LBA28 READ/WRITE SECTORS, one command per request (at most 128 sectors); FLUSH CACHE; every wait bounded on the PIT counter; a sleeping lock per channel; ATAPI and SATA signatures recognized and left alone (`drivers/ata/`, below) | P2 · 9.2 |
 | QEMU debug exit | `isa-debug-exit` at `0xF4` | Test harness only | P0 · Day 1 |
+| Local APIC | `IA32_APIC_BASE` (MMIO `0xFEE00000`, or x2APIC MSRs) | Virtual-wire mode for MSI and MSI-X; part of `kernel/interrupts/` (§5) | P2 · 10.4 |
+| PCI configuration | Ports `0xCF8`/`0xCFC`, or ECAM (MCFG) | Every access checked; enumeration of every configured bus (below) | P2 · 10.1–10.3 |
+| ACPI fixed hardware | FADT's PM1, PM timer, GPE blocks, SMI port, reset register; SCI on its PIC line | ACPI mode, S5, reset, the power button (below) | P2 · 10.6 |
+| QEMU edu | PCI `1234:11E8`, BAR0 MMIO | The driver framework's demonstration: MSI (or INTx), DMA, a self-test (`drivers/edu/`, below) | P2 · 10.7 |
 
 **Kernel log (ROADMAP 2.1).** The log (`include/core/log.hpp`, `kernel/core/log.cpp`)
 is the only fan-out. Code calls `log::debug/info/warn/error(format, args...)` for a
@@ -1813,6 +1893,147 @@ context.
     (`FaultDisk`, a memory-backed `BlockDevice` that fails from a chosen
     sector), registered under a name of its own, `fault0`.
 
+### PCI (ROADMAP 10.1–10.3)
+
+`include/pci/config.hpp` and `ids.hpp` are constexpr: the configuration space's
+registers and fields, the mechanism #1 address and the ECAM offset, BAR decoding
+and sizing, the capability IDs, the MSI and MSI-X layouts, and the names of
+classes, vendors and devices (QEMU's i440FX and Q35 chipsets, its NICs, audio,
+VGA, virtio, QEMU's own devices). `kernel/pci/pci_checks.cpp` checks them with
+`static_assert`s (addresses, BAR sizes of 32- and 64-bit BARs, unimplemented
+BARs, MSI fields, names, no duplicate table entries).
+
+- **Access** (`kernel/pci/config.cpp`). `init_access(ecam)` picks ECAM when the
+  MCFG gives a segment-0 window in the direct map and function 00:00.0 reads the
+  same through it as through mechanism #1 (a wrong MCFG would otherwise send every
+  access to memory that is not the bus); else mechanism #1 if `CONFIG_ADDRESS`
+  keeps `0x80000000`; else no PCI. `read8/16/32` and `write8/16/32` refuse an
+  access that is unaligned, beyond the function's space (256 bytes, 4096 through
+  ECAM), on a bus outside the window, or without a mechanism: it reads all ones
+  and is counted. Mechanism #1's two port accesses run with interrupts off.
+- **Enumeration** (`kernel/pci/enumerate.cpp`). Breadth first from the root
+  buses (bus 0, or one per function of a multi-function host bridge) through a
+  bounded queue that takes each bus once; a PCI-to-PCI bridge's secondary bus
+  joins it, as the firmware numbered it (no bus is renumbered; a bridge without
+  numbers is logged and its buses are not scanned). Each function's header goes
+  into a table of 64 (`pci::function(i)`, never changed after boot): IDs, class,
+  revision, header type, command and status, BARs, interrupt pin and line, the
+  bridge's buses, the bridge in front of it, and up to 12 capabilities (a walk of
+  at most 48 entries, so a looping list ends), with the offsets of MSI, MSI-X,
+  PCI Express and power management. BARs are sized with all ones written and the
+  value restored, with the function's I/O and memory decoding off meanwhile;
+  host bridges keep theirs (on some chipsets that would cut off memory). Each
+  function is logged with its class, names, BARs, interrupt and capabilities.
+
+### ACPI (ROADMAP 10.5, 10.6)
+
+`include/acpi/tables.hpp` parses, as constexpr code over spans: the RSDP (both
+checksums), the system description header, RSDT and XSDT entries, the generic
+address structure, the FADT (the X_ blocks over the 32-bit ones from ACPI 2.0),
+the MADT (local APICs and x2APICs, I/O APICs, interrupt source overrides, NMI
+entries, the address override), the MCFG and the HPET table. Every read is checked
+against the length first. `include/acpi/aml.hpp` finds `\_S0`–`\_S5` packages in
+a definition block. `kernel/acpi/acpi_checks.cpp` runs both on sample tables
+built at compile time with real checksums, malformed ones too.
+
+- **Discovery** (`kernel/acpi/acpi.cpp`). The RSDP comes from Multiboot2 tag 15
+  (2.0 and later) or 14 (1.0), which GRUB fills on BIOS and UEFI alike (on UEFI
+  the only way to it, without the EFI system table); else from the EBDA's first
+  KiB and 0xE0000–0xFFFFF. The XSDT where there is one, else the RSDT; every table
+  it lists, then the DSDT the FADT names, is mapped through the direct map
+  (header first, then its length, at most 4 MiB), recorded with its checksum and
+  logged. A table with a bad checksum is listed and not used. The FADT, MADT, MCFG
+  and HPET are parsed; each I/O APIC's version register is read for its number of
+  inputs, the HPET's capabilities register for its timers and period. Tables stay
+  in firmware memory, which the memory map does not mark available, so the frame
+  allocator never hands it out.
+- **Power management** (`kernel/acpi/power.cpp`, `include/acpi/power.hpp`). No AML
+  runs, so only the fixed hardware is used:
+  - *ACPI mode*: if `SCI_EN` is clear, `ACPI_ENABLE` goes to the SMI command port
+    and `SCI_EN` is awaited for 300 ms at most (on the PIT's counter).
+  - *Events*: every GPE is disabled and cleared (their handlers are AML), every
+    fixed event disabled and cleared, then only the power button enabled, where
+    the FADT says it is fixed hardware. The SCI (the FADT's ISA IRQ) gets a
+    shared handler: a power-button press is cleared and wakes the `acpi` thread,
+    which runs the handler `kmain` registered (log, then `sys::shutdown()`).
+    Anything else found raised and enabled is cleared and disabled, so a
+    level-triggered SCI cannot storm.
+  - *S5*: `SLP_TYPa`/`SLP_TYPb` of `\_S5` in the DSDT or an SSDT go to PM1a (and
+    PM1b) control, the type first, then with `SLP_EN`, the register's other bits
+    kept. `sys::shutdown()` syncs the file systems, logs, then tries S5, then the
+    emulators' ports.
+  - *Reset*: the FADT's reset register (I/O, memory or PCI configuration space),
+    tried by `sys::reboot()` before the 8042 and the triple fault.
+  - *PM timer*: 3.579545 MHz, 24 or 32 bits (`pm_timer()`).
+
+### Driver framework and device registry (ROADMAP 10.7, 10.8)
+
+```mermaid
+flowchart TB
+    ACPI["acpi::init: MADT, HPET, FADT"] --> REG
+    PCI["pci::enumerate: functions"] --> REG
+    KMAIN["kmain: PIC, PIT, RTC, COM1,<br/>PS/2, framebuffer (with outcome)"] --> REG
+    STO["storage registry: disks, partitions"] --> REG
+    REG["dev:: registry: one record per device,<br/>a tree (root, platform, acpi, pci)"] --> BIND["bind_drivers: each PCI function<br/>offered to the driver table"]
+    BIND --> DRV["Driver::attach(PciDevice&)<br/>interrupts off"] --> LATE["devices thread: Driver::start()"]
+    MGMT["devctl, Device Manager:<br/>detach / attach"] --> REG
+```
+
+- **The contract** (`include/drivers/driver.hpp`, `valk::drivers`). A driver is a
+  static object with a name, the `DeviceClass` it serves and a match table
+  (vendor, device, class, subclass, programming interface, each or `kAny`). It
+  gets a `PciDevice`: configuration space, `map_bar()` (a memory BAR as an
+  `arch::MmioWindow` on the direct map, an I/O BAR as a port base; decoding
+  turned on), `set_bus_master()`, `request_interrupt()` (MSI-X, MSI or INTx from
+  `best` down, §5) and `release_interrupt()`, `allocate_dma()` (whole pages,
+  physically contiguous, below 4 GiB, zeroed; at most four buffers) and
+  `free_dma()`, `sleep_ms()`, and `set_status()` (the line the registry shows).
+  A driver depends on this header and the HAL only: the manager implements the
+  interface, so dependencies still point down (§1). `attach()` runs at boot with
+  interrupts off; `start()`, optional, later in the `devices` thread with
+  interrupts on (work that waits for the device); `detach()`, optional, from
+  management. If `attach()` fails, the manager releases what the driver took
+  (interrupt, DMA buffers). `kNotSupported` lets the next matching driver try.
+- **MMIO** (`include/arch/x86/mmio.hpp`): `MmioWindow` holds a mapped register
+  block and its size; each access is one volatile load or store of its width,
+  checked to lie inside and be aligned (a wrong offset is a driver bug and
+  panics).
+- **The drivers.** `drivers/edu/` drives QEMU's edu device: BAR0's identification
+  and liveness registers at `attach()`, an MSI (else INTx), a DMA page; `start()`
+  raises an interrupt itself, runs the factorial unit with its completion
+  interrupt (10! = 3628800), and moves 256 bytes to the device and back by DMA,
+  each step waiting for its interrupt; `detach()` releases the interrupt, turns
+  bus mastering off and frees the page. The system drivers
+  (`kernel/devices/system_drivers.cpp`) take the functions the kernel already
+  drives otherwise and check before they claim: `host-bridge`, `isa-bridge` (the
+  ICH9 LPC bridge's ACPI base), `pci-bridge` (its buses), `acpi` (the PIIX4 PM
+  function's base against the FADT's), `ata` (an IDE controller in compatibility
+  mode, the ATA PIO driver's disks; native-PCI mode is refused) and
+  `framebuffer` (a display controller whose BAR holds the boot framebuffer, or
+  VGA text). None can detach. Order: specific drivers before class drivers.
+- **Future drivers** (AHCI, USB, audio, network) plug in the same way: a match
+  table by class code (`01:06:01`, `0C:03:xx`, `04:03`, `02:00`), MSI or MSI-X,
+  BAR windows for their registers, DMA buffers for their command lists and
+  rings, `start()` for what waits on the device; each then registers with its
+  subsystem (an AHCI port as a `block::BlockDevice` with the storage registry,
+  as the ATA driver does). Until then the registry says which is missing ("no
+  AHCI driver yet", "no USB host controller driver yet").
+- **The registry** (`include/devices/manager.hpp`, `kernel/devices/`, `valk::dev`).
+  Up to 96 records, ids stable from boot (1 is the root), never removed: a device
+  changes state (`bound`, `no driver`, `unsupported`, `failed`, `detached`, `not
+  used`, `absent`). Each has its parent (root → `platform`, `acpi`, `pci` → bridges
+  → functions → disks → partitions; the framebuffer under its display
+  controller), bus, class, name, description, driver, status line, PCI identity,
+  interrupt (mode, line or vector, a live count read from the IRQ, PCI or MSI
+  counters) and up to six resources (I/O ports, memory, IRQ, vector, bus range).
+  Copies are taken with interrupts off; binding, `start()`, `attach()` and
+  `detach()` run under a sleeping lock.
+- **Management.** `dev::detach(id)` asks the driver to let go and releases what is
+  left; `dev::attach(id)` offers the device to the drivers again and runs the new
+  driver's `start()`. PCI functions only, from normal threads (they may sleep).
+  The shell (`devctl`) and the Device Manager (§10) use them through
+  `sys::device_detach()`/`device_attach()`; ring 3 cannot.
+
 ## 8. Filesystem architecture
 
 ```mermaid
@@ -2386,6 +2607,19 @@ flowchart TB
     | 19 | `rename` (9.8) | from, to | 0; within one file system, `to` must not exist |
     | 20 | `pipe` (9.8) | buffer, size | 0, after a 16-byte `PipeRecord` is written: the read and write descriptors |
     | 21 | `set_stream` (9.8) | stream (0 input, 1 output), descriptor | 0; a descriptor below 3 puts back the keyboard or the console |
+    | 22 | `device_info` (10.9) | index, buffer, size | 328, after a `DeviceRecord` is written: id, parent, bus, class, state, flags, PCI identity, interrupt mode, line, vector and count, name, description, driver, status, six resources; 0 past the last device |
+    | 23 | `hardware_info` (10.9) | buffer, size | 144, after a `HardwareRecord` is written: flags (ACPI, XSDT, local APIC, ACPI mode, S5, power button, reset register, HPET, PM timer, ECAM), ACPI revision and OEM, processors, I/O APICs, MSI vectors and deliveries, PCI functions, buses and bridges, the PM timer, the HPET, the registry's counts |
+
+    Calls 22 and 23 (`kernel/syscall/hardware_calls.cpp`) copy what the hardware
+    services (`sys/hardware.hpp`) answer into the ABI's fixed records; the records
+    carry physical addresses of device registers (as `lspci` shows them) and no
+    kernel address. They are read-only: detaching and attaching drivers is for the
+    kernel's own services. The user library wraps them (`include/user/hardware.hpp`:
+    `device_info(index, record)`, `hardware_info(record)`, names for the numbers),
+    and `/bin/hwinfo` (`userspace/programs/hwinfo.cpp`) prints a summary and the
+    device tree (an explicit stack, no recursion), `list`, `pci`, `irq`, or one
+    device. The 8.5A demonstration's "first number past the table" is now 24
+    (`userspace/ring3/syscall_demos.asm`).
 
     `exit` takes no PID, so it cannot end another process; `wait` and `terminate`
     reach the caller's children only. `get_process_info` answers for the caller and
@@ -3060,9 +3294,28 @@ top of it (§9).
   `gui/desktop.cpp` (`sys::gui::set_wallpaper()`; the desktop thread redraws the
   work area). The choice is not saved. Five icons were added for them (folder,
   file, gear, chip, app grid), drawn like the others on the 32-unit grid.
+- **Device Manager (10.10).** `userspace/hardware/` (`valk::hardware`, `run devmgr`,
+  the Devices icon: an expansion card, `Icon::kHardware`). On the hardware
+  services alone (`sys/hardware.hpp`): the device tree on the left (a coloured
+  square per state, indented by depth, scrolled), the selected device on the
+  right (class and bus, state, driver, status, PCI identity, interrupt mode,
+  line or vector, the interrupts received, resources, parent), a toolbar with
+  Refresh, Detach and Attach (disabled when the device's driver cannot), and the
+  registry's and MSI's counts. It reads the registry again once a second, so the
+  counters move. Keys: Up, Down, Page Up/Down, Home, End select; F5 refreshes;
+  Delete detaches, Insert attaches; Escape closes. One window at a time.
+  System Information has a Hardware section since 10.10 (ACPI, processors,
+  interrupt controllers and MSI, PCI, the registry, power) and is 80 pixels
+  taller for it.
 - **Panic.** Once the desktop owns the screen, nothing redraws the terminal window
   after a panic. `kmain` installs a panic hook (`core::set_panic_hook()`) that
   puts the console back on the whole framebuffer before the report is written.
+- **Shell (10.8).** `devices [-l]` (the tree, or a list), `devinfo <id>`, `devctl
+  attach|detach <id>`, `lspci [-v]`, `acpi` (tables, power), `interrupts` (each
+  PIC line's handlers, counts and devices; the MSI vectors), `drivers`
+  (`userspace/shell/hardware_commands.cpp`). The tree walk keeps ids and parents
+  in static arrays: a full `sys::DeviceInfo` is some 340 bytes, too many for a
+  kernel stack.
 - **Text mode.** On VGA text, or with `nodesktop` on the kernel command line
   (`grub.cfg`'s second entry), the desktop does not start and the shell runs on
   the full-screen console, as before Day 6.

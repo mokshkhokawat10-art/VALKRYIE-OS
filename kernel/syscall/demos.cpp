@@ -44,7 +44,7 @@ static_assert(static_cast<uint64_t>(Number::kExit) == 0 &&
                   static_cast<uint64_t>(Number::kGetPid) == 2 &&
                   static_cast<uint64_t>(Number::kYield) == 3 &&
                   static_cast<uint64_t>(Number::kUptime) == 4 &&
-                  static_cast<uint64_t>(Number::kGetProcessInfo) == 5 && kCallCount == 22,
+                  static_cast<uint64_t>(Number::kGetProcessInfo) == 5 && kCallCount == 24,
               "syscall_demos.asm encodes these call numbers");
 static_assert(kErrorNoSuchCall == -1 && kErrorInvalidArgument == -2 && kErrorBadAddress == -3 &&
                   kErrorNotPermitted == -4 && kErrorNotFound == -5 && kChannelConsole == 1,

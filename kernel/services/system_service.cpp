@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "acpi/power.hpp"
 #include "arch/x86/cpu.hpp"
 #include "arch/x86/cpuid.hpp"
 #include "boot/boot_info.hpp"
@@ -11,6 +12,8 @@
 #include "core/version.hpp"
 #include "drivers/power.hpp"
 #include "drivers/rtc.hpp"
+#include "fs/mounts.hpp"
+#include "fs/node.hpp"
 #include "memory/frame_bitmap.hpp"
 #include "memory/heap.hpp"
 #include "memory/pmm.hpp"
@@ -170,18 +173,40 @@ Status cpu_info(CpuInfo& out) {
     return Status::kOk;
 }
 
+namespace {
+
+// Before the machine goes off or restarts: what the file systems still hold
+// in their caches goes to the disks (ROADMAP 10.6). A failure is logged and
+// does not stop the power-off; there is nobody left to retry.
+void sync_disks() {
+    if (const fs::Status status = fs::sync_all(false); status != fs::Status::kOk) {
+        log::warn("system: syncing the file systems failed: %s", fs::status_name(status));
+        return;
+    }
+    log::info("system: file systems synced");
+}
+
+}  // namespace
+
 void reboot() {
     log::info("system: restarting");
+    sync_disks();
     log::flush();
     arch::disable_interrupts();
+    // The FADT's reset register first (ROADMAP 10.6), then the 8042 and a triple fault.
+    acpi::power::reset();
     drivers::power::reset_via_keyboard_controller();
     drivers::power::reset_via_triple_fault();
 }
 
 void shutdown() {
     log::info("system: powering off");
+    sync_disks();
     log::flush();
     arch::disable_interrupts();
+    // ACPI S5 where the FADT and the DSDT allow it (ROADMAP 10.6), then the
+    // emulators' ports, as before.
+    acpi::power::power_off();
     drivers::power::power_off_emulator();
     log::warn("system: no known power-off port answered; halted, safe to switch off");
     log::flush();

@@ -122,13 +122,30 @@ Needs the FAT32 disk copy (Setup).
 
 ## 10. Optional: UEFI (1 min)
 
-Needs `grub-efi-amd64-bin` (then `make clean iso`) and `ovmf`.
+Needs `grub-efi-amd64-bin` (then `make clean iso`) and `ovmf`. `make clean` deletes
+all of `build/`, release builds and development evidence included: list it first.
 
 | Do | Show |
 |---|---|
 | `make run-uefi` | OVMF's boot screen, then the same boot; the log adds `boot: UEFI firmware, EFI system table at 0x…` |
 | `version` | `booted through UEFI firmware`; About shows "Firmware UEFI" |
 | Explain | One kernel, one entry: GRUB's EFI loader leaves boot services and enters the same 32-bit Multiboot2 entry as on BIOS (ARCHITECTURE.md §3) |
+
+## 11. Optional: hardware discovery, Phase 10 (3 min)
+
+A development build after 0.2.0 (not the release image). Start it with QEMU's edu
+test device: `make run QEMU_EXTRA="-device edu"`.
+
+| Do | Show |
+|---|---|
+| The boot log | `acpi:` lines (RSDP, tables, MADT, HPET), `apic:` (the local APIC for MSI), `pci:` (every function), `dev:` (which driver took each, which have none); a moment later `dev: 00:04.0 started (edu): MSI 0x40; self-test passed` |
+| `devices`, `lspci -v` | The device tree; the PCI functions with their drivers, interrupts and BARs |
+| `interrupts`, `acpi` | The IRQ lines and the MSI vectors with counts; the ACPI tables and the power features |
+| `devctl detach <edu id>`, `interrupts`, `devctl attach <edu id>` | The driver lets go (MSI 0 of 64), takes the device again and runs its self-test |
+| `hwinfo`, `hwinfo pci` | The same from a ring-3 program |
+| Double-click the Devices icon; End; Delete; Insert | The Device Manager: the edu device's interrupt count, detached and attached from the keyboard |
+| In QEMU's monitor (Ctrl+Alt+2): `system_powerdown` | The power button: the disks are synced, then ACPI S5 powers off |
+| Optional: `make run QEMU_EXTRA="-M q35 -device edu"`, then `reboot` | ECAM for PCI at boot; the reset through the FADT's reset register |
 
 ## If something goes wrong
 

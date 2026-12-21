@@ -190,6 +190,29 @@ void draw_applications(Grid& g) {
     g.rounded(18, 18, 28, 28, 2, kCyan);
 }
 
+constexpr Color kCircuitBoard = rgb(0x15, 0x80, 0x3D);
+constexpr Color kContactGold = rgb(0xEA, 0xB3, 0x08);
+
+// ROADMAP 10.10: an expansion card, for the Device Manager. Its bracket on the
+// left, the board with a chip, the gold contacts of its edge connector below.
+void draw_hardware(Grid& g) {
+    g.fill(3, 3, 6, 29, kFrame);
+    g.fill(2, 3, 9, 5, kFrame);
+    g.rounded(6, 6, 30, 23, 2, kCircuitBoard);
+    for (int32_t i = 0; i < 5; ++i) {
+        const int32_t at = 11 + 4 * i;
+        g.fill(at, 23, at + 2, 27, kContactGold);
+    }
+    g.fill(14, 9, 25, 19, kScreen);
+    for (int32_t i = 0; i < 4; ++i) {
+        const int32_t at = 15 + 3 * i;
+        g.fill(at, 8, at + 1, 9, kPaper);
+        g.fill(at, 19, at + 1, 20, kPaper);
+    }
+    g.fill(8, 9, 11, 12, kContactGold);
+    g.fill(8, 15, 11, 18, kGreen);
+}
+
 // clang-format off
 constexpr lib::StringView kCursorSheet[kCursorHeight] = {
     "X...........",
@@ -272,6 +295,9 @@ void draw_icon(Surface& surface, Icon icon, Point at, int32_t size) {
         return;
     case Icon::kSystemInfo:
         draw_system_info(grid);
+        return;
+    case Icon::kHardware:
+        draw_hardware(grid);
         return;
     case Icon::kApplications:
         draw_applications(grid);
