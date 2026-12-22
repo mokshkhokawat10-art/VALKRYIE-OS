@@ -213,6 +213,20 @@ void draw_hardware(Grid& g) {
     g.fill(8, 15, 11, 18, kGreen);
 }
 
+// Three machines on one wire (ROADMAP 12.11).
+void draw_network(Grid& g) {
+    g.fill(15, 13, 17, 19, kPaper);
+    g.fill(7, 17, 25, 19, kPaper);
+    g.fill(7, 17, 9, 22, kPaper);
+    g.fill(23, 17, 25, 22, kPaper);
+    g.rounded(9, 3, 23, 14, 2, kFrame);
+    g.fill(11, 5, 21, 12, kScreen);
+    g.rounded(2, 21, 14, 30, 2, kFrame);
+    g.fill(4, 23, 12, 28, kGreen);
+    g.rounded(18, 21, 30, 30, 2, kFrame);
+    g.fill(20, 23, 28, 28, kGreen);
+}
+
 // clang-format off
 constexpr lib::StringView kCursorSheet[kCursorHeight] = {
     "X...........",
@@ -298,6 +312,9 @@ void draw_icon(Surface& surface, Icon icon, Point at, int32_t size) {
         return;
     case Icon::kHardware:
         draw_hardware(grid);
+        return;
+    case Icon::kNetwork:
+        draw_network(grid);
         return;
     case Icon::kApplications:
         draw_applications(grid);

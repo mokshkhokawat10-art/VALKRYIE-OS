@@ -181,9 +181,13 @@ struct Item {
 
 // ---- Layout ---------------------------------------------------------------------------
 
+// Icons go down the screen, and on in the next column when one is full.
 [[nodiscard]] Rect icon_cell(size_t index) {
-    return Rect{kDesktopMargin,
-                kDesktopMargin + static_cast<int32_t>(index) * kDesktopIconCellHeight,
+    const int32_t fit = (work_area.m_height - kDesktopMargin) / kDesktopIconCellHeight;
+    const int32_t rows = fit > 0 ? fit : 1;
+    const auto i = static_cast<int32_t>(index);
+    return Rect{kDesktopMargin + i / rows * kDesktopIconCellWidth,
+                kDesktopMargin + i % rows * kDesktopIconCellHeight,
                 kDesktopIconCellWidth, kDesktopIconCellHeight};
 }
 
@@ -858,7 +862,7 @@ void terminal_resized(wm::WindowHandle, Point size) {
 
     const Point client = TerminalScreen::client_size(columns, rows);
     const Rect frame = wm::frame_for_client(Point{}, client.m_x, client.m_y);
-    const int32_t icons_right = kDesktopMargin + kDesktopIconCellWidth + kDesktopMargin;
+    const int32_t icons_right = icon_cell(icon_count() - 1).right() + kDesktopMargin;
     int32_t x = (work_area.m_width - frame.m_width) / 2;
     x = x < icons_right && icons_right + frame.m_width <= work_area.m_width ? icons_right : x;
     const int32_t y = (work_area.m_height - frame.m_height) / 2;

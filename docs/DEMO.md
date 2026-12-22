@@ -38,7 +38,7 @@ QEMU window. Under WSLg the QEMU window can open behind others.
 
 | Do | Show |
 |---|---|
-| Point at the QEMU window | Gradient wallpaper with the logo; desktop icons (Terminal, Files, Apps, Monitor, System, Settings, About, Shut down) on the left; the taskbar at the bottom: Start button, a button per window, CPU and RAM use, the clock |
+| Point at the QEMU window | Gradient wallpaper with the logo; desktop icons (Terminal, Files, Apps, Monitor, System, Devices, Network, Settings, About, Shut down; Devices and Network since Phases 10 and 12) on the left; the taskbar at the bottom: Start button, a button per window, CPU and RAM use, the clock |
 | Wait a second | The clock and the CPU/RAM figures update once a second |
 | Explain | Everything is composed in a back buffer and only changed rectangles are copied to the screen; when nothing changes, the desktop thread sleeps instead of polling |
 
@@ -165,6 +165,27 @@ disk (`make fat-disk`, then `cp disks/valkryie-fat-disk.img /tmp/v.img` and
 | Double-click the Devices icon; End | The Device Manager: the disks and partitions under their controllers, with live counters |
 | Double-click the System icon | System Information's storage rows: `VirtIO block, DMA + IRQ`, `AHCI/SATA, DMA + IRQ` |
 | Optional: `make run-uefi QEMU_EXTRA="-M q35 -drive if=none,id=v0,file=/tmp/v.img,format=raw -device virtio-blk-pci,drive=v0"` | OVMF puts the virtio BAR above 4 GiB: `BAR4 at 0xC000000000, above the 4 GiB direct map: … mapped uncached` |
+
+## 13. Optional: networking, Phase 12 (4 min)
+
+A development build after 0.2.0 (not the release image). QEMU's default network card is
+the one the driver knows; to let the host connect to the guest as well, start with
+`make run QEMU_EXTRA="-nic user,model=e1000,hostfwd=tcp:127.0.0.1:5007-:7"`.
+
+| Do | Show |
+|---|---|
+| The boot log | `dev: 00:03.0 bound to e1000: eth0 52:54:00:12:34:56, link up 1000 Mb/s, …`, then `net: eth0: DHCP lease 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3, …` |
+| `ifconfig` | `lo` and `eth0`: MAC, address, lease, traffic |
+| `ping 10.0.2.2`, then `arp` | Four replies with their times (`q` stops earlier); the gateway's Ethernet address |
+| `nslookup example.com nosuch.invalid` | Its addresses (the host needs a network); `host not found` |
+| `httpget example.com` | A page over TCP, the status line and the size |
+| `netcat 10.0.2.2 9 x` (no server there) | `connection refused` |
+| `run -b echod 7`, `netstat`; on the host `nc 127.0.0.1 5007` and type | The listener in state `LISTEN`; each line comes back; `connection 1 accepted` in the guest |
+| `nettest` | The socket calls checked over loopback, refusals included: `all checks passed` |
+| Double-click the Network icon | The Network Manager on `eth0` |
+| Type `10.0.2.2`, Enter; Tab | The ping's lines as they come; the ARP and DNS caches, the sockets, the counters |
+| F4 | The diagnosis: interface, link, address, gateway, DNS, host. The host usually "answers no ping": QEMU's user network does not pass pings on |
+| F6, F6, F5 | The interface switched off and on; a new DHCP lease |
 
 ## If something goes wrong
 

@@ -40,6 +40,16 @@ constexpr Handler kHandlers[] = {
     &calls::set_stream,        // Number::kSetStream
     &calls::device_info,       // Number::kDeviceInfo (ROADMAP 10.9)
     &calls::hardware_info,     // Number::kHardwareInfo
+    &calls::socket_open,       // Number::kSocketOpen (ROADMAP 12.10)
+    &calls::socket_bind,       // Number::kSocketBind
+    &calls::socket_connect,    // Number::kSocketConnect
+    &calls::socket_listen,     // Number::kSocketListen
+    &calls::socket_accept,     // Number::kSocketAccept
+    &calls::socket_send,       // Number::kSocketSend
+    &calls::socket_receive,    // Number::kSocketReceive
+    &calls::socket_close,      // Number::kSocketClose
+    &calls::resolve,           // Number::kResolve
+    &calls::time_us,           // Number::kTimeMicros
 };
 
 static_assert(sizeof(kHandlers) / sizeof(kHandlers[0]) == kCallCount,
@@ -67,7 +77,17 @@ static_assert(static_cast<uint64_t>(Number::kExit) == 0 &&
                   static_cast<uint64_t>(Number::kPipe) == 20 &&
                   static_cast<uint64_t>(Number::kSetStream) == 21 &&
                   static_cast<uint64_t>(Number::kDeviceInfo) == 22 &&
-                  static_cast<uint64_t>(Number::kHardwareInfo) == 23,
+                  static_cast<uint64_t>(Number::kHardwareInfo) == 23 &&
+                  static_cast<uint64_t>(Number::kSocketOpen) == 24 &&
+                  static_cast<uint64_t>(Number::kSocketBind) == 25 &&
+                  static_cast<uint64_t>(Number::kSocketConnect) == 26 &&
+                  static_cast<uint64_t>(Number::kSocketListen) == 27 &&
+                  static_cast<uint64_t>(Number::kSocketAccept) == 28 &&
+                  static_cast<uint64_t>(Number::kSocketSend) == 29 &&
+                  static_cast<uint64_t>(Number::kSocketReceive) == 30 &&
+                  static_cast<uint64_t>(Number::kSocketClose) == 31 &&
+                  static_cast<uint64_t>(Number::kResolve) == 32 &&
+                  static_cast<uint64_t>(Number::kTimeMicros) == 33,
               "kHandlers is in Number order");
 
 }  // namespace

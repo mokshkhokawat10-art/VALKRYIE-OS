@@ -196,6 +196,20 @@ int64_t error_of(sys::Status status) {
         return kErrorNotEmpty;
     case sys::Status::kCrossDevice:
         return kErrorCrossDevice;
+    case sys::Status::kTimedOut:
+        return kErrorTimedOut;
+    case sys::Status::kUnreachable:
+        return kErrorUnreachable;
+    case sys::Status::kRefused:
+        return kErrorRefused;
+    case sys::Status::kConnectionReset:
+        return kErrorReset;
+    case sys::Status::kNotConnected:
+        return kErrorNotConnected;
+    case sys::Status::kAddressInUse:
+        return kErrorAddressInUse;
+    case sys::Status::kHostNotFound:
+        return kErrorHostNotFound;
     case sys::Status::kInvalidArgument:
     case sys::Status::kOk:
         break;

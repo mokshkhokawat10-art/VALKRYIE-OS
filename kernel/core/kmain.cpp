@@ -43,6 +43,7 @@
 #include "interrupts/syscall_entry.hpp"
 #include "interrupts/vectors.hpp"
 #include "lib/fixed_string.hpp"
+#include "lib/inet.hpp"
 #include "lib/span.hpp"
 #include "memory/address.hpp"
 #include "memory/frame_bitmap.hpp"
@@ -53,6 +54,8 @@
 #include "memory/pmm.hpp"
 #include "memory/vmm.hpp"
 #include "monitor/monitor.hpp"
+#include "net/net.hpp"
+#include "netmgr/netmgr.hpp"
 #include "pci/interrupts.hpp"
 #include "pci/pci.hpp"
 #include "process/process.hpp"
@@ -120,6 +123,8 @@ constexpr valk::gfx::desktop::App kDesktopApps[] = {
      &valk::systeminfo::main},
     // ROADMAP 10.10: devices, drivers, interrupts.
     {"devmgr", "Device Manager", "Devices", valk::gfx::Icon::kHardware, &valk::hardware::main},
+    // ROADMAP 12.11: interfaces, DHCP, ping, DNS, diagnosis.
+    {"netmgr", "Network Manager", "Network", valk::gfx::Icon::kNetwork, &valk::netmgr::main},
     {"settings", "Settings", "Settings", valk::gfx::Icon::kSettings, &valk::settings::main},
     {"about", "About VALKRYIE", "About", valk::gfx::Icon::kAbout, &valk::about::main},
 };
@@ -133,6 +138,7 @@ constexpr valk::services::Program kPrograms[] = {
     {"systeminfo", "System Information: hardware, storage", &valk::systeminfo::main, true},
     {"devmgr", "Device Manager: devices, drivers, interrupts (ROADMAP 10.10)",
      &valk::hardware::main, true},
+    {"netmgr", "Network Manager: addresses, ping, DNS", &valk::netmgr::main, true},
     {"settings", "Settings: wallpaper, display, power", &valk::settings::main, true},
     {"about", "About VALKRYIE OS: version and build", &valk::about::main, true},
 };
@@ -526,6 +532,25 @@ void start_shell(bool keyboard_ok) {
               id, pid);
 }
 
+// The value of the first command-line word that starts with `prefix` ("ip="),
+// or an empty view.
+[[nodiscard]] StringView command_line_value(StringView prefix) {
+    const StringView line = valk::boot::info().command_line();
+    size_t start = 0;
+    while (start < line.size()) {
+        size_t end = start;
+        while (end < line.size() && line[end] != ' ') {
+            ++end;
+        }
+        const StringView word = line.substr(start, end - start);
+        if (word.size() > prefix.size() && word.substr(0, prefix.size()) == prefix) {
+            return word.substr(prefix.size(), word.size() - prefix.size());
+        }
+        start = end + 1;
+    }
+    return {};
+}
+
 // Whether the kernel command line has `word` as one of its space-separated words.
 [[nodiscard]] bool command_line_has(StringView word) {
     const StringView line = valk::boot::info().command_line();
@@ -541,6 +566,29 @@ void start_shell(bool keyboard_ok) {
         start = end + 1;
     }
     return false;
+}
+
+// The network configuration from the command line (ROADMAP 12): ip=a.b.c.d/n
+// with gw= and dns= gives the first Ethernet interface a static address;
+// without ip=, every interface asks DHCP unless nodhcp is given.
+[[nodiscard]] valk::net::Config network_config() {
+    valk::net::Config config;
+    config.m_dhcp = !command_line_has("nodhcp");
+    uint32_t address = 0;
+    uint32_t prefix = 0;
+    const StringView ip = command_line_value("ip=");
+    if (!ip.empty()) {
+        if (valk::lib::parse_ipv4_prefix(ip, 24, address, prefix) && address != 0) {
+            config.m_static = true;
+            config.m_address = address;
+            config.m_netmask = valk::lib::prefix_mask(prefix);
+            static_cast<void>(valk::lib::parse_ipv4(command_line_value("gw="), config.m_gateway));
+            static_cast<void>(valk::lib::parse_ipv4(command_line_value("dns="), config.m_dns));
+        } else {
+            valk::log::warn("net: ip=%s is not a.b.c.d/n; ignored", ip);
+        }
+    }
+    return config;
 }
 
 // The ring-3 demonstrations, each only with its word on the kernel command
@@ -900,6 +948,11 @@ extern "C" void kmain(uint32_t magic, uint32_t boot_info_phys) {
     // 12. The real-time clock (ROADMAP 5.6).
     log_clock();
 
+    // 12a. The network stack (ROADMAP 12): the packet pool and the loopback
+    //      interface, before the NIC drivers attach and register their
+    //      interfaces; ip=, gw=, dns= and nodhcp on the command line.
+    net::init(network_config());
+
     // 12b. The central device registry and the driver framework (ROADMAP 10.7,
     //      10.8): every device found so far, and the PCI drivers bound.
     start_device_registry(serial_ok, keyboard_ok, on_framebuffer);
@@ -939,6 +992,10 @@ extern "C" void kmain(uint32_t magic, uint32_t boot_info_phys) {
     // The drivers' start(), which needs interrupts (ROADMAP 10.7).
     if (!dev::start_late_thread()) {
         log::error("dev: no memory for the \"devices\" thread; the drivers' start() does not run");
+    }
+    // The network thread (ROADMAP 12): frames, ARP, DHCP, TCP timers.
+    if (net::ready() && !net::start()) {
+        log::error("net: no memory for the \"net\" thread; networking does not run");
     }
 
     log::info("kmain: initialization complete");

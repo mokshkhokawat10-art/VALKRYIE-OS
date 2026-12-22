@@ -10,6 +10,35 @@ working in QEMU, as recorded in the ROADMAP row. Neither means "tested": the
 boot and compile-time test suites have not been run since the x86_64
 migration.
 
+## Unreleased: Phase 12 (2026-12-22, branch `x86_64-migration`)
+
+Networking, after Phase 11. Status and evidence: the Phase 12 section of
+[docs/ROADMAP.md](docs/ROADMAP.md); design: ARCHITECTURE.md §7, §9.
+
+- **Card** (12.1–12.3): a network device interface, `PciDevice::add_netif()`, and the
+  Intel 8254x driver (`e1000`: 82540EM, 82545EM) with DMA rings the driver owns, link
+  state, detach and attach; interfaces `lo` and `eth0`…; a pool of 192 packet buffers;
+  one `net` thread for reception and timers.
+- **Protocols** (12.4–12.9): ARP with a cache; IPv4 with a default route; ICMP echo and
+  destination unreachable; UDP; TCP (connect, listen, retransmission, flow control,
+  zero-window probes, close); a DHCP client; a DNS resolver with a cache. `ip=`, `gw=`,
+  `dns=` and `nodhcp` on the kernel command line.
+- **Sockets** (12.10): system calls 24–33 (`socket_open`, `socket_bind`,
+  `socket_connect`, `socket_listen`, `socket_accept`, `socket_send`, `socket_receive`,
+  `socket_close`, `resolve`, `time_us`) and errors −26 to −33; the numbers and errors
+  before them are unchanged. The user library's `user/net.hpp`; `ping`, `nslookup`,
+  `netcat`, `echod`, `httpget` and `nettest` in `/bin`. A process's sockets are closed
+  when it ends.
+- **Management** (12.11): `sys/net.hpp`; `ifconfig`, `arp`, `netstat` and `netdiag` in the
+  shell; the Network Manager on the desktop and in the start menu. Desktop icons go on
+  in a second column when the first is full.
+- Two TCP defects fixed before the first commit: an acknowledgment that arrived after a
+  retransmission timeout was refused as "never sent", which could stall a connection for
+  good; and a lost window update after a closed window hung the sender.
+- Demonstrated in QEMU (i440FX and Q35, BIOS and UEFI): DHCP, ARP, ICMP, DNS, UDP, TCP in
+  both directions, 32 MB through a cable pulled for three seconds, two VALKRYIE machines on
+  one wire, the Network Manager. No test suite run.
+
 ## Unreleased: Phase 11 (2026-12-21 to 2026-12-22, branch `x86_64-migration`)
 
 Storage drivers, after Phase 10. Status and evidence: the Phase 11 section of

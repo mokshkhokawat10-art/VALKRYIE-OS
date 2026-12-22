@@ -63,6 +63,18 @@ using Arguments = uint64_t[kMaxArguments];
 [[nodiscard]] int64_t device_info(const Arguments& args);
 [[nodiscard]] int64_t hardware_info(const Arguments& args);
 
+// Networking (ROADMAP 12.10, net_calls.cpp).
+[[nodiscard]] int64_t socket_open(const Arguments& args);
+[[nodiscard]] int64_t socket_bind(const Arguments& args);
+[[nodiscard]] int64_t socket_connect(const Arguments& args);
+[[nodiscard]] int64_t socket_listen(const Arguments& args);
+[[nodiscard]] int64_t socket_accept(const Arguments& args);
+[[nodiscard]] int64_t socket_send(const Arguments& args);
+[[nodiscard]] int64_t socket_receive(const Arguments& args);
+[[nodiscard]] int64_t socket_close(const Arguments& args);
+[[nodiscard]] int64_t resolve(const Arguments& args);
+[[nodiscard]] int64_t time_us(const Arguments& args);
+
 // A service's error as the ABI's: the one place that decides what a program sees
 // (file_calls.cpp).
 [[nodiscard]] int64_t error_of(sys::Status status);

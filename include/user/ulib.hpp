@@ -10,6 +10,8 @@
 //   user/unistd.hpp    exit(), getpid(), yield(), uptime_ms(), write(descriptor, ...)
 //   user/file.hpp      open(), read(), close(), stat(), FileInfo
 //   user/hardware.hpp  device_info(), hardware_info(), field(), the registry's names
+//   user/net.hpp       socket(), connect(), listen(), accept(), send(), receive(), resolve(),
+//                      ping(), time_us()
 //   user/input.hpp     read_line(), read_key(), poll_key()
 //   user/process.hpp   spawn(), run(), wait(), try_wait(), terminate(), ExitStatus;
 //                      get_process_info(), self_info(), ProcessInfo
@@ -21,6 +23,7 @@
 #include "user/file.hpp"
 #include "user/hardware.hpp"
 #include "user/input.hpp"
+#include "user/net.hpp"
 #include "user/process.hpp"
 #include "user/result.hpp"
 #include "user/runtime.hpp"

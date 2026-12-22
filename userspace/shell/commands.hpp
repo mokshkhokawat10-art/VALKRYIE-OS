@@ -97,6 +97,12 @@ void run_acpi(const Arguments& args);
 void run_interrupts(const Arguments& args);
 void run_drivers(const Arguments& args);
 
+// network_commands.cpp (ROADMAP 12.11)
+void run_ifconfig(const Arguments& args);
+void run_arp(const Arguments& args);
+void run_netstat(const Arguments& args);
+void run_netdiag(const Arguments& args);
+
 // shell.cpp: an error line in red, "<command>: <message>" or
 // "<command>: <subject>: <status>". Always on the console, also while the
 // command's output goes to a file or a pipe (ROADMAP 9.8).

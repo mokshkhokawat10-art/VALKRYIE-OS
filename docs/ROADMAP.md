@@ -23,11 +23,11 @@ As of 2026-12-22:
 
 | State | Scope |
 |---|---|
-| Implemented | Day 1 to 9.8, the stabilization pass, Phase 10 (10.1–10.10) and Phase 11 (11.1–11.10), except 1.8, 2.8 and 4.7 |
-| Demonstrated in QEMU | Day 1 and X.1 (their boot tests passed at the time); the desktop, shell and System Monitor (0.1.0); 8.4–8.6; 9.1–9.8; parts of the stabilization pass. **UEFI boot** since 2026-12-19 (9.8.7); everything else on BIOS. The **release image 0.2.0** on BIOS and UEFI (9.8.8). **Phase 10** on 2026-12-21: i440FX and Q35, BIOS and UEFI (the Phase 10 section). **Phase 11** on 2026-12-21 and 2026-12-22: VirtIO and SATA disks on i440FX and Q35, BIOS and UEFI, with MSI-X, MSI and INTx (the Phase 11 section) |
-| Released | 0.1.0 (2026-12-12) and **0.2.0** (2026-12-19), never published (docs/RELEASE.md). Phases 10 and 11 are not in a release |
+| Implemented | Day 1 to 9.8, the stabilization pass, Phase 10 (10.1–10.10), Phase 11 (11.1–11.10) and Phase 12 (12.1–12.11), except 1.8, 2.8 and 4.7 |
+| Demonstrated in QEMU | Day 1 and X.1 (their boot tests passed at the time); the desktop, shell and System Monitor (0.1.0); 8.4–8.6; 9.1–9.8; parts of the stabilization pass. **UEFI boot** since 2026-12-19 (9.8.7); everything else on BIOS. The **release image 0.2.0** on BIOS and UEFI (9.8.8). **Phase 10** on 2026-12-21: i440FX and Q35, BIOS and UEFI (the Phase 10 section). **Phase 11** on 2026-12-21 and 2026-12-22: VirtIO and SATA disks on i440FX and Q35, BIOS and UEFI, with MSI-X, MSI and INTx (the Phase 11 section). **Phase 12** on 2026-12-22: networking with QEMU's e1000 cards on i440FX and Q35, BIOS and UEFI (the Phase 12 section) |
+| Released | 0.1.0 (2026-12-12) and **0.2.0** (2026-12-19), never published (docs/RELEASE.md). Phases 10 to 12 are not in a release |
 | Implemented, not yet demonstrated | The VGA text fallback (3.6); the items of the verification backlogs. MSI-X (10.4) is demonstrated since Phase 11 (the VirtIO block driver) |
-| Not started | 1.8, 2.8, 4.7 (P1). Nothing is planned after Phase 11 |
+| Not started | 1.8, 2.8, 4.7 (P1). Nothing is planned after Phase 12 |
 
 > **Lost on 2026-12-21: `build/dev/` and `build/release/`.** A `make clean` run for
 > Phase 10's from-scratch build check removed `build/`, and with it the
@@ -55,6 +55,7 @@ As of 2026-12-22:
 | Phase 9 | Persistent storage; interactive user programs (9.7); shell, pipes, desktop applications, release 0.2.0 (9.8) | In progress, on branch `x86_64-migration`: 9.1 (block device subsystem: a generic `BlockDevice` interface whose public calls check every request, a device registry with stable ids and names, a RAM-backed device and its factory, the `fs::Volume` boundary for future file systems) implemented 2026-12-13; build with zero warnings; **demonstrated** 2026-12-13 in QEMU with the Phase 9.1 development ISO: 69 of 69 checks passed in each of two boots (9.1 row); committed 2026-12-13 (see the changelog). 9.2 (ATA/IDE PIO driver: both legacy channels, master and slave, IDENTIFY DEVICE, LBA28 PIO reads and writes with bounded waits, FLUSH CACHE, read-only disks, a sleeping lock per channel, registration as `ata0`…; a persistent raw development disk for QEMU; `lsblk` and `readsec` in the shell) implemented 2026-12-13; build with zero warnings; **demonstrated** 2026-12-13 in QEMU with the Phase 9.2 development ISO and the development disk as primary IDE master: 48 of 48 checks in each boot with the disk, the writes of each boot found intact by the next, 35 of 35 with the disk read-only (`ataro`, on a copy), absent drives handled without a disk attached (9.2 row); committed 2026-12-13 (see the changelog). 9.3 (storage I/O manager: multi-sector and byte-range transfers with every argument checked first, one sleeping lock per disk shared by its partitions, counters and error records; MBR partition tables, primary partitions registered as block devices `ata0p1`… with partition-relative I/O; shell commands `disks`, `partitions`, `diskinfo`, `readsector`; a partitioned development disk) implemented 2026-12-13; full rebuild with zero warnings; **demonstrated** 2026-12-14 in QEMU with the Phase 9.3 development ISO: 93 of 93 and 94 of 94 checks with the partitioned disk, 96 of 96 in both two-disk runs, each of five runs found the previous run's writes, 27 of 29 without a disk (the two failed checks need a disk) (9.3 row); committed 2026-12-14 (see the changelog). 9.4 (FAT32: boot sector and BPB, FAT and cluster management with free-cluster tracking and chain checks against loops and bad or reserved values, 8.3 and long names, subdirectories, files over many clusters with create, read, write, append, truncate and delete; VFS mount points and a VFS lock, mount, unmount and detection; every FAT32 volume mounted on `/mnt/<device>` at boot; shell `mount`, `umount`, `df`, `write`, `rm`, `truncate`; a FAT32 development disk made by mtools) implemented 2026-12-14; full rebuild with zero warnings; **demonstrated** 2026-12-14 in QEMU with the Phase 9.4 development ISO: 130 of 130 checks on the fresh disk, then 133 of 133 in each of four further runs, each finding the previous run's files; no disk handled; the new shell commands used; mtools read back what the kernel wrote; the 8.6 and 9.3 demonstrations still pass on this kernel (9.4 row); committed 2026-12-14 (see the changelog). 9.5 (FAT32 services: metadata with attributes and timestamps, rename and move of files and directories with cycle checks, an access-control abstraction with read-only and read-write mount policies and FAT's read-only attribute, lookups through cached directory entries, `rmdir`/`rm -r`/`mkdir -p`, a bounded 32 KiB sector cache per volume with explicit invalidation; service calls `rename`, `set_attributes`, `sync`, a richer `stat`; shell `mv`, `stat`, `attrib`, `rmdir`, `sync`, `ls -l`) implemented 2026-12-14; builds with zero warnings; **demonstrated** 2026-12-14 in one QEMU shell session with the Phase 9.5 development image on a copy of the FAT32 disk, mtools reading the result back (9.5 row); the paths that session did not reach are implemented only (9.5 backlog); no test suite run; committed 2026-12-15 (see the changelog). 9.6 (reliability: recursive removal stops at mount points, a missing source is reported, directory moves undone or the volume stopped when the disk refuses a write; user-space file access: system calls `open`, `read`, `write`, `close`, `stat`, descriptor tables per process with clean-up when it ends, termination deferred inside file operations, user library wrappers) implemented 2026-12-15; builds with zero warnings; **demonstrated** 2026-12-15 in QEMU on copies of the FAT32 disk: 7 of 7 checks in each of two boots, the shell fixes, and moves with injected disk errors (9.6 row); no test suite run; committed 2026-12-15 (see the changelog). A stabilization pass followed on 2026-12-16: ten defects fixed, outdated test expectations updated; builds with zero warnings; **demonstrated in part** in one QEMU boot (the section after 9.6); no test suite run. 9.7 (interactive user programs: child processes, arguments, foreground programs, keyboard input in ring 3, Ctrl+C, programs from the shell, user library) implemented 2026-12-16; builds with zero warnings; **demonstrated** 2026-12-16 in QEMU in the text console and on the desktop (the 9.7 section); no test suite run; committed 2026-12-17. 9.8 (current directory per process, system calls 14–21, pipes and standard streams, redirection and pipelines in the shell, background output fixed, eight programs; File Manager, Applications, System Information, Settings; UEFI boot and persistence across boots shown) implemented 2026-12-18 to 2026-12-19; builds with zero warnings; **demonstrated** 2026-12-19 in QEMU on BIOS and UEFI (the 9.8 section); committed `56f5b7d`, `8f49343`; no test suite run. **Release 0.2.0** (9.8.8): built with `make release` 2026-12-19, the image demonstrated in QEMU on BIOS and UEFI, committed as `release: VALKRYIE OS 0.2.0` (the 9.8 section, docs/RELEASE.md) |
 | Phase 10 | Hardware discovery and device management | **Implemented and demonstrated** 2026-12-21 on branch `x86_64-migration`, in one local commit: PCI configuration access, enumeration and identification (10.1–10.3); the local APIC, MSI vectors, shared IRQ lines and PCI interrupt routing (10.4); ACPI tables (10.5) and fixed-hardware power management (10.6); the driver framework with the edu driver and the system drivers (10.7); the device registry and its management (10.8); `/bin/hwinfo` over system calls 22–23 (10.9); the Device Manager and System Information's hardware rows (10.10). A clean build with zero warnings; 135 checks in four demonstration scripts on i440FX and Q35, BIOS and UEFI, all passed (the Phase 10 section). MSI-X not demonstrated then (it is since Phase 11); no test suite run |
 | Phase 11 | Storage drivers | **Implemented and demonstrated** 2026-12-21 to 2026-12-22 on branch `x86_64-migration`, in one local commit: device memory above 4 GiB (11.1); the VirtIO PCI transport, feature negotiation, virtqueues and block driver (11.2–11.5); the shared asynchronous, interrupt-driven request engine (11.6); disks in the device registry and the Device Manager (11.7); the AHCI driver and its SATA disks (11.8, 11.9); partitions and FAT32 on the new disks (11.10). A clean build with zero warnings; five demonstration scripts on i440FX and Q35, BIOS and UEFI, MSI-X, MSI and INTx, all checks passed (the Phase 11 section). No test suite run; not in a release |
+| Phase 12 | Networking | **Implemented and demonstrated** 2026-12-22 on branch `x86_64-migration`, in one local commit: the network device interface and the e1000 driver (12.1–12.3); ARP, IPv4, ICMP, UDP, TCP, DHCP, DNS (12.4–12.9); sockets, system calls 24–33, the user library and six programs (12.10); services, shell commands and the Network Manager (12.11). Zero warnings; scripted QEMU sessions on i440FX and Q35, BIOS and UEFI (the Phase 12 section). No test suite run; not in a release |
 
 > **Dependency fix.** In the original plan the keyboard (Day 3) comes before
 > interrupt handling (Day 4), but an IRQ-driven keyboard needs the IDT and the remapped
@@ -1104,14 +1105,111 @@ repository; the serial logs, transcripts `final-*.txt` and screenshots are in
 
 ---
 
+## Phase 12 — Networking (2026-12-22)
+
+Scope: your briefs of 2026-12-22: a networking subsystem from the card to ring-3 programs
+and a Network Manager, demonstrated in QEMU; documentation and one local commit; no test
+suites. Design in ARCHITECTURE.md §7 (*Networking*) and §9 (calls 24–33).
+
+| Task | Scope | Status |
+|---|---|---|
+| 12.1 | The stack's core: the network device interface, a pool of 192 packet buffers, interfaces (`lo`, up to four Ethernet), Ethernet framing, the `net` thread and its timers (`include/drivers/net_device.hpp`, `include/net/`, `kernel/net/core.cpp`) | Done: implemented, demonstrated by all that follows |
+| 12.2 | Network devices in the driver framework: `PciDevice::add_netif()`, `remove_netifs()`; the same name after a detach and attach (`kernel/devices/pci_devices.cpp`) | Done: implemented, demonstrated: `devctl detach`, the interface unreachable, `devctl attach`, `eth0` again with a new lease |
+| 12.3 | The Intel 8254x driver, 82540EM and 82545EM (`drivers/net/e1000.cpp`) | Done: implemented, demonstrated with QEMU's `e1000` (i440FX, Q35) and `e1000-82545em` (Q35), on INTx; link down and up. MSI and polling not seen |
+| 12.4 | ARP: cache, requests, replies, announcements (`kernel/net/arp.cpp`) | Done: implemented, demonstrated: resolution, three requests to an absent host, a reply to another machine's request |
+| 12.5 | IPv4 with a default route; the DHCP client; `ip=`, `gw=`, `dns=`, `nodhcp` (`ip.cpp`, `dhcp.cpp`) | Done: implemented, demonstrated: a lease at boot and on request, static addresses, no server. Lease renewal by time not seen |
+| 12.6 | ICMP: echo both ways, destination unreachable (`ip.cpp`) | Done: implemented, demonstrated |
+| 12.7 | UDP (`udp.cpp`) | Done: implemented, demonstrated: 0 to 1472 bytes, both ways, port unreachable |
+| 12.8 | TCP (`tcp.cpp`) | Done: implemented, demonstrated: client and server, refusal, retransmission, a closed window |
+| 12.9 | The DNS resolver (`dns.cpp`) | Done: implemented, demonstrated: addresses, a name that does not exist, the cache |
+| 12.10 | Sockets and system calls 24–33 (`kernel/net/socket.cpp`, `kernel/syscall/net_calls.cpp`), `include/user/net.hpp`, `/bin/ping`, `nslookup`, `netcat`, `echod`, `httpget`, `nettest` | Done: implemented, demonstrated |
+| 12.11 | `include/sys/net.hpp` with probes, `ifconfig`, `arp`, `netstat`, `netdiag`, the Network Manager and its icon (`kernel/services/network_service.cpp`, `userspace/shell/network_commands.cpp`, `userspace/netmgr/`); desktop icons in a second column | Done: implemented, demonstrated with keyboard and mouse |
+
+**Decisions.**
+- Copies between driver, stack and programs, as in Phase 11: nothing outside a driver
+  is ever a DMA target.
+- Exactly ten new calls; earlier numbers, records and errors unchanged. Sockets are not
+  file descriptors: `read`, `write` and redirection do not take them.
+- Configuration stays with the kernel's own applications; ring 3 cannot change addresses.
+- Simple TCP rather than fast TCP: correct under loss and delay first.
+
+**Defects found while finishing the phase.**
+- TCP refused acknowledgments that arrived after a retransmission timeout (`SND.NXT` had
+  gone back): found by reading, fixed with `SND.MAX`.
+- TCP did not probe a closed window with nothing in flight: found by reading, fixed.
+- `send_all()` gave up when the send buffer stayed full for one second: found by the
+  delayed-packets demonstration (32,444 of 60,000 bytes came back), fixed: 30 s
+  without progress.
+- The system-call demonstration still took 24 for the first unknown number (7 of 8
+  programs passed): fixed, 8 of 8.
+
+**Demonstrated** 2026-12-22 with bash and perl scripts (not in the repository; serial
+logs, captures and screenshots in `build/dev/phase12/`). QEMU 8.2, `qemu64`, 256 MiB,
+headless.
+- *Client (i440FX, BIOS; 13 of 13).* DHCP (DISCOVER, OFFER, REQUEST, ACK in the capture);
+  `ping 10.0.2.2` 3 of 3, and with 1400 bytes; an absent host times out; `example.com`
+  resolved, `nosuch.invalid` not found; `netcat` over TCP and UDP with servers on the
+  host; a refused connection; `httpget` of a 400,019-byte page and a 404 from the host,
+  and of `example.com`; `netdiag`. No packet in the capture has a bad checksum.
+- *Server (7 of 7).* `echod` reached from the host through QEMU's port forwarding: TCP,
+  UDP, 1 MiB echoed intact, three connections at once served in turn.
+- *Loss (3 of 3).* The cable pulled for three seconds (`set_link`) while 32,000,000 bytes
+  were echoed: all intact, 4 retransmission timeouts.
+- *Delay (3 of 3).* Packets held back for up to 1.5 s, beyond the retransmission timeout:
+  60,000 bytes intact, 2 timeouts.
+- *A stalled reader (4 of 4).* The host read nothing for 9 s while 6,000,000 bytes were
+  echoed: its window closed, the guest sent one-byte probes at growing intervals, then
+  the rest; all intact.
+- *Two VALKRYIE machines on one virtual wire (5 of 5 and 3 of 3).* Static addresses; ARP
+  replies, ping, TCP and UDP echo, and a refused connection between them.
+- *Socket calls.* `nettest`: bad types, handles, ports, timeouts and pointers refused;
+  datagrams of 0 to 1472 bytes; 200,000 bytes over TCP; a child process kept out of its
+  parent's socket and its own closed at its end; 12 sockets at most; 100 more in turn. On
+  i440FX, on Q35 with the 82545EM, on Q35 with OVMF, without a card, and three times in
+  one boot with all 192 packet buffers free afterwards.
+- *Other boots.* Without a card: "network unreachable", loopback works. A static `ip=`;
+  `ifconfig` to DHCP and back, down and up. No DHCP server: "no answer to 6 requests".
+  Ctrl+C on `echod`: its port free at once.
+- *Desktop.* The Network Manager from its icon and from the shell: interface details,
+  ping, lookup, diagnosis, sockets, counters, off and on, DHCP renewal; closed during a
+  ping to an absent host, opened again; without a card.
+- *Earlier demonstrations on this kernel:* `syscalldemo` 8 of 8, `userlibdemo` 8 of 8,
+  `elfdemo` 31 of 31.
+- *Build.* From scratch in a copy of the tree: `make iso`, zero warnings.
+- *Not run:* `make test`, `make check-i686`, `make check-x86_64` (your brief); the storage
+  demonstrations; real hardware.
+
+**Implemented, not demonstrated (verification backlog).**
+- DHCP renewal at half the lease, an expired lease, a NAK.
+- The e1000 driver with MSI or polling; a full transmit ring; receive overruns.
+- TCP: a lost SYN, a connection given up after 8 tries, a peer's reset during a transfer,
+  simultaneous open and close.
+- The packet pool, ARP cache, DNS cache and socket table full; malformed packets on the
+  wire (the parsers have compile-time checks on samples only).
+- Two network cards at once.
+
+**Known limitations.**
+- IPv4 only; no fragmentation or reassembly; one default route; no forwarding, multicast
+  or firewall.
+- TCP without window scaling, SACK, fast retransmit, congestion avoidance, delayed
+  acknowledgments, out-of-order buffering or keep-alive.
+- Predictable initial sequence numbers, ports and DNS ids; not hardened.
+- DNS: A records over UDP from one server. No TLS.
+- 32 sockets, 12 per process; no waiting for several sockets, no socket options.
+- One probe (`netdiag` or a Network Manager tool) at a time.
+- QEMU's user network did not pass pings to hosts beyond 10.0.2.2, so an Internet host's
+  echo reply has not been seen.
+
+---
+
 ## Feature classification
 
 | Priority | Features |
 |---|---|
 | **P0** | Multiboot2 boot into a 32-bit kernel · x86_64 migration (long-mode switch, higher-half kernel) · serial log · VGA text and framebuffer consoles · GDT and TSS, IDT, exceptions · PIC + PIT · PS/2 keyboard · PMM · in-kernel shell with system commands · basic desktop with terminal window · bootable ISO · headless boot test |
 | **P1** | #DF on an IST stack · VMM + direct map · kernel heap · kernel threads + preemptive scheduler · VFS + ramfs + initrd · shell history/editing, `ls`/`cat`/`date`/`ps` · double buffering · window manager · PS/2 mouse · host unit tests |
-| **P2** | Ring 3 processes, `int 0x80`/`SYSCALL` syscalls, ELF loader · per-process address spaces · block device layer and RAM disk (9.1) · ATA PIO (9.2) · storage I/O manager and MBR partitions (9.3) · FAT32 file system, mount points (9.4) · FAT32 metadata, rename and move, mount policies, sector cache (9.5) · file system calls, descriptors per process (9.6) · APIC · UEFI boot · second GUI app · PCI enumeration, MSI, ACPI tables and fixed-hardware power management, a driver framework and device registry (Phase 10) · VirtIO block and AHCI/SATA drivers with interrupt-driven DMA, device memory above 4 GiB (Phase 11) |
-| **Out of scope** | SMP, networking, USB, sound, an AML interpreter, swap, dynamic linking, real-hardware validation, security hardening |
+| **P2** | Ring 3 processes, `int 0x80`/`SYSCALL` syscalls, ELF loader · per-process address spaces · block device layer and RAM disk (9.1) · ATA PIO (9.2) · storage I/O manager and MBR partitions (9.3) · FAT32 file system, mount points (9.4) · FAT32 metadata, rename and move, mount policies, sector cache (9.5) · file system calls, descriptors per process (9.6) · APIC · UEFI boot · second GUI app · PCI enumeration, MSI, ACPI tables and fixed-hardware power management, a driver framework and device registry (Phase 10) · VirtIO block and AHCI/SATA drivers with interrupt-driven DMA, device memory above 4 GiB (Phase 11) · an e1000 driver, an IPv4 stack with TCP, sockets, a Network Manager (Phase 12) |
+| **Out of scope** | SMP, USB, sound, an AML interpreter, swap, dynamic linking, real-hardware validation, security hardening |
 
 Realistic outcome for 7 days: all P0 items and some P1 items. P2 items are
 listed so the architecture leaves room for them, not as commitments.
@@ -1130,6 +1228,7 @@ listed so the architecture leaves room for them, not as commitments.
 | The VGA driver relies on the colour text mode that the BIOS and GRUB leave behind (1.6); a framebuffer request (3.2) ends it | VGA output lost; serial still works | 2.3 reads the Multiboot2 framebuffer tag; 3.4 switches the console to the framebuffer when one is granted (implemented 2026-12-11, not run). Remaining gap: a graphics mode that the driver rejects leaves only serial |
 | GUI scope overruns | Weak demo | P0 desktop is static and keyboard-driven; mouse and WM are P1 |
 | Phase 11's DMA drivers have seen only QEMU's virtio-blk and ICH9 AHCI | A real controller's timing, errata or recovery could misbehave; a device that DMAs late or wildly | DMA only into driver-owned bounce buffers below 4 GiB; every completion checked against the slots in flight; timeouts recover the device or take it offline. Under QEMU a VirtIO reset waits for the I/O in flight, so a hung backend would hold the CPU (Phase 11 section) |
+| Phase 12's stack has met only QEMU's user network, the host behind it and itself | Interoperability problems or crashes on malformed or hostile traffic | Lengths, checksums and sequence ranges checked before use; drops are counted (`netstat -s`); documented as not hardened |
 | A long demonstration run is interrupted from outside (host standby, a closed session) | Results lost, a stall mistaken for a kernel bug (Phase 11, 2026-12-21) | Unbuffered output with start and end times, a hard timeout, the interrupted run's files kept; check the host's power log before debugging the guest |
 | Builds slow on `/mnt/c` | Slow iteration | Resolved 2026-12-06: the canonical repo is on ext4 (`/home/moksh/VALKRYIE-OS`) |
 | GRUB's `x86_64-efi` platform is missing | The ISO boots on BIOS only; UEFI untestable | Resolved 2026-12-12: `grub-efi-amd64-bin` installed; the 0.1.0 image has a UEFI boot entry. `make iso`, `make release` and `make check-toolchain` still report a missing platform, and `REQUIRE_UEFI=1` makes a release fail without it |
@@ -1139,6 +1238,19 @@ listed so the architecture leaves room for them, not as commitments.
 
 ## Changelog
 
+- 2026-12-22 — Phase 12, networking, on branch `x86_64-migration`, local only, one commit
+  (`feat(net): ...`).
+  - New: `include/drivers/net_device.hpp`, `e1000.hpp`, `drivers/net/`; `include/net/`,
+    `kernel/net/`, `include/lib/inet.hpp`; `kernel/syscall/net_calls.cpp`;
+    `include/user/net.hpp`, `userspace/lib/net.cpp`, six programs; `include/sys/net.hpp`,
+    `kernel/services/network_service.cpp`, `userspace/shell/network_commands.cpp`;
+    `include/netmgr/`, `userspace/netmgr/`.
+  - Changed: calls 24–33 and errors −26 to −33 in the ABI, the dispatcher and the system-call
+    demonstration; `sys::Status` −25 to −31 and the user library's errors; `PciDevice`
+    (`add_netif()`); `kmain` (the stack's start, the command line, the application
+    tables); the end of a process closes its sockets; an icon; the desktop's icon columns.
+  - Documentation: README.md, CHANGELOG.md, docs/DEMO.md, ARCHITECTURE.md (key decisions,
+    §1, §7, §9), this file, `initrd/docs/commands.txt`.
 - 2026-12-22 — Phase 11, the storage drivers, on branch `x86_64-migration`, local
   only, one commit (`feat(storage): ...`). Implemented 2026-12-21; finished
   2026-12-22: the interrupted timeout demonstration explained (host standby) and

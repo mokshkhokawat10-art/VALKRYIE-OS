@@ -23,6 +23,7 @@ void run_help(const Arguments& args);
 // Sorted by name, as help lists them.
 constexpr Command kCommands[] = {
     {"acpi", "", "show the ACPI tables and power management", &run_acpi},
+    {"arp", "", "show the ARP cache: IPv4 to Ethernet addresses", &run_arp},
     {"attrib", "[+r|-r|+h|-h|+s|-s|+a|-a]... <path>...",
      "show or change FAT attributes (read-only, hidden, system, archive)", &run_attrib},
     {"cat", "<file>...", "show the contents of files", &run_cat},
@@ -41,6 +42,8 @@ constexpr Command kCommands[] = {
     {"echo", "[text]...", "print the arguments", &run_echo},
     {"halt", "", "same as shutdown", &run_shutdown},
     {"help", "[command]", "list the commands, or explain one", &run_help},
+    {"ifconfig", "[interface [dhcp | up | down | address[/prefix] [gateway [dns]]]]",
+     "show or configure the network interfaces", &run_ifconfig},
     {"interrupts", "", "show the IRQ lines, the MSI vectors and their counts",
      &run_interrupts},
     {"kill", "<pid>", "end a ring-3 program (ps shows the PIDs)", &run_kill},
@@ -52,6 +55,10 @@ constexpr Command kCommands[] = {
     {"mount", "[-r] [device] [directory]",
      "list mounts, or mount a FAT32 volume (default /mnt/<device>)", &run_mount},
     {"mv", "<source> <destination>", "rename or move a file or directory", &run_mv},
+    {"netdiag", "[host]", "check the network step by step, from the card to a host",
+     &run_netdiag},
+    {"netstat", "[-s | -d]", "list the sockets (-s: counters, -d: the DNS cache)",
+     &run_netstat},
     {"partitions", "", "list the partition tables found on the disks", &run_partitions},
     {"programs", "", "list the programs: desktop applications and /bin", &run_programs},
     {"ps", "", "list the threads and their processes", &run_ps},

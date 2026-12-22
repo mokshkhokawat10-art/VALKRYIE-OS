@@ -24,6 +24,7 @@
 #include "memory/mmio.hpp"
 #include "memory/phys_map.hpp"
 #include "memory/pmm.hpp"
+#include "net/net.hpp"
 #include "pci/config.hpp"
 #include "pci/ids.hpp"
 #include "pci/interrupts.hpp"
@@ -365,6 +366,36 @@ public:
         return drivers::Status::kOk;
     }
 
+    [[nodiscard]] drivers::Status add_netif(drivers::net::NetDevice& device,
+                                            lib::StringView& name) override {
+        VALK_ASSERT(!irq::in_interrupt(), "dev: add_netif() in interrupt context");
+        drivers::net::NetDevice** slot = nullptr;
+        for (drivers::net::NetDevice*& n : m_netifs) {
+            if (n == nullptr || n == &device) {
+                slot = &n;
+                break;
+            }
+        }
+        if (slot == nullptr) {
+            return drivers::Status::kNoResources;
+        }
+        if (net::register_device(device, name) != net::Status::kOk) {
+            return drivers::Status::kNoResources;
+        }
+        *slot = &device;
+        return drivers::Status::kOk;
+    }
+
+    void remove_netifs() override {
+        VALK_ASSERT(!irq::in_interrupt(), "dev: remove_netifs() in interrupt context");
+        for (drivers::net::NetDevice*& n : m_netifs) {
+            if (n != nullptr) {
+                net::unregister_device(*n);
+                n = nullptr;
+            }
+        }
+    }
+
     void set_status(lib::StringView text) override {
         Record* const r = record(m_id);
         if (r != nullptr) {
@@ -382,6 +413,7 @@ public:
     // Disks in use cannot be taken away; the driver refused its detach() then.
     void release_all() {
         static_cast<void>(remove_disks());
+        remove_netifs();  // ROADMAP 12.2
         release_interrupt();
         for (Dma& dma : m_dma) {
             if (dma.m_frames != 0) {
@@ -484,6 +516,7 @@ private:
     uint8_t m_logged_bars = 0;  // BARs whose uncached mapping was logged
     sched::WaitQueue m_waiters;
     Disk m_disks[kMaxDisks] = {};
+    drivers::net::NetDevice* m_netifs[kMaxNetifs] = {};  // ROADMAP 12.2
 };
 
 constinit PciContext contexts[pci::kMaxFunctions] = {};

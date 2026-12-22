@@ -158,10 +158,59 @@ enum class Number : uint64_t {
     // controllers, PCI, power management and the registry's counts. Returns
     // sizeof(HardwareRecord).
     kHardwareInfo = 23,
+    // Networking (ROADMAP 12.10). A socket is a handle of its own, not a file
+    // descriptor: read() and write() do not take it. It belongs to the process
+    // that opened it (or accepted it), and the process's end closes it.
+    // `timeout` is in milliseconds, or kWaitForever; 0 does not wait.
+    //
+    // socket_open(type): a new socket, kSocketUdp, kSocketTcp or kSocketIcmp (echo
+    // requests and replies: ping). Returns its handle (1 or more).
+    kSocketOpen = 24,
+    // socket_bind(handle, port): UDP or TCP: the local port, 1-65535, or 0 for an
+    // ephemeral one (49152-65535). Returns 0. kErrorAddressInUse.
+    kSocketBind = 25,
+    // socket_connect(handle, address, port, timeout): TCP: the three-way handshake
+    // to address:port (address in host byte order: 10.0.2.2 is 0x0A000202).
+    // kErrorRefused, kErrorTimedOut, kErrorUnreachable. UDP: the destination of a
+    // send() without one, and the only source receive() then accepts. ICMP: the
+    // destination. Returns 0.
+    kSocketConnect = 26,
+    // socket_listen(handle, backlog): TCP, bound: waits for connections, at most
+    // `backlog` (1-8) of them not yet accepted. Returns 0.
+    kSocketListen = 27,
+    // socket_accept(handle, timeout): the next established connection of a
+    // listening socket, as a new handle.
+    kSocketAccept = 28,
+    // socket_send(handle, buffer, length, address, port): TCP: up to `length`
+    // bytes (at most kMaxSocketTransfer) into the send buffer; returns how many
+    // (fewer when it is full; waits up to a second for room for at least one).
+    // UDP: one datagram of at most kMaxDatagram bytes to address:port, or with
+    // address 0 to the connected destination. ICMP: one echo request, the
+    // message from its 8-byte header on (type 8, code 0); the kernel fills in
+    // the identifier and the checksum. Returns the bytes sent.
+    kSocketSend = 29,
+    // socket_receive(handle, buffer, length, record, timeout): TCP: what has
+    // arrived, up to `length` bytes; 0 once the peer has closed. UDP: one
+    // datagram, cut to `length`. ICMP: one echo reply to this socket's requests.
+    // If `record` is not 0, the SocketAddressRecord there gets the sender, the
+    // TTL and the time the kernel took it in. Returns the bytes copied;
+    // kErrorTimedOut when nothing came in time.
+    kSocketReceive = 30,
+    // socket_close(handle). Returns 0. TCP: the queued data goes out first, then
+    // FIN; the connection finishes without the program.
+    kSocketClose = 31,
+    // resolve(name, record, size, timeout): the IPv4 addresses of a host name
+    // (NUL-terminated, at most 253 characters), by DNS or the kernel's cache; a
+    // dotted quad is its own answer. Fills the ResolveRecord at `record` and
+    // returns the number of addresses. kErrorHostNotFound.
+    kResolve = 32,
+    // time_us(): microseconds since boot, finer than uptime() (the timer's
+    // counter between ticks). For round-trip times.
+    kTimeMicros = 33,
 };
 
 // The number of calls: Number values are 0 to kCallCount - 1.
-inline constexpr uint64_t kCallCount = 24;
+inline constexpr uint64_t kCallCount = 34;
 
 [[nodiscard]] constexpr bool is_call(uint64_t number) {
     return number < kCallCount;
@@ -199,6 +248,15 @@ inline constexpr int64_t kErrorBrokenPipe = -22;       // a pipe that no process
 inline constexpr int64_t kErrorExists = -23;           // the name is taken
 inline constexpr int64_t kErrorNotEmpty = -24;         // removing a directory with entries
 inline constexpr int64_t kErrorCrossDevice = -25;      // a move between two file systems
+// ROADMAP 12: networking.
+inline constexpr int64_t kErrorTimedOut = -26;         // nothing arrived, or no answer, in time
+inline constexpr int64_t kErrorUnreachable = -27;      // no route, no address, no DNS server, no ARP answer
+inline constexpr int64_t kErrorRefused = -28;          // TCP: the peer answered with RST
+inline constexpr int64_t kErrorReset = -29;            // TCP: the connection was reset
+inline constexpr int64_t kErrorNotConnected = -30;     // not (or no longer) connected
+inline constexpr int64_t kErrorAddressInUse = -31;     // the port is taken
+inline constexpr int64_t kErrorHostNotFound = -32;     // DNS: no such name, or no address for it
+inline constexpr int64_t kErrorMessageTooLong = -33;   // beyond one datagram: no fragmentation
 
 // Descriptors 0-2 are the standard channels: the standard input, for read() only
 // (ROADMAP 9.7), and the standard output, for write() only. By default they are
@@ -561,5 +619,49 @@ static_assert(sizeof(HardwareRecord) == 144 && offsetof(HardwareRecord, m_acpi_r
                   offsetof(HardwareRecord, m_lapic_base) == 88 &&
                   offsetof(HardwareRecord, m_power_button_presses) == 136,
               "HardwareRecord is ABI: its layout is fixed");
+
+// ---- Networking (ROADMAP 12.10) -----------------------------------------------------------------
+
+// socket_open(): types.
+inline constexpr uint64_t kSocketUdp = 1;
+inline constexpr uint64_t kSocketTcp = 2;
+inline constexpr uint64_t kSocketIcmp = 3;
+
+// Sockets one process may have open (kErrorTooManyFiles beyond), and
+// socket_listen()'s largest backlog.
+inline constexpr uint64_t kMaxSockets = 12;
+inline constexpr uint64_t kMaxBacklog = 8;
+
+// socket_send(), socket_receive(): the most bytes one call moves, and the largest
+// datagram (one 1500-byte packet: kErrorMessageTooLong beyond).
+inline constexpr uint64_t kMaxSocketTransfer = 16384;
+inline constexpr uint64_t kMaxDatagram = 1472;
+
+// resolve(): the longest name, without its NUL, and the most addresses.
+inline constexpr size_t kMaxHostName = 253;
+inline constexpr size_t kMaxResolved = 4;
+
+// socket_receive(): where the data came from. Fixed layout, zeroed.
+struct SocketAddressRecord {
+    uint32_t m_address;   // host byte order
+    uint16_t m_port;      // 0 for ICMP
+    uint8_t m_ttl;        // the packet's, UDP and ICMP; 0 for TCP
+    uint8_t m_reserved;   // 0
+    uint64_t m_time_us;   // time_us() when the kernel took it in; 0 for TCP
+};
+
+static_assert(sizeof(SocketAddressRecord) == 16 && offsetof(SocketAddressRecord, m_port) == 4 &&
+                  offsetof(SocketAddressRecord, m_ttl) == 6 &&
+                  offsetof(SocketAddressRecord, m_time_us) == 8,
+              "SocketAddressRecord is ABI: its layout is fixed");
+
+struct ResolveRecord {
+    uint32_t m_count;                    // of m_addresses
+    uint32_t m_addresses[kMaxResolved];  // host byte order, the server's order
+    uint32_t m_reserved;                 // 0
+};
+
+static_assert(sizeof(ResolveRecord) == 24 && offsetof(ResolveRecord, m_addresses) == 4,
+              "ResolveRecord is ABI: its layout is fixed");
 
 }  // namespace valk::syscall

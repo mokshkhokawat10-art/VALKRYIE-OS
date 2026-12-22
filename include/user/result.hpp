@@ -45,6 +45,15 @@ enum class Error : int64_t {
     kExists = syscall::kErrorExists,            // -23
     kNotEmpty = syscall::kErrorNotEmpty,        // -24
     kCrossDevice = syscall::kErrorCrossDevice,  // -25
+    // Networking (ROADMAP 12).
+    kTimedOut = syscall::kErrorTimedOut,              // -26
+    kUnreachable = syscall::kErrorUnreachable,        // -27
+    kRefused = syscall::kErrorRefused,                // -28
+    kReset = syscall::kErrorReset,                    // -29
+    kNotConnected = syscall::kErrorNotConnected,      // -30
+    kAddressInUse = syscall::kErrorAddressInUse,      // -31
+    kHostNotFound = syscall::kErrorHostNotFound,      // -32
+    kMessageTooLong = syscall::kErrorMessageTooLong,  // -33
     // The library's own: the kernel's answer is not of the form the call
     // promises, so kernel and library disagree about the ABI.
     kBadResult = -4096,
@@ -107,6 +116,22 @@ enum class Error : int64_t {
         return "directory not empty";
     case Error::kCrossDevice:
         return "cannot move between file systems";
+    case Error::kTimedOut:
+        return "timed out";
+    case Error::kUnreachable:
+        return "network unreachable";
+    case Error::kRefused:
+        return "connection refused";
+    case Error::kReset:
+        return "connection reset";
+    case Error::kNotConnected:
+        return "not connected";
+    case Error::kAddressInUse:
+        return "address in use";
+    case Error::kHostNotFound:
+        return "host not found";
+    case Error::kMessageTooLong:
+        return "message too long";
     case Error::kBadResult:
         return "unexpected result";
     }

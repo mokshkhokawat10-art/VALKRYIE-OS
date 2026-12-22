@@ -10,9 +10,10 @@ C++20 and NASM assembly. GRUB 2 boots it through Multiboot2 from BIOS or UEFI
 firmware; its own bootstrap switches from 32-bit protected mode to 64-bit long
 mode and runs a higher-half monolithic kernel. It boots to a graphical desktop
 with a terminal running its shell, a File Manager, an application launcher, a
-System Monitor, System Information, Settings and About, or to a full-screen text
-shell. Ring-3 programs run from `/bin` with arguments, redirection and pipes, and
-files persist on FAT32 disks: IDE, SATA (AHCI) or VirtIO.
+System Monitor, System Information, Settings, a Network Manager and About, or to a
+full-screen text shell. Ring-3 programs run from `/bin` with arguments, redirection
+and pipes, and files persist on FAT32 disks: IDE, SATA (AHCI) or VirtIO. An e1000
+network card, an IPv4 stack (DHCP, DNS, ICMP, UDP, TCP) and sockets connect them.
 
 ## Status
 
@@ -24,10 +25,10 @@ Where the project stands on 2026-12-22. None of these states means "tested":
 
 | State | What it covers |
 |---|---|
-| **Implemented**: written, builds with zero warnings, committed | Day 1 to Phase 9.8, the stabilization pass after 9.6, Phase 10 (hardware discovery and device management) and Phase 11 (storage drivers), except the tasks under "Not started" |
-| **Demonstrated in QEMU**: seen working | The boot to the desktop with the shell and the System Monitor (0.1.0); ring 3, system calls, the user library, the ELF loader (8.4–8.6); RAM disks, ATA disks, storage I/O and partitions, FAT32 and its services, files from ring 3 (9.1–9.6); interactive user programs (9.7); directories, pipes, redirection and the four new desktop applications (9.8); five of the ten stabilization fixes, in part or whole. **UEFI boot** since 2026-12-19; everything else on BIOS. The 0.2.0 release image on BIOS and UEFI (below). Phase 10 on QEMU's i440FX and Q35 machines, BIOS and UEFI (below). Phase 11's VirtIO and SATA disks on the same machines, with MSI-X, MSI and INTx (below) |
+| **Implemented**: written, builds with zero warnings, committed | Day 1 to Phase 9.8, the stabilization pass after 9.6, Phase 10 (hardware discovery and device management), Phase 11 (storage drivers) and Phase 12 (networking), except the tasks under "Not started" |
+| **Demonstrated in QEMU**: seen working | The boot to the desktop with the shell and the System Monitor (0.1.0); ring 3, system calls, the user library, the ELF loader (8.4–8.6); RAM disks, ATA disks, storage I/O and partitions, FAT32 and its services, files from ring 3 (9.1–9.6); interactive user programs (9.7); directories, pipes, redirection and the four new desktop applications (9.8); five of the ten stabilization fixes, in part or whole. **UEFI boot** since 2026-12-19; everything else on BIOS. The 0.2.0 release image on BIOS and UEFI (below). Phase 10 on QEMU's i440FX and Q35 machines, BIOS and UEFI (below). Phase 11's VirtIO and SATA disks on the same machines, with MSI-X, MSI and INTx (below). Phase 12's networking with QEMU's e1000 cards on i440FX and Q35, BIOS and UEFI (below) |
 | **Implemented, not yet demonstrated** | The VGA text console as a fallback when GRUB grants no framebuffer; most window operations of the desktop; the failure paths listed per phase in the roadmap's backlogs; real hardware. The boot tests and the full compile-only checks have not been run on the current kernel |
-| **Not started** | Roadmap tasks 1.8 (editor configuration), 2.8 and 4.7 (host unit tests), all P1. Nothing is planned after Phase 11 |
+| **Not started** | Roadmap tasks 1.8 (editor configuration), 2.8 and 4.7 (host unit tests), all P1. Nothing is planned after Phase 12 |
 
 By stage:
 
@@ -55,12 +56,40 @@ By stage:
 | Phase 9.8: a current directory per process; system calls 14–21 (directories, `rename`, `pipe`, `set_stream`); pipes and standard streams; the shell's `<`, `>`, `>>` and `\|`; `seq`, `wc`, `grep`, `upper`, `head`, `ticker`, `fstest`, `pipetest`; File Manager, Applications, System Information, Settings | Implemented 2026-12-18 to 2026-12-19; builds with zero warnings; committed (`56f5b7d`, `8f49343`). **Demonstrated** 2026-12-19 in QEMU on BIOS and **UEFI**, with a FAT32 file kept across BIOS and UEFI boots (the ROADMAP's 9.8 section). No test suite run |
 | Phase 10: hardware discovery and device management: PCI configuration access, enumeration and identification; the local APIC for MSI, MSI vectors, shared IRQ lines, PCI interrupt routing; ACPI tables and fixed-hardware power management (S5, reset register, power button); a driver framework (with a driver for QEMU's edu device); a device registry with detach and attach; `/bin/hwinfo`; the Device Manager | Implemented 2026-12-21, after 0.2.0; a clean build with zero warnings; one local commit. **Demonstrated** 2026-12-21 in QEMU: 135 of 135 checks on i440FX and Q35, BIOS and UEFI (below). MSI-X not demonstrated then (since Phase 11 it is); no test suite run; not in a release |
 | Phase 11: storage drivers: PCI BARs above 4 GiB mapped uncached; the VirtIO PCI transport, feature negotiation, virtqueues and block driver; an asynchronous, interrupt-driven request engine with DMA bounce buffers; the AHCI driver and its SATA disks; the new disks in the device registry, the Device Manager and System Information; their partitions and FAT32 volumes mounted at boot and after an attach | Implemented 2026-12-21, finished 2026-12-22, after 0.2.0; a clean build with zero warnings; one local commit. **Demonstrated** 2026-12-21 and 2026-12-22 in QEMU on i440FX and Q35, BIOS and UEFI, with MSI-X, MSI and INTx: disks, shell, timeouts and recovery, desktop (below). No test suite run; not in a release |
+| Phase 12: networking: a network device interface and the Intel 8254x (e1000) driver; Ethernet, ARP, IPv4, ICMP, UDP, TCP, a DHCP client and a DNS resolver; sockets with system calls 24–33 and the user library's wrappers; `ping`, `nslookup`, `netcat`, `echod`, `httpget`, `nettest`; `ifconfig`, `arp`, `netstat`, `netdiag`; the Network Manager | Implemented 2026-12-22, after 0.2.0; builds with zero warnings; one local commit. **Demonstrated** 2026-12-22 in QEMU on i440FX and Q35, BIOS and UEFI (below). No test suite run; not in a release |
 | Release image 0.2.0 | Generated 2026-12-19 with `make release REQUIRE_UEFI=1`, for BIOS and UEFI. **Demonstrated** the same day in QEMU: BIOS, UEFI and BIOS boots on one copy of the FAT32 disk, 37 of 37 checks, and a boot driven by mouse alone (below). No test suite run; never on real hardware |
 
 "Not run" and "not verified" are literal: the boot test suite (`make test`) and
 the systematic checks of Days 3–8 are in the verification backlog in
 [docs/ROADMAP.md](docs/ROADMAP.md). "Exercised" means the path was seen working in
 QEMU, not that it was tested systematically. Expect bugs.
+
+### Networking (Phase 12, 2026-12-22, after 0.2.0)
+
+An IPv4 network stack in the kernel, from the card to sockets in ring 3:
+
+- **Card**: `e1000`, QEMU's default 82540EM (and `e1000-82545em`), as `eth0`; it can be
+  detached and attached. `lo` is always there.
+- **Protocols**: Ethernet, ARP, IPv4, ICMP, UDP, TCP, a DHCP client that runs at boot, a
+  DNS resolver with a cache. `ip=10.0.2.50/24 gw=10.0.2.2 dns=10.0.2.3` on the kernel
+  command line sets a static address, `nodhcp` leaves the card without one.
+- **Ring 3**: ten system calls (24–33) for UDP, TCP and ICMP echo sockets, names and a
+  microsecond clock, wrapped by `include/user/net.hpp`. In `/bin`: `ping`, `nslookup`,
+  `netcat` (a TCP or UDP client), `echod` (an echo server), `httpget` (HTTP/1.0, no TLS)
+  and `nettest`, which checks the socket calls over loopback.
+- **Shell**: `ifconfig`, `arp`, `netstat` (`-s` counters, `-d` the DNS cache), `netdiag`.
+- **Desktop**: the Network icon opens the Network Manager: interfaces with MAC, address,
+  link, DHCP lease and traffic; the ARP and DNS caches, sockets and counters; ping, DNS
+  lookup and a step-by-step diagnosis; renew the lease, switch an interface off or on.
+- **Try it**: `make run` has the card already (QEMU's default). Then `ping 10.0.2.2`,
+  `nslookup example.com`, `httpget example.com`. For connections from the host:
+  `make run QEMU_EXTRA="-nic user,model=e1000,hostfwd=tcp:127.0.0.1:5007-:7"`, `echod 7` in
+  the shell, `nc 127.0.0.1 5007` on the host.
+
+QEMU's user network answers pings to 10.0.2.2 itself but usually passes none to other
+hosts, so `ping example.com` times out there while TCP and DNS work. Details, evidence
+and limits: the Phase 12 section of [docs/ROADMAP.md](docs/ROADMAP.md); design:
+[ARCHITECTURE.md §7, §9](docs/ARCHITECTURE.md).
 
 ### Storage drivers (Phase 11, 2026-12-21 to 2026-12-22, after 0.2.0)
 
@@ -868,13 +897,14 @@ Evidence: [docs/ROADMAP.md](docs/ROADMAP.md), task 9.1.
 | CPU | GDT + TSS (double fault on its own stack), IDT, exception reports with a register dump, 8259 PIC, PIT at 100 Hz; the local APIC in virtual-wire mode for MSI and MSI-X, shared IRQ lines (Phase 10) |
 | Memory | Bitmap frame allocator (RAM below 4 GiB), kernel page tables with a 4 GiB direct map and per-section permissions (NX, W^X), kernel heap; device memory above 4 GiB mapped uncached (Phase 11) |
 | Threads | Kernel threads, preemptive round-robin scheduler (10 ms), sleeping, wait queues with timeouts |
-| Drivers | Serial COM1 (kernel log), VGA text, linear framebuffer, PS/2 keyboard and mouse, CMOS RTC, reboot and power off (ACPI S5 and reset register since Phase 10), ATA/IDE disks (polled PIO, LBA28; Phase 9.2), QEMU's edu device (Phase 10), VirtIO block disks and SATA disks behind AHCI (DMA, MSI-X/MSI/INTx; Phase 11) |
+| Drivers | Serial COM1 (kernel log), VGA text, linear framebuffer, PS/2 keyboard and mouse, CMOS RTC, reboot and power off (ACPI S5 and reset register since Phase 10), ATA/IDE disks (polled PIO, LBA28; Phase 9.2), QEMU's edu device (Phase 10), VirtIO block disks and SATA disks behind AHCI (DMA, MSI-X/MSI/INTx; Phase 11), Intel 82540EM/82545EM Ethernet (Phase 12) |
 | Hardware | ACPI tables (RSDT/XSDT, FADT, MADT, MCFG, HPET) and fixed-hardware power management (ACPI mode, S5, reset register, PM timer, power button); PCI configuration access (mechanism #1 or ECAM), enumeration across bridges, names; MSI-X, MSI and INTx for PCI functions; a driver framework (match tables, BARs, interrupts, DMA buffers); one device registry for every bus, with detach and attach (Phase 10) |
 | Files | VFS with an in-memory filesystem, filled at boot from an initrd (USTAR); mount points, and FAT32 volumes on disk partitions mounted on `/mnt/<device>` at boot (Phase 9.4); metadata, rename and move, read-only mount policies and attributes, a sector cache (Phase 9.5); system calls on files and descriptors per process for ring-3 programs (Phase 9.6); a current directory per process, directory calls, pipes, standard input and output per process (Phase 9.8) |
 | Storage | Block device interface with checked sector requests, a device registry, RAM disks, volumes for future disk file systems (Phase 9.1); ATA/IDE disks as block devices `ata0`…, found at boot (Phase 9.2); a storage I/O manager (multi-sector and byte-range transfers, a lock per disk) and MBR primary partitions as block devices `ata0p1`… (Phase 9.3); FAT32 on a partition or a whole disk: 8.3 and long names, subdirectories, files over many clusters, create, read, write, append, truncate, remove, mount and unmount, read-only mounts (Phase 9.4); timestamps and attributes, rename and move, a bounded sector cache (Phase 9.5); VirtIO and SATA disks as `vblk0`… and `sata0`…, with an asynchronous request engine (several requests in flight, interrupts, timeouts and device recovery), their partitions and FAT32 volumes like the IDE disk's (Phase 11) |
-| Shell | Line editing and history; redirection `<`, `>`, `>>` and pipelines of up to four commands with `\|` (Phase 9.8); `help`, `clear`, `echo`, `version`, `meminfo`, `uptime`, `date`, `cpuinfo`, `ps`, `programs`, `run [-b]`, `kill`, `sleep`, `ls`, `cat`, `pwd`, `cd`, `mkdir`, `touch`, `write`, `rm [-r]`, `truncate`, `mv`, `stat`, `attrib`, `rmdir`, `mkdir -p`, `ls -l`, `mount`, `umount`, `df`, `sync`, `lsblk`, `readsec`, `disks`, `partitions`, `diskinfo`, `readsector`, `devices`, `devinfo`, `devctl`, `lspci`, `acpi`, `interrupts`, `drivers` (Phase 10), `reboot`, `shutdown` |
-| Programs | Static ELF64 executables in ring 3 (Phase 8.6), each a process with its own address space; started from the shell by name with arguments, or by other programs; keyboard input, Ctrl+C, background programs, exit statuses (Phase 9.7); pipes and redirection, `seq`, `wc`, `grep`, `upper`, `head`, `ticker` among the programs in `/bin` (Phase 9.8); `hwinfo` (Phase 10), 22 programs in all; 24 system calls and a C++ library |
-| Desktop | Double-buffered compositor with dirty rectangles; window manager (move, resize, minimize, maximize, close, focus, Alt+Tab); wallpaper, icons, taskbar with clock and CPU/RAM use, start menu; resizable terminal window with a blinking cursor; File Manager, Applications (a launcher), System Monitor, System Information, the Device Manager (Phase 10), Settings (four wallpapers, restart, shut down) and About |
+| Network | Interfaces `lo` and `eth0`…, Ethernet, ARP cache, IPv4 with a default route, ICMP echo and errors, UDP, TCP (client and server, retransmission, flow control), DHCP client, DNS resolver with a cache; UDP, TCP and ICMP echo sockets per process (Phase 12) |
+| Shell | Line editing and history; redirection `<`, `>`, `>>` and pipelines of up to four commands with `\|` (Phase 9.8); `help`, `clear`, `echo`, `version`, `meminfo`, `uptime`, `date`, `cpuinfo`, `ps`, `programs`, `run [-b]`, `kill`, `sleep`, `ls`, `cat`, `pwd`, `cd`, `mkdir`, `touch`, `write`, `rm [-r]`, `truncate`, `mv`, `stat`, `attrib`, `rmdir`, `mkdir -p`, `ls -l`, `mount`, `umount`, `df`, `sync`, `lsblk`, `readsec`, `disks`, `partitions`, `diskinfo`, `readsector`, `devices`, `devinfo`, `devctl`, `lspci`, `acpi`, `interrupts`, `drivers` (Phase 10), `ifconfig`, `arp`, `netstat`, `netdiag` (Phase 12), `reboot`, `shutdown` |
+| Programs | Static ELF64 executables in ring 3 (Phase 8.6), each a process with its own address space; started from the shell by name with arguments, or by other programs; keyboard input, Ctrl+C, background programs, exit statuses (Phase 9.7); pipes and redirection, `seq`, `wc`, `grep`, `upper`, `head`, `ticker` among the programs in `/bin` (Phase 9.8); `hwinfo` (Phase 10); `ping`, `nslookup`, `netcat`, `echod`, `httpget`, `nettest` (Phase 12), 28 programs in all; 34 system calls and a C++ library |
+| Desktop | Double-buffered compositor with dirty rectangles; window manager (move, resize, minimize, maximize, close, focus, Alt+Tab); wallpaper, icons, taskbar with clock and CPU/RAM use, start menu; resizable terminal window with a blinking cursor; File Manager, Applications (a launcher), System Monitor, System Information, the Device Manager (Phase 10), the Network Manager (Phase 12), Settings (four wallpapers, restart, shut down) and About |
 
 The shell and the desktop applications use only a system service API
 (`include/sys/`) shaped like system calls, though they still run in ring 0
@@ -943,9 +973,9 @@ disk as in [Release 0.2.0](#release-020) for files that persist.
 The GRUB menu is hidden; hold Shift or Esc while GRUB starts for **"VALKRYIE OS
 (text console)"**, which skips the desktop. On the desktop, Ctrl+Esc opens the start
 menu (Terminal, File Manager, Applications, System Monitor, System Information,
-Settings, About), the desktop icons start the same, Alt+Tab switches windows and
+the Device Manager, the Network Manager, Settings, About), the desktop icons start the same, Alt+Tab switches windows and
 Alt+F4 closes an application window. In the shell, `help` lists the commands,
-`run filemanager` (or `monitor`, `apps`, `systeminfo`, `settings`, `about`) opens an
+`run filemanager` (or `monitor`, `apps`, `systeminfo`, `netmgr`, `settings`, `about`) opens an
 application, and `programs` lists the programs you can start by name; `seq 20 | grep
 1 | wc` and `seq 5 > numbers.txt` show pipes and redirection. A guided tour:
 [docs/DEMO.md](docs/DEMO.md).
@@ -989,12 +1019,24 @@ a few files of their own on `/mnt/ata0p1`.
   - Phase 10: four demonstration scripts on QEMU's i440FX and Q35, BIOS and UEFI.
   - Phase 11: five demonstration scripts (disks, shell, timeouts, reset latency,
     desktop) on QEMU's i440FX and Q35, BIOS and UEFI.
+  - Phase 12: scripted sessions with QEMU's e1000 cards (below, *Networking*).
 - **Hardware (Phase 10).** Only QEMU's firmware and devices have been seen. No AML
   is interpreted: interrupt routing is the firmware's, the only sleep state is S5,
   general-purpose ACPI events are off. One processor; the I/O APIC is not used.
   PCI keeps the firmware's bus numbers and BARs; RAM and ECAM above 4 GiB are out of
-  reach (memory BARs there are mapped since Phase 11). No USB, audio or network
-  driver yet, though the framework is ready for them.
+  reach (memory BARs there are mapped since Phase 11). No USB or audio driver yet,
+  though the framework is ready for them.
+- **Networking (Phase 12).** Seen only with QEMU's `e1000` and `e1000-82545em`; no other
+  card has a driver (no VirtIO network, no Wi-Fi).
+  - IPv4 only. No fragmentation or reassembly: datagrams up to 1472 bytes. One default
+    route; no forwarding, no firewall, no multicast.
+  - TCP is simple: 16 KiB buffers and no window scaling, segments out of order are
+    dropped and sent again, no fast retransmit, no SACK, no keep-alive. Initial
+    sequence numbers are not unpredictable. **Do not expose it to a hostile network.**
+  - No TLS, so no HTTPS. DNS asks one server for A records over UDP; no DNSSEC.
+  - 32 sockets in all, 12 per process; no socket options, no non-blocking connect, no
+    waiting for several sockets at once, so a program serves one connection at a time.
+  - Ring-3 programs cannot configure interfaces; the shell and the Network Manager can.
 - **Storage drivers (Phase 11).** Seen only with QEMU's `virtio-blk-pci` (transitional
   devices) and ICH9 AHCI.
   - DMA goes through bounce buffers: one copy per transfer, 16 KiB per request, 8
@@ -1042,7 +1084,7 @@ a few files of their own on `/mnt/ata0p1`.
 - The ELF loader takes static ET_EXEC executables only: no position-independent
   executables, dynamic linking, shared libraries or thread-local storage; a
   fixed 64 KiB stack; files up to 4 MiB, read whole into memory first.
-- One CPU; no USB, networking or sound. The local APIC serves MSI only, and ACPI
+- One CPU; no USB or sound. The local APIC serves MSI only, and ACPI
   only its tables and fixed hardware (Phase 10). Disks: IDE (Phase 9.2), SATA
   behind AHCI and VirtIO block (Phase 11); no NVMe or SCSI.
 - Files in the root file system (ramfs) live in memory only and are lost at
@@ -1120,16 +1162,19 @@ VALKRYIE/
 │                    APIC, MSI), process, syscall, exec (ELF loader), acpi, pci,
 │                    devices (registry, driver framework), storage (block device registry,
 │                    RAM disks, ATA disks, I/O manager, MBR partitions), boot info,
-│                    console, terminal, time, services (system service API)
+│                    console, terminal, time, net (the IPv4 stack, sockets), services
+│                    (system service API)
 ├── drivers/         serial, VGA, framebuffer, PS/2 keyboard and mouse, PIT, RTC, power,
 │                    block (block device interface, RAM disk, partition device, the
 │                    DMA request engine), ata (ATA/IDE PIO), edu (QEMU edu device),
-│                    virtio (PCI transport, virtqueue, block driver), ahci (AHCI, SATA)
+│                    virtio (PCI transport, virtqueue, block driver), ahci (AHCI, SATA),
+│                    net (e1000 Ethernet)
 ├── filesystem/      VFS (mount points), ramfs, initrd, volumes, the mount layer,
 │                    fat32/ (the FAT32 driver)
 ├── gui/             surfaces, display, window manager, desktop, terminal window
 ├── userspace/       shell, File Manager, Applications, System Monitor, System
-│                    Information, Device Manager, Settings, About (service API only);
+│                    Information, Device Manager, Network Manager, Settings, About
+│                    (service API only);
 │                    ring3/ (8.5A demo programs), lib/ (ring-3 user-space library),
 │                    apps/ (ring-3 C++ applications), programs/ (ELF executables
 │                    for the initrd's /bin)
@@ -1164,11 +1209,10 @@ VALKRYIE/
 
 ## Future objectives
 
-Nothing is planned after Phase 11. Possible directions, none started: more drivers on
-the Phase 10 framework (a network card, USB, audio, NVMe), direct DMA into callers'
+Nothing is planned after Phase 12. Possible directions, none started: more drivers on
+the Phase 10 framework (VirtIO network, USB, audio, NVMe), direct DMA into callers'
 pages instead of bounce buffers, the shell and the desktop applications in ring 3,
-signals and job control, the I/O APIC and SMP, an AML interpreter, and eventually
-networking.
+signals and job control, the I/O APIC and SMP, an AML interpreter, IPv6 and TLS.
 
 ## License
 

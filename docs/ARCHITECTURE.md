@@ -23,6 +23,7 @@
 | Interrupt controller | 8259 PIC remapped to vectors 32–47, plus the 8254 PIT. Since ROADMAP 10.4 the local APIC is on in virtual-wire mode for MSI and MSI-X; the I/O APICs are described (MADT), not used | Minimal and well documented. Moving the lines to the I/O APIC would change every driver's interrupt path; MSI needs only the local APIC |
 | Device discovery | Since Phase 10: ACPI tables (RSDP from Multiboot2), PCI enumeration (mechanism #1, or ECAM from the MCFG), one device registry for every bus, drivers bound by match tables | No AML interpreter: the fixed hardware and the tables' static data only (§7) |
 | Storage controllers | Since Phase 11: VirtIO block (modern PCI transport, split virtqueue) and AHCI (SATA disks, no NCQ) beside the ATA PIO driver; DMA only into driver-owned bounce buffers below 4 GiB; requests queued asynchronously, completed by MSI-X, MSI or INTx, polled at boot; device memory above 4 GiB mapped uncached | A device that finishes late can never write into a caller's freed memory; one request engine serves both drivers (§7) |
+| Networking | Since Phase 12: one NIC driver (Intel 8254x) behind a frame-level device interface that copies; an IPv4 stack in the core layer with one thread, a fixed packet pool and its state guarded with interrupts off; sockets owned by processes, reached by system calls 24–33 (§7, §9) | Copies keep a late device out of the stack's memory. One CPU and short critical sections need no finer locks |
 | Output | Serial COM1 → VGA text → linear framebuffer | Serial is always available and can be scripted for automated tests |
 | C++ runtime | No exceptions, RTTI, global constructors, thread-safe statics or libstdc++. libgcc only in its no-red-zone build (§12) | No hosted runtime exists in the kernel. The linker script rejects global constructors |
 | Testing | Host unit tests for pure logic, plus headless QEMU boot tests (serial markers + `isa-debug-exit`) | Results can be reproduced without a display |
@@ -86,6 +87,7 @@ is `panic()` and `VALK_ASSERT` (§2): every layer may use them.
 | `kernel/syscall/` | The system-call layer (8.5A, §9): the frame adapter, the dispatcher table, the calls, the counters and the demonstration runners (8.5A, 8.5B). The ABI is `include/syscall/abi.hpp` |
 | `kernel/exec/` | The ELF loader (8.6, §9): executables from the VFS into processes of their own, its compile-time checks and its demonstration runner. The parser is the constexpr `include/exec/elf.hpp` |
 | `kernel/storage/` | The block device registry, the RAM disk factory and the block device demonstration runner (9.1, §7); the ATA disk setup (the two channels, their sleeping locks, the boot-time probe and registration) and the ATA demonstration runner (9.2, §7); the storage I/O manager, the partition registry, the MBR parser's `static_assert`s and the I/O demonstration runner (9.3, §7); the FAT32 demonstration runner (9.4, §8). Interfaces in `include/storage/` |
+| `kernel/net/` | The network stack (Phase 12, §7): packet pool, interfaces, loopback and the `net` thread (`core.cpp`), `arp.cpp`, `ip.cpp` (IPv4, ICMP), `udp.cpp`, `tcp.cpp`, `dhcp.cpp`, `dns.cpp`, `socket.cpp`, compile-time checks (`net_checks.cpp`). The constexpr wire formats are `include/net/wire.hpp` and `dns.hpp`, addresses as text `include/lib/inet.hpp` |
 | `kernel/services/` | The system service API's kernel side (5.1, §9): console, system, file and thread services; since 9.4 the file services also mount, unmount, remove and truncate, since 9.5 rename, report metadata, set attributes and sync; since 9.6 the open files of each process, `open_files.cpp` (§8) |
 | `kernel/acpi/` | ACPI (10.5, 10.6, §7): table discovery and parsing (`acpi.cpp`), the fixed hardware: ACPI mode, S5, the reset register, the PM timer, the SCI and the power button (`power.cpp`); the parsers' compile-time checks (`acpi_checks.cpp`). The constexpr parsers are `include/acpi/tables.hpp` and `aml.hpp` |
 | `kernel/pci/` | PCI (10.1–10.4, §7): configuration access, mechanism #1 or ECAM (`config.cpp`), the enumeration and the table of functions (`enumerate.cpp`), MSI-X, MSI and shared INTx (`interrupts.cpp`), compile-time checks (`pci_checks.cpp`). The format and the names are `include/pci/config.hpp` and `ids.hpp` |
@@ -2045,12 +2047,12 @@ flowchart TB
   and `ahci` (below) join them. Order: edu, virtio-blk (by vendor and device),
   acpi, ahci (by class `01:06:01`), host-bridge, isa-bridge, pci-bridge, ata,
   framebuffer: specific drivers before class drivers.
-- **Future drivers** (USB, audio, network) plug in the same way, as the storage
-  drivers did: a match table by class code (`0C:03:xx`, `04:03`, `02:00`), MSI or
+- **Future drivers** (USB, audio) plug in the same way, as the storage and network
+  drivers did: a match table by class code (`0C:03:xx`, `04:03`), MSI or
   MSI-X, BAR windows for their registers, DMA buffers for their command lists and
   rings, `start()` for what waits on the device; each then registers with its
-  subsystem. Until then the registry says which is missing ("no network driver
-  yet", "no USB host controller driver yet").
+  subsystem. Until then the registry says which is missing ("no USB host controller
+  driver yet"; "no network driver yet" for cards other than the e1000).
 - **The registry** (`include/devices/manager.hpp`, `kernel/devices/`, `valk::dev`).
   Up to 96 records, ids stable from boot (1 is the root), never removed: a device
   changes state (`bound`, `no driver`, `unsupported`, `failed`, `detached`, `not
@@ -2223,6 +2225,50 @@ the driver is `ahci`, matching class `01:06:01`.
   writes raw sectors only to a disk whose sector 0 begins `VALKRYIE-SCRATCH v1`,
   and files to the FAT32 volumes on those drivers' disks; an error disk (sector 0
   `VALKRYIE-ERROR v1`) is only read.
+
+### Networking (ROADMAP 12.1–12.9)
+
+```
+ring 3   ping, netcat, ...  → user/net.hpp → system calls 24-33 (§9)
+ring 0   shell, Network Manager → sys/net.hpp (kernel/services/network_service.cpp)
+core     sockets → TCP | UDP | ICMP → IPv4 → ARP → Ethernet      (kernel/net/)
+drivers  NetDevice (include/drivers/net_device.hpp) ← drivers/net/e1000.cpp
+```
+
+- **The device interface** (`drivers::net::NetDevice`) moves whole Ethernet frames and
+  copies them: a driver's DMA buffers never leave it, as with the storage drivers. A
+  driver registers a device with `PciDevice::add_netif()`; the stack names it `eth0`…
+  (the same name after a detach and attach) and starts DHCP or applies the command
+  line's `ip=`, `gw=`, `dns=`.
+- **e1000** (`drivers/net/e1000.cpp`): 8086:100E and 8086:100F; 64 receive and 32
+  transmit descriptors with 2 KiB buffers; MSI, else INTx, else polling. No offloads.
+- **Execution.** A NIC interrupt clears its cause and wakes the `net` thread, which
+  takes the received frames through the protocols and runs all timers (ARP, TCP,
+  DHCP). The state is guarded with interrupts off, in short sections that never wait. A
+  caller that waits sleeps on its socket's wait queue outside them, and looks the
+  socket up again by id afterwards.
+- **Packets** live in a fixed pool of 192 buffers of 2 KiB. A full pool drops the packet
+  and counts it; nothing is allocated on the way.
+- **ARP**: 32 entries for 5 minutes, up to three requests, packets held meanwhile.
+- **IPv4**: every header checked. Routes: loopback, the interface's own subnet, else the
+  first configured gateway. Packets are never fragmented; received fragments are
+  dropped and counted.
+- **ICMP** answers echo requests, sends port unreachable, and hands errors to the socket
+  concerned. **UDP** checks and sends checksums.
+- **TCP**: 16 KiB buffers each way, slow start only, a retransmission timer after
+  RFC 6298 with go-back-N, in-order reception. After a timeout `SND.NXT` goes back to the
+  first unacknowledged byte, while `SND.MAX` keeps the end of what was ever sent: an
+  acknowledgment is valid up to `SND.MAX`, so one that was only late still moves the
+  connection on. The same timer probes a closed window. TIME_WAIT lasts 10 s.
+- **DHCP** runs per interface: six tries, then again every 30 s; renewal at half the
+  lease. **DNS** asks the first interface's server for A records, three tries, and keeps
+  16 answers for their TTL, missing names for 30 s.
+- **Sockets**: 32, at most 12 per process. An id carries a generation, so an old one
+  never finds a new socket. Only the owner may use a socket; `net::close_sockets_of()`
+  closes them when the process ends (TCP still sends what was queued).
+- **Trust.** Data from the network is checked before use (lengths, checksums, ids,
+  sequence ranges), but the stack is not hardened: initial sequence numbers, ports and
+  DNS ids are predictable, and there is no rate limit or firewall.
 
 ## 8. Filesystem architecture
 
@@ -2813,8 +2859,33 @@ flowchart TB
     `device_info(index, record)`, `hardware_info(record)`, names for the numbers),
     and `/bin/hwinfo` (`userspace/programs/hwinfo.cpp`) prints a summary and the
     device tree (an explicit stack, no recursion), `list`, `pci`, `irq`, or one
-    device. The 8.5A demonstration's "first number past the table" is now 24
-    (`userspace/ring3/syscall_demos.asm`).
+    device.
+
+    The networking calls (12.10, `kernel/syscall/net_calls.cpp`). A handle is a socket id,
+    not a file descriptor; addresses are IPv4 in host byte order; a timeout is in
+    milliseconds, at most a day, or 2^64−1 for none:
+
+    | No. | Call | Arguments | Result |
+    |---|---|---|---|
+    | 24 | `socket_open` | type: 1 UDP, 2 TCP, 3 ICMP echo | a handle |
+    | 25 | `socket_bind` | handle, port (0: any free one) | 0 |
+    | 26 | `socket_connect` | handle, address, port, timeout | 0; UDP: sets the peer |
+    | 27 | `socket_listen` | handle, backlog (1–8) | 0 |
+    | 28 | `socket_accept` | handle, timeout | the connection's handle |
+    | 29 | `socket_send` | handle, buffer, length, address, port (0, 0: the peer) | bytes taken: TCP may take fewer, −26 if its buffer stayed full for 1 s |
+    | 30 | `socket_receive` | handle, buffer, length, record or 0, timeout | bytes; 0 at the end of a TCP stream; the record is a 16-byte `SocketAddressRecord` |
+    | 31 | `socket_close` | handle | 0 |
+    | 32 | `resolve` | name, record, size, timeout | the number of addresses in the 24-byte `ResolveRecord` |
+    | 33 | `time_us` | none | microseconds since boot |
+
+    Their errors are new too: −26 timed out, −27 unreachable, −28 refused, −29 reset, −30 not
+    connected, −31 address in use, −32 host not found, −33 message too long. The user's
+    ranges are checked before a datagram leaves its queue, since it can be read only once,
+    and data is copied with `vmm::copy_from_user()`/`copy_to_user()` through the stack's
+    `Source` and `Sink`. `include/user/net.hpp` wraps the calls and builds `ping()` and
+    `send_all()` on them. Configuration is not a system call: only `sys/net.hpp` has it,
+    for the shell and the Network Manager. The 8.5A demonstration's "first number past
+    the table" is now 34.
 
     `exit` takes no PID, so it cannot end another process; `wait` and `terminate`
     reach the caller's children only. `get_process_info` answers for the caller and
@@ -3351,6 +3422,11 @@ flowchart TB
     no longer cuts into it: `log::set_output_hook()` lets the console service
     hide the prompt and the line before the text is written and show them again
     below it (`Terminal::hide()`, `show()`).
+
+  Since 12.11 (`userspace/shell/network_commands.cpp`): `ifconfig`, `arp`, `netstat [-s |
+  -d]` and `netdiag [host]`, over `sys/net.hpp`. The last runs a *probe*, as the Network
+  Manager's tools do: a thread in the caller's process that leaves result lines to be
+  polled, one at a time in the system, with a stop request.
 
   Built-in commands come first, so a program cannot take the place of one.
 

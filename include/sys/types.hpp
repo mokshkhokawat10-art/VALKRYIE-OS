@@ -47,6 +47,14 @@ enum class Status : int32_t {
     kNotForeground = -23,     // the keyboard is another program's, or the shell's
     // ROADMAP 9.8: pipes.
     kBrokenPipe = -24,        // writing to a pipe that no process reads any more
+    // ROADMAP 12: networking.
+    kTimedOut = -25,          // no answer in time
+    kUnreachable = -26,       // no route, no address or no DNS server
+    kRefused = -27,           // nothing listens there
+    kConnectionReset = -28,
+    kNotConnected = -29,
+    kAddressInUse = -30,      // the port is taken
+    kHostNotFound = -31,      // DNS: no such name, or no address for it
 };
 
 [[nodiscard]] constexpr lib::StringView status_name(Status status) {
@@ -101,6 +109,20 @@ enum class Status : int32_t {
         return "not in the foreground";
     case Status::kBrokenPipe:
         return "broken pipe (no reader)";
+    case Status::kTimedOut:
+        return "timed out";
+    case Status::kUnreachable:
+        return "network unreachable";
+    case Status::kRefused:
+        return "connection refused";
+    case Status::kConnectionReset:
+        return "connection reset";
+    case Status::kNotConnected:
+        return "not connected";
+    case Status::kAddressInUse:
+        return "address in use";
+    case Status::kHostNotFound:
+        return "host not found";
     }
     return "unknown error";
 }

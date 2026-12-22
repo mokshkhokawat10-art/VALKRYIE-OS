@@ -30,6 +30,20 @@ Files
   mkdir <dir>...     create directories (in memory)
   touch <file>...    create empty files (in memory)
 
+Network
+  ifconfig [interface [dhcp | up | down | address[/prefix] [gateway [dns]]]]
+                     show or configure the network interfaces
+  arp                the ARP cache
+  netstat [-s | -d]  the sockets (-s: counters, -d: the DNS cache)
+  netdiag [host]     check the network step by step
+  ping [-c count] [-s bytes] [-w ms] <host>      echo requests
+  nslookup <name>... addresses of host names
+  netcat [-u] [-w seconds] <host> <port> [text]  a TCP or UDP client
+  echod [-u] <port> [count]                      an echo server
+  httpget [-q] <host> [path] [port]              fetch a page over HTTP
+  nettest            check the socket calls over the loopback interface
+  run netmgr         the Network Manager (desktop)
+
 Line editing
   Left/Right, Home/End (Ctrl+A/Ctrl+E)   move the cursor
   Backspace, Delete                      erase

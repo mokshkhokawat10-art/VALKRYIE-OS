@@ -40,6 +40,7 @@
 
 #include "arch/x86/mmio.hpp"
 #include "drivers/block_device.hpp"
+#include "drivers/net_device.hpp"
 #include "lib/span.hpp"
 #include "lib/string_view.hpp"
 
@@ -352,6 +353,19 @@ public:
     // kBusy, and nothing changed, while one of them or a partition is in use
     // (a mounted volume, a device open for I/O). Normal kernel code.
     [[nodiscard]] virtual Status remove_disks() = 0;
+
+    // ---- Network interfaces (ROADMAP 12.2) ---------------------------------------------------
+    //
+    // Registers `device` with the network stack (include/net/net.hpp), which
+    // names it eth0, eth1, ... (the same name again when the driver registers
+    // the same object after a detach) and configures it (DHCP, or the kernel
+    // command line's address). `name` gets its name. kNoResources if the stack
+    // has no free interface. At most kMaxNetifs per device.
+    static constexpr size_t kMaxNetifs = 2;
+    [[nodiscard]] virtual Status add_netif(net::NetDevice& device, lib::StringView& name) = 0;
+    // Unregisters every interface add_netif() registered: the stack stops using
+    // the device before this returns. Normal kernel code.
+    virtual void remove_netifs() = 0;
 
     // The driver's one-line account of the device, which the device manager
     // shows ("MSI vector 0x40, self-test passed"). Cut to its length limit.

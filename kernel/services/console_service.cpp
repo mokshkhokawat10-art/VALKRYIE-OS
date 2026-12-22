@@ -13,6 +13,7 @@
 #include "drivers/keyboard.hpp"
 #include "lib/bytes.hpp"
 #include "lib/ring_buffer.hpp"
+#include "network.hpp"
 #include "open_files.hpp"
 #include "process/process_manager.hpp"
 #include "process/scheduler.hpp"
@@ -204,6 +205,7 @@ void run_input(void* /*arg*/) {
 void on_process_end(proc::ProcessId pid) {
     open_files::close_all(pid);  // ROADMAP 9.6
     directories::forget(pid);    // ROADMAP 9.8
+    network::forget(pid);        // ROADMAP 12.10
     sched::wake_all(input_waiters);
 }
 

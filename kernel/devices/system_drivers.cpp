@@ -19,6 +19,7 @@
 #include "drivers/ahci.hpp"
 #include "drivers/block_device.hpp"
 #include "drivers/driver.hpp"
+#include "drivers/e1000.hpp"
 #include "drivers/edu.hpp"
 #include "drivers/virtio_blk.hpp"
 #include "lib/fixed_string.hpp"
@@ -216,7 +217,7 @@ constinit DisplayDriver display_driver;
 // The order in which drivers are offered a device: specific ones (by vendor and
 // device) before those that take a whole class.
 size_t driver_count() {
-    return 9;
+    return 10;
 }
 
 drivers::Driver& driver_at(size_t index) {
@@ -226,18 +227,20 @@ drivers::Driver& driver_at(size_t index) {
     case 1:
         return drivers::virtio_blk::driver();  // ROADMAP 11.5
     case 2:
-        return acpi_function_driver;
+        return drivers::e1000::driver();  // ROADMAP 12.3: 8086:100E, 8086:100F
     case 3:
-        return drivers::ahci::driver();  // ROADMAP 11.8, by class 01:06:01
+        return acpi_function_driver;
     case 4:
-        return host_bridge_driver;
+        return drivers::ahci::driver();  // ROADMAP 11.8, by class 01:06:01
     case 5:
-        return isa_bridge_driver;
+        return host_bridge_driver;
     case 6:
-        return pci_bridge_driver;
+        return isa_bridge_driver;
     case 7:
-        return ide_driver;
+        return pci_bridge_driver;
     case 8:
+        return ide_driver;
+    case 9:
         return display_driver;
     default:
         break;
@@ -257,7 +260,7 @@ lib::StringView no_driver_text(uint8_t class_code, uint8_t subclass, uint8_t pro
         }
         return "no driver for this storage controller";
     case pci::kClassNetwork:
-        return "no network driver yet";
+        return "no driver for this network controller (e1000 only)";
     case pci::kClassDisplay:
         return "no display driver: the boot framebuffer is used";
     case pci::kClassMultimedia:

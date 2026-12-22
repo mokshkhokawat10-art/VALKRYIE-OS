@@ -56,6 +56,8 @@ enum class Icon : uint8_t {
     kApplications,
     // ROADMAP 10.10: the Device Manager.
     kHardware,
+    // ROADMAP 12.11: the Network Manager.
+    kNetwork,
 };
 
 struct WindowSpec {
