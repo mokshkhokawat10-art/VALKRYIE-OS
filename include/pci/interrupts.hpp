@@ -10,7 +10,8 @@
 //
 // Three ways, the best first:
 // - MSI-X: entry 0 of the function's table (in one of its memory BARs) gets an
-//   MSI vector's message; the table is reached through the direct map.
+//   MSI vector's message; the table is reached through mm::map_mmio() (the
+//   direct map below 4 GiB, an uncached mapping above: ROADMAP 11.1).
 // - MSI: one vector (multiple-message enable 0).
 // - INTx: the function's pin, on the PIC line the firmware routed it to and
 //   wrote into its interrupt line register (its PIRQ router set up for the

@@ -213,6 +213,19 @@ void run_diskinfo(const Arguments& args) {
     sys::print("  mode        %s, write cache flush: %s\n",
                lib::StringView{device.m_read_only ? "read-only" : "read-write"},
                lib::StringView{device.m_flush ? "yes" : "no"});
+    sys::print("  transfers   %s, completion by %s\n",
+               lib::StringView{device.m_dma ? "DMA" : "the CPU (PIO or memory copy)"},
+               lib::StringView{device.m_interrupts ? "interrupt" : "polling"});
+    // ROADMAP 11.6: the request queue of a DMA disk.
+    if (sys::QueueInfo queue; sys::queue_info(args[1], queue) == sys::Status::kOk) {
+        sys::print("  queue       %u slots of %u KiB, %u in flight, at most %u%s\n", queue.m_slots,
+                   queue.m_chunk_bytes >> 10, queue.m_in_flight, queue.m_max_in_flight,
+                   lib::StringView{queue.m_offline ? "; OFFLINE" : ""});
+        sys::print("  requests    %u done: %u by interrupt, %u polled; %u failed, %u timeouts, "
+                   "%u resets\n",
+                   queue.m_completed, queue.m_by_interrupt, queue.m_by_polling, queue.m_failed,
+                   queue.m_timeouts, queue.m_recoveries);
+    }
     if (info.m_partition) {
         sys::print("  on disk     %s, sectors %u-%u: MBR entry %u, type 0x%02X%s\n",
                    lib::StringView{info.m_disk}, info.m_disk_start,

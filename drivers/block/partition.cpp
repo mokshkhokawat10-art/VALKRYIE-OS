@@ -36,8 +36,10 @@ Status Partition::do_init(Info& info) {
     info.m_model = m_model;
     info.m_geometry =
         Geometry{.m_sector_size = m_parent->sector_size(), .m_sector_count = m_count};
-    constexpr Capabilities kInherited =
-        kCapabilityRead | kCapabilityWrite | kCapabilityFlush | kCapabilityRemovable;
+    // How the parent transfers (DMA, interrupts: ROADMAP 11) is the partition's too.
+    constexpr Capabilities kInherited = kCapabilityRead | kCapabilityWrite | kCapabilityFlush |
+                                        kCapabilityRemovable | kCapabilityDma |
+                                        kCapabilityInterrupts;
     Capabilities capabilities = m_parent->capabilities() & kInherited;
     if (m_read_only) {
         capabilities &= ~kCapabilityWrite;

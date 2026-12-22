@@ -34,8 +34,9 @@ namespace valk::storage {
 using DeviceId = uint32_t;
 inline constexpr DeviceId kNoDevice = 0;
 
-// 16 since ROADMAP 9.3 (8 before): partitions are devices too.
-inline constexpr size_t kMaxDevices = 16;
+// 16 since ROADMAP 9.3 (8 before): partitions are devices too. 32 since 11.10:
+// VirtIO and SATA disks and their partitions join the ATA and RAM disks.
+inline constexpr size_t kMaxDevices = 32;
 // "vblk" and a counter below 10^11: enough for any boot.
 inline constexpr size_t kMaxNameLength = 15;
 using DeviceName = lib::FixedString<kMaxNameLength>;

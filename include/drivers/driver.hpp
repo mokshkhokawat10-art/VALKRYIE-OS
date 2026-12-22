@@ -22,21 +22,24 @@
 //                    the driver cannot
 //
 // Everything a driver needs from the kernel comes through the PciDevice it is
-// given: configuration space, its BARs mapped (memory BARs as MMIO windows
-// through the direct map), bus mastering, its interrupt (MSI-X, MSI or shared
-// INTx, ROADMAP 10.4), DMA buffers (physically contiguous, below 4 GiB, zeroed),
-// sleeping, and a status line the device manager shows. So a driver depends
-// on this header and the HAL only (dependencies point downward, ARCHITECTURE.md
-// §1), and the AHCI, USB, audio and network drivers of later phases plug in the
-// same way: a match table by class code (01:06:01, 0C:03:xx, 04:03, 02:00), MSI
-// or MSI-X, BAR windows for their registers, DMA buffers for their rings and
-// descriptor lists; each then registers with its subsystem (an AHCI port as a
-// block::BlockDevice with the storage registry, as the ATA driver does).
+// given: configuration space and the capability list, its BARs mapped (memory
+// BARs as MMIO windows: the direct map below 4 GiB, an uncached mapping above,
+// ROADMAP 11.1), bus mastering, its interrupt (MSI-X, MSI or shared INTx,
+// ROADMAP 10.4), DMA buffers (physically contiguous, below 4 GiB, zeroed),
+// sleeping, waiting for the device's completions (ROADMAP 11.6), its disks in
+// the block device registry (11.7), and a status line the device manager
+// shows. So a driver depends on this header, the block layer and the HAL only
+// (dependencies point downward, ARCHITECTURE.md §1). The VirtIO block and AHCI
+// drivers of ROADMAP 11 are built this way: a match table (1AF4:1001/1042, class
+// 01:06:01), MSI-X, MSI or INTx, BAR windows for their registers, DMA buffers for
+// their rings, command lists and bounce buffers, and add_disk() for each disk;
+// the USB, audio and network drivers of later phases plug in the same way.
 
 #include <stddef.h>
 #include <stdint.h>
 
 #include "arch/x86/mmio.hpp"
+#include "drivers/block_device.hpp"
 #include "lib/span.hpp"
 #include "lib/string_view.hpp"
 
@@ -248,9 +251,23 @@ enum class InterruptKind : uint8_t {
     return "unknown";
 }
 
+// A capability of the function's list, as the enumeration found it (ROADMAP
+// 10.2): its ID and its offset in configuration space. VirtIO finds its
+// vendor-specific structures this way (ROADMAP 11.2).
+struct PciCapability {
+    uint8_t m_id = 0;
+    uint8_t m_offset = 0;
+};
+
+inline constexpr uint8_t kCapabilityVendorSpecific = 0x09;
+
 // Called in interrupt context (interrupts off, no blocking, no allocation, no
 // log): it must clear its device's interrupt condition before it returns.
 using InterruptHandler = void (*)(void* context);
+
+// What PciDevice::wait_until() waits for: true once it holds. Called with
+// interrupts off; must not block. ROADMAP 11.6.
+using WaitCondition = bool (*)(void* context);
 
 // Memory the device reaches by DMA: physically contiguous, below 4 GiB, zeroed
 // when allocated, mapped for the CPU through the direct map.
@@ -274,9 +291,13 @@ public:
     virtual void write16(uint16_t offset, uint16_t value) = 0;
     virtual void write32(uint16_t offset, uint32_t value) = 0;
 
+    // The capability list, in list order, as the enumeration found it.
+    [[nodiscard]] virtual lib::Span<const PciCapability> capabilities() const = 0;
+
     // BAR `index` (0-5), mapped, with the function's memory or I/O decoding
-    // turned on for it. kNoResources if it is absent, unassigned (base 0), or
-    // a memory BAR outside the direct map.
+    // turned on for it: a memory BAR through the direct map below 4 GiB, or
+    // mapped uncached above it (mm::map_mmio(), ROADMAP 11.1). kNoResources if
+    // it is absent, unassigned (base 0), or cannot be mapped.
     [[nodiscard]] virtual Status map_bar(uint8_t index, BarMapping& out) = 0;
     // The function's bus-master bit: needed for DMA (and set by MSI and MSI-X).
     virtual void set_bus_master(bool enabled) = 0;
@@ -289,8 +310,9 @@ public:
     // The CPU vector of the granted interrupt (MSI's, or 32 + the INTx line).
     [[nodiscard]] virtual uint8_t interrupt_vector() const = 0;
 
-    // DMA memory: at least `bytes`, in whole pages; at most kMaxDmaBuffers at once.
-    static constexpr size_t kMaxDmaBuffers = 4;
+    // DMA memory: at least `bytes`, in whole pages; at most kMaxDmaBuffers at
+    // once (16 since ROADMAP 11.8: an AHCI controller takes two per port).
+    static constexpr size_t kMaxDmaBuffers = 16;
     [[nodiscard]] virtual Status allocate_dma(size_t bytes, DmaBuffer& out) = 0;
     virtual void free_dma(DmaBuffer& buffer) = 0;
 
@@ -298,9 +320,46 @@ public:
     // before the scheduler, with interrupts off).
     virtual void sleep_ms(uint32_t ms) = 0;
 
+    // ---- Waiting for the device (ROADMAP 11.6) ----------------------------------------------
+    //
+    // True as soon as done(context) holds, false once `timeout_ms` passed
+    // without it. In a thread, once the scheduler runs and with interrupts on,
+    // the caller sleeps between checks and wake_waiters() ends the sleep; it
+    // also looks again every so often, so a lost interrupt costs time, not the
+    // request. Its process cannot end it meanwhile (sched::TerminationHold): a
+    // request the driver handed the device is always seen through. Otherwise (at
+    // boot: attach(), the partition scan and the mounts that follow, with
+    // interrupts off) it polls done(), which may look at the device itself, with
+    // the time measured on the PIT's counter.
+    [[nodiscard]] virtual bool wait_until(WaitCondition done, void* context,
+                                          uint32_t timeout_ms) = 0;
+    // Wakes the threads in wait_until() for this device. Any context: the
+    // interrupt handler calls it.
+    virtual void wake_waiters() = 0;
+
+    // ---- Disks (ROADMAP 11.7, 11.10) --------------------------------------------------------
+    //
+    // Registers `disk` with the block device registry, which runs its init():
+    // named after its kind (vblk0, sata0), or as it was called before when the
+    // driver registers it again after a detach. The device registry shows it
+    // under this device; the boot (or the attach() that follows) scans its
+    // partitions and mounts its FAT32 volumes. `name` gets its name. kDeviceError
+    // if its init() fails, kNoResources if the registry is full. At most
+    // kMaxDisks per device.
+    static constexpr size_t kMaxDisks = 8;
+    [[nodiscard]] virtual Status add_disk(block::BlockDevice& disk, lib::StringView& name) = 0;
+    // Unregisters every disk add_disk() registered, with their partitions.
+    // kBusy, and nothing changed, while one of them or a partition is in use
+    // (a mounted volume, a device open for I/O). Normal kernel code.
+    [[nodiscard]] virtual Status remove_disks() = 0;
+
     // The driver's one-line account of the device, which the device manager
     // shows ("MSI vector 0x40, self-test passed"). Cut to its length limit.
     virtual void set_status(lib::StringView text) = 0;
+    // A line for the kernel log about the device ("dev: 00:04.0: <text>"):
+    // what the driver found (features, ports, capacity). Not in interrupt
+    // context. ROADMAP 11.5.
+    virtual void log_line(lib::StringView text) = 0;
 
 protected:
     ~PciDevice() = default;

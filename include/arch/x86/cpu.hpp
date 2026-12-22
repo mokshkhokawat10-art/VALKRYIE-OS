@@ -113,6 +113,12 @@ inline void write_msr(uint32_t msr, uint64_t value) {
                  : "memory");
 }
 
+// The spin-wait hint (PAUSE): a polling loop's body, so that the CPU does not
+// speculate ahead through it (ROADMAP 11.6, drivers' polled completions).
+inline void cpu_relax() {
+    asm volatile("pause" : : : "memory");
+}
+
 // Halts until the next interrupt, with IF as it is. With interrupts off only
 // an NMI ends it: callers that wait for an IRQ enable interrupts first.
 inline void halt() {

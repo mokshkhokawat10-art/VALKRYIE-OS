@@ -73,7 +73,10 @@ inline constexpr uint32_t kMountCreatePath = 1u << 1;
 
 // At boot, after the partition scan and the root file system: creates
 // /mnt and mounts every FAT32 volume of a registered device on
-// /mnt/<device>, logging each one. Returns how many it mounted.
+// /mnt/<device>, logging each one; read-only if the device is. Devices
+// mounted already are left as they are, so it runs again for disks that came
+// later (ROADMAP 11.10: the PCI storage drivers, an attach). Returns how many
+// it mounted.
 size_t mount_all();
 
 }  // namespace valk::fs

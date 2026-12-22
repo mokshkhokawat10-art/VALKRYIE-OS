@@ -37,6 +37,16 @@ public:
                (offset & (width - 1)) == 0;
     }
 
+    // The `size` bytes at `offset` as a window of their own (a VirtIO structure
+    // inside its BAR, an AHCI port's registers: ROADMAP 11.2, 11.8). An
+    // invalid window if they do not lie inside this one.
+    [[nodiscard]] MmioWindow subwindow(size_t offset, size_t size) const {
+        if (!valid() || size == 0 || offset > m_size || size > m_size - offset) {
+            return MmioWindow{};
+        }
+        return MmioWindow{m_base + offset, size};
+    }
+
     [[nodiscard]] uint8_t read8(size_t offset) const {
         return *reinterpret_cast<volatile uint8_t*>(at(offset, 1));
     }

@@ -9,6 +9,7 @@
 //                       direct map of physical 0-4 GiB (phys_to_virt())
 //   0xFFFFC00000000000  kernel heap, at most kHeapMaxSize (ROADMAP 4.6)
 //   0xFFFFD00000000000  thread stacks, each below an unmapped guard (ROADMAP 5.7)
+//   0xFFFFE00000000000  device memory beyond the direct map, uncached (ROADMAP 11.1)
 //   0xFFFFFFFF80000000  kernel image, + its physical address (linker/kernel.ld)
 
 #include <stdint.h>
@@ -45,12 +46,19 @@ inline constexpr uint64_t kThreadStackSize = 16 * 1024;              // kernel s
 // A slot: an unmapped guard of the same size at its bottom, then the stack.
 inline constexpr uint64_t kStackSlotSize = 2 * kThreadStackSize;
 inline constexpr uint64_t kStackSlotCount = 64;  // one bitmap word
+// Device memory the direct map does not reach (ROADMAP 11.1: a PCI BAR that the
+// firmware put above 4 GiB, as OVMF does with 64-bit BARs), mapped uncached on
+// demand by mm::map_mmio() (memory/mmio.hpp).
+inline constexpr uint64_t kMmioBase = 0xFFFF'E000'0000'0000;
+inline constexpr uint64_t kMmioMaxSize = uint64_t{1} << 30;          // virtual space reserved
 inline constexpr uint64_t kKernelVirtBase = 0xFFFF'FFFF'8000'0000;  // KERNEL_VIRT_BASE
 
 static_assert(kDirectMapBase + kDirectMapSize <= kHeapBase, "direct map and heap overlap");
 static_assert(kHeapBase + kHeapMaxSize <= kStackRegionBase, "heap and thread stacks overlap");
-static_assert(kStackRegionBase + kStackSlotSize * kStackSlotCount <= kKernelVirtBase,
-              "thread stacks and kernel image overlap");
+static_assert(kStackRegionBase + kStackSlotSize * kStackSlotCount <= kMmioBase,
+              "thread stacks and device memory overlap");
+static_assert(kMmioBase + kMmioMaxSize <= kKernelVirtBase,
+              "device memory and kernel image overlap");
 static_assert(kDirectMapBase >= kKernelHalfBase, "the direct map is in the kernel half");
 
 // Every kernel mapping lies in one of these regions. vmm::init() gives each
@@ -66,6 +74,7 @@ inline constexpr KernelRegion kKernelRegions[] = {
     {kDirectMapBase, kDirectMapSize},
     {kHeapBase, kHeapMaxSize},
     {kStackRegionBase, kStackSlotSize * kStackSlotCount},
+    {kMmioBase, kMmioMaxSize},               // ROADMAP 11.1
     {kKernelVirtBase, 0 - kKernelVirtBase},  // up to the top of the address space: 2 GiB
 };
 

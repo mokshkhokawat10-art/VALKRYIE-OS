@@ -16,9 +16,11 @@
 #include "core/assert.hpp"
 #include "devices/manager.hpp"
 #include "devices_internal.hpp"
+#include "drivers/ahci.hpp"
 #include "drivers/block_device.hpp"
 #include "drivers/driver.hpp"
 #include "drivers/edu.hpp"
+#include "drivers/virtio_blk.hpp"
 #include "lib/fixed_string.hpp"
 #include "lib/span.hpp"
 #include "lib/string_view.hpp"
@@ -214,7 +216,7 @@ constinit DisplayDriver display_driver;
 // The order in which drivers are offered a device: specific ones (by vendor and
 // device) before those that take a whole class.
 size_t driver_count() {
-    return 7;
+    return 9;
 }
 
 drivers::Driver& driver_at(size_t index) {
@@ -222,16 +224,20 @@ drivers::Driver& driver_at(size_t index) {
     case 0:
         return drivers::edu::driver();
     case 1:
-        return acpi_function_driver;
+        return drivers::virtio_blk::driver();  // ROADMAP 11.5
     case 2:
-        return host_bridge_driver;
+        return acpi_function_driver;
     case 3:
-        return isa_bridge_driver;
+        return drivers::ahci::driver();  // ROADMAP 11.8, by class 01:06:01
     case 4:
-        return pci_bridge_driver;
+        return host_bridge_driver;
     case 5:
-        return ide_driver;
+        return isa_bridge_driver;
     case 6:
+        return pci_bridge_driver;
+    case 7:
+        return ide_driver;
+    case 8:
         return display_driver;
     default:
         break;
@@ -243,8 +249,8 @@ drivers::Driver& driver_at(size_t index) {
 lib::StringView no_driver_text(uint8_t class_code, uint8_t subclass, uint8_t prog_if) {
     switch (class_code) {
     case pci::kClassMassStorage:
-        if (subclass == pci::kSubclassSata && prog_if == pci::kProgIfAhci) {
-            return "no AHCI driver yet: its SATA disks are not used";
+        if (subclass == pci::kSubclassSata && prog_if != pci::kProgIfAhci) {
+            return "SATA controller not in AHCI mode: not supported";
         }
         if (subclass == pci::kSubclassNvm) {
             return "no NVMe driver yet";

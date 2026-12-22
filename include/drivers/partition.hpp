@@ -44,6 +44,10 @@ private:
                                   lib::Span<const uint8_t> data) override;
     [[nodiscard]] Status do_flush() override;
     [[nodiscard]] bool do_present() const override;
+    // The disk's queue (ROADMAP 11.6): a partition has none of its own.
+    [[nodiscard]] bool do_queue_stats(QueueStats& out) const override {
+        return m_parent != nullptr && m_parent->queue_stats(out);
+    }
 
     BlockDevice* m_parent = nullptr;
     uint64_t m_start = 0;

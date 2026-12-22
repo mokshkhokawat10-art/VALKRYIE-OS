@@ -9,11 +9,13 @@
 #include "acpi/power.hpp"
 #include "devices/manager.hpp"
 #include "drivers/driver.hpp"
+#include "fs/mounts.hpp"
 #include "interrupts/apic.hpp"
 #include "interrupts/irq.hpp"
 #include "interrupts/msi.hpp"
 #include "interrupts/vectors.hpp"
 #include "pci/pci.hpp"
+#include "storage/partitions.hpp"
 #include "sys/hardware.hpp"
 #include "sys/types.hpp"
 
@@ -83,6 +85,17 @@ void convert(const dev::DeviceInfo& in, DeviceInfo& out) {
     }
 }
 
+// After an attach or a detach (ROADMAP 11.10): a storage driver may have
+// registered disks (their partitions scanned, their FAT32 volumes mounted, as
+// at boot) or let them go (their records shown absent). For other devices it
+// finds nothing to do.
+void storage_changed() {
+    if (storage::scan_all() != 0) {
+        static_cast<void>(fs::mount_all());
+    }
+    dev::sync_storage_devices();
+}
+
 [[nodiscard]] Status from_dev(dev::Status status) {
     switch (status) {
     case dev::Status::kOk:
@@ -131,11 +144,19 @@ Status device_by_id(uint32_t id, DeviceInfo& out) {
 }
 
 Status device_detach(uint32_t id) {
-    return from_dev(dev::detach(id));
+    const dev::Status status = dev::detach(id);
+    if (status == dev::Status::kOk) {
+        storage_changed();
+    }
+    return from_dev(status);
 }
 
 Status device_attach(uint32_t id) {
-    return from_dev(dev::attach(id));
+    const dev::Status status = dev::attach(id);
+    if (status == dev::Status::kOk) {
+        storage_changed();
+    }
+    return from_dev(status);
 }
 
 Status hardware_summary(HardwareSummary& out) {

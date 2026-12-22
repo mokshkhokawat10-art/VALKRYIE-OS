@@ -8,8 +8,11 @@
 //   dev::add_platform(...)         kmain, for each device it set up itself
 //   dev::add_acpi_devices()        processors, APICs, HPET, ACPI fixed hardware
 //   dev::add_pci_functions()       one record per PCI function, under its bridge
-//   dev::add_storage_devices()     the block devices, under their controller
 //   dev::bind_drivers()            the driver table offered every PCI function
+//   dev::sync_storage_devices()    the block devices, under their controller
+//                                  (after the drivers registered their disks
+//                                  and the partitions were scanned; again after
+//                                  each attach or detach)
 //   dev::start_late_thread()       the "devices" thread runs the drivers' start()
 //
 //   dev::count(), dev::info(i, out)      the registry, as copies
@@ -173,9 +176,14 @@ void add_acpi_devices();
 // pci::enumerate().
 void add_pci_functions();
 
-// The block devices of the storage registry (ROADMAP 9.1-9.3): ATA disks under
-// the IDE controller (if PCI has one), partitions under their disk.
-void add_storage_devices();
+// The block devices of the storage registry (ROADMAP 9.1-9.3, 11.7): ATA disks
+// under the IDE controller (if PCI has one), the disks of a PCI driver (VirtIO,
+// AHCI) under its function, partitions under their disk. A device registered
+// since the last call gets its record (or its old one back, by name); the
+// record of one that was unregistered becomes kAbsent. The status line of a
+// registered one shows its counters, and its interrupt is its controller's.
+// Normal kernel code.
+void sync_storage_devices();
 
 // Offers every PCI function the drivers of the driver table that match it, in
 // table order, until one attaches. Interrupts off, at boot. Logs each binding.

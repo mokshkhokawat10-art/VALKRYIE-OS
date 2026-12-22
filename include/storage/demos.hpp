@@ -114,4 +114,24 @@ void start_io_demo();
 // and sched::init().
 void start_fat32_demo();
 
+// The storage driver demonstration (ROADMAP 11, ARCHITECTURE.md §7). With
+// "diskdemo" kmain starts the "disk-demo" process, which works on every
+// VirtIO block and SATA disk the drivers registered:
+//   1. the disks: geometry, DMA and interrupt capability, the record in the
+//      device registry under the PCI function bound to virtio-blk or ahci,
+//      the request queue; what sector 0 says (scratch, error or other disk);
+//   2. on a scratch disk (sector 0 begins "VALKRYIE-SCRATCH v1"; only these
+//      are written): the previous run's record and 1 MiB pattern; 1 MiB written
+//      and read back through the I/O manager with several requests in flight;
+//      completions by interrupt; four threads reading at once past the I/O
+//      manager's lock; a byte range across sectors; the last sector; a flush;
+//      refused requests that never reach the driver; this run's record;
+//   3. FAT32 volumes mounted from VirtIO or SATA disks: the previous run's
+//      file, a file over many clusters written and read back, a copy from one
+//      such volume to another, a sync;
+//   4. an error disk (sector 0 "VALKRYIE-ERROR v1", QEMU failing sector 1000):
+//      the failure reported as a device error, the device still in service.
+// The last line counts the checks. After the boot-time mounts and sched::init().
+void start_disk_demo();
+
 }  // namespace valk::storage

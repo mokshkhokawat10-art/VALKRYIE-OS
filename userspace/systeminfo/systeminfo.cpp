@@ -203,8 +203,11 @@ void draw_storage(Column& c) {
             break;
         }
         const uint64_t bytes = device.m_sector_count * device.m_sector_size;
-        value.format("%-6s %5u MiB  %s", view_of(device.m_name, sizeof(device.m_name)),
-                     bytes >> 20, view_of(device.m_kind, sizeof(device.m_kind)));
+        // ROADMAP 11: the VirtIO and SATA disks (and their partitions) by DMA.
+        value.format("%-8s %5u MiB  %s%s", view_of(device.m_name, sizeof(device.m_name)),
+                     bytes >> 20, view_of(device.m_kind, sizeof(device.m_kind)),
+                     device.m_dma ? lib::StringView{device.m_interrupts ? ", DMA + IRQ" : ", DMA"}
+                                  : lib::StringView{});
         c.line(value.view());
     }
     for (size_t i = 0;; ++i) {

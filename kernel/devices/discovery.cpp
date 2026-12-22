@@ -9,11 +9,13 @@
 #include "acpi/power.hpp"
 #include "acpi/tables.hpp"
 #include "arch/x86/cpu.hpp"
+#include "core/assert.hpp"
 #include "core/log.hpp"
 #include "devices/manager.hpp"
 #include "devices_internal.hpp"
 #include "drivers/block_device.hpp"
 #include "interrupts/apic.hpp"
+#include "interrupts/irq.hpp"
 #include "interrupts/msi.hpp"
 #include "lib/fixed_string.hpp"
 #include "lib/string_view.hpp"
@@ -168,29 +170,81 @@ void add_power(DeviceId parent) {
     });
 }
 
+// The storage record called `name`, or null.
+[[nodiscard]] Record* storage_record(lib::StringView name) {
+    for (size_t i = 0; i < record_count(); ++i) {
+        Record& r = record_at(i);
+        if (r.m_info.m_bus == Bus::kStorage && lib::StringView{r.m_info.m_name} == name) {
+            return &r;
+        }
+    }
+    return nullptr;
+}
+
 // The device a block device hangs from: a partition from its disk (the name
-// before its last 'p'), an ATA disk from the IDE controller.
-[[nodiscard]] DeviceId storage_parent(lib::StringView name, drivers::block::Kind kind,
-                                      DeviceId controller) {
+// before its last 'p'), an ATA disk from the IDE controller, a disk of a PCI
+// driver (VirtIO, AHCI: ROADMAP 11.7) from the function that registered it.
+[[nodiscard]] DeviceId storage_parent(lib::StringView name,
+                                      const drivers::block::BlockDevice& device,
+                                      DeviceId ide_controller) {
+    const drivers::block::Kind kind = device.info().m_kind;
     if (kind == drivers::block::Kind::kPartition) {
         size_t cut = name.size();
         while (cut > 0 && name[cut - 1] != 'p') {
             --cut;
         }
         if (cut > 1) {
-            const lib::StringView disk = name.substr(0, cut - 1);
-            for (size_t i = 0; i < record_count(); ++i) {
-                const DeviceInfo& info = record_at(i).m_info;
-                if (info.m_bus == Bus::kStorage && lib::StringView{info.m_name} == disk) {
-                    return info.m_id;
-                }
+            if (const Record* disk = storage_record(name.substr(0, cut - 1)); disk != nullptr) {
+                return disk->m_info.m_id;
             }
         }
     }
-    if (kind == drivers::block::Kind::kAtaPio && controller != kNoDevice) {
+    if (kind == drivers::block::Kind::kAtaPio && ide_controller != kNoDevice) {
+        return ide_controller;
+    }
+    if (const DeviceId controller = controller_of(&device); controller != kNoDevice) {
         return controller;
     }
     return platform_node();
+}
+
+[[nodiscard]] lib::StringView storage_driver(drivers::block::Kind kind) {
+    switch (kind) {
+    case drivers::block::Kind::kAtaPio:
+        return "ata";
+    case drivers::block::Kind::kPartition:
+        return "partition";
+    case drivers::block::Kind::kRam:
+        return "ramdisk";
+    case drivers::block::Kind::kVirtio:
+        return "virtio-blk";
+    case drivers::block::Kind::kAhci:
+        return "ahci";
+    }
+    return "block";
+}
+
+// Fills `info` for the registered device `entry`, its parent `parent`.
+void describe_storage(const storage::DeviceEntry& entry, DeviceId parent, DeviceInfo& info) {
+    const drivers::block::BlockDevice& device = *entry.m_device;
+    const drivers::block::Kind kind = device.info().m_kind;
+    info.m_bus = Bus::kStorage;
+    info.m_class = drivers::DeviceClass::kStorage;
+    info.m_state = State::kBound;
+    info.m_parent = parent;
+    copy_text(entry.m_name.view(), info.m_name);
+    lib::FixedString<kMaxDescription> description;
+    const uint64_t mib = (device.sector_count() * device.sector_size()) >> 20;
+    if (kind == drivers::block::Kind::kPartition) {
+        description.format("Partition \"%s\", %u MiB", device.info().m_model, mib);
+    } else {
+        description.format("%s \"%s\", %u MiB", drivers::block::kind_name(kind),
+                           device.info().m_model, mib);
+    }
+    copy_text(description.view(), info.m_description);
+    copy_text(storage_driver(kind), info.m_driver);
+    info.m_interrupt_mode = kind == drivers::block::Kind::kAtaPio ? InterruptMode::kPolled
+                                                                  : InterruptMode::kNone;
 }
 
 }  // namespace
@@ -234,53 +288,71 @@ void add_acpi_devices() {
     add_power(node);
 }
 
-void add_storage_devices() {
+void sync_storage_devices() {
+    VALK_ASSERT(!irq::in_interrupt(), "dev: sync_storage_devices() in interrupt context");
     // The IDE controller the ATA disks are on, if PCI has one.
-    DeviceId controller = kNoDevice;
-    for (size_t i = 0; i < record_count() && controller == kNoDevice; ++i) {
+    DeviceId ide = kNoDevice;
+    for (size_t i = 0; i < record_count() && ide == kNoDevice; ++i) {
         const DeviceInfo& info = record_at(i).m_info;
         if (info.m_bus == Bus::kPci && info.m_class_code == 0x01 && info.m_subclass == 0x01) {
-            controller = info.m_id;
+            ide = info.m_id;
         }
     }
+    // Records whose device was unregistered (a detached controller's disks and
+    // their partitions): absent. Records are never removed.
+    for (size_t i = 0; i < record_count(); ++i) {
+        Record& r = record_at(i);
+        if (r.m_info.m_bus != Bus::kStorage || r.m_storage == 0) {
+            continue;
+        }
+        storage::DeviceEntry entry;
+        if (storage::lookup(r.m_storage, entry) != storage::Status::kOk) {
+            const arch::InterruptGuard guard;
+            r.m_storage = 0;
+            r.m_interrupt_of = kNoDevice;
+            r.m_info.m_state = State::kAbsent;
+            r.m_info.m_interrupt_mode = InterruptMode::kNone;
+            r.m_info.m_interrupts = 0;
+            copy_text("unregistered: its controller's driver let it go", r.m_info.m_status);
+        }
+    }
+    // Every registered device: its record, made or brought back (a disk
+    // registered again after an attach keeps its name).
     for (size_t i = 0; i < storage::device_count(); ++i) {
         storage::DeviceEntry entry;
         if (!storage::device_at(i, entry) || entry.m_device == nullptr) {
             continue;
         }
-        const drivers::block::BlockDevice& device = *entry.m_device;
-        const drivers::block::Kind kind = device.info().m_kind;
+        Record* existing = storage_record(entry.m_name.view());
+        if (existing != nullptr && existing->m_storage == entry.m_id) {
+            continue;  // up to date
+        }
         DeviceInfo info;
-        info.m_bus = Bus::kStorage;
-        info.m_class = drivers::DeviceClass::kStorage;
-        info.m_state = State::kBound;
-        info.m_parent = storage_parent(entry.m_name.view(), kind, controller);
-        copy_text(entry.m_name.view(), info.m_name);
-        lib::FixedString<kMaxDescription> description;
-        const uint64_t mib = (device.sector_count() * device.sector_size()) >> 20;
-        if (kind == drivers::block::Kind::kPartition) {
-            description.format("Partition \"%s\", %u MiB", device.info().m_model, mib);
-        } else {
-            description.format("%s \"%s\", %u MiB", drivers::block::kind_name(kind),
-                               device.info().m_model, mib);
+        const DeviceId parent = storage_parent(entry.m_name.view(), *entry.m_device, ide);
+        describe_storage(entry, parent, info);
+        // A disk of a PCI driver is served by its controller's interrupt; a
+        // partition by its disk's.
+        DeviceId interrupt_of = kNoDevice;
+        if (const Record* p = record(parent); p != nullptr) {
+            interrupt_of = p->m_pci >= 0 ? parent : p->m_interrupt_of;
         }
-        copy_text(description.view(), info.m_description);
-        copy_text(kind == drivers::block::Kind::kAtaPio      ? lib::StringView{"ata"}
-                  : kind == drivers::block::Kind::kPartition ? lib::StringView{"partition"}
-                  : kind == drivers::block::Kind::kRam       ? lib::StringView{"ramdisk"}
-                                                             : lib::StringView{"block"},
-                  info.m_driver);
-        lib::FixedString<kMaxStatusText> status;
-        status.format("storage device %u: %u sectors of %u bytes%s", entry.m_id,
-                      device.sector_count(), device.sector_size(),
-                      device.read_only() ? ", read-only" : "");
-        copy_text(status.view(), info.m_status);
-        if (kind == drivers::block::Kind::kAtaPio) {
-            info.m_interrupt_mode = InterruptMode::kPolled;
+        if (existing != nullptr) {
+            const arch::InterruptGuard guard;
+            info.m_id = existing->m_info.m_id;
+            existing->m_info = info;
+            existing->m_storage = entry.m_id;
+            existing->m_interrupt_of = interrupt_of;
+            continue;
         }
-        if (add_record(info) == kNoDevice) {
+        const DeviceId id = add_record(info);
+        if (id == kNoDevice) {
             log::warn("dev: registry full; block device %s not recorded", entry.m_name.view());
+            continue;
         }
+        Record* const r = record(id);
+        const arch::InterruptGuard guard;
+        r->m_storage = entry.m_id;
+        r->m_interrupt_of = interrupt_of;
     }
 }
 

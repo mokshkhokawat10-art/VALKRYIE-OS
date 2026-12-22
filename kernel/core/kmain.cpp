@@ -387,17 +387,26 @@ void register_platform_devices(bool serial_ok, bool keyboard_ok, bool on_framebu
 }
 
 // The central device registry (ROADMAP 10.7, 10.8): the ACPI-described
-// devices, the PCI functions, the legacy devices and the block devices, then
-// the driver table offered every PCI function. Interrupts are still off: a
-// driver that needs them for its self-test does it in start(), later.
+// devices, the PCI functions and the legacy devices, then the driver table
+// offered every PCI function. Interrupts are still off: a driver that needs them
+// for its self-test does it in start(), later. The storage drivers (VirtIO
+// block, AHCI: ROADMAP 11) register their disks while they attach, with polled
+// I/O; their partitions are scanned and their FAT32 volumes mounted here, as the
+// ATA disks' were before (ROADMAP 11.10), and then every block device gets its
+// record, under its controller.
 void start_device_registry(bool serial_ok, bool keyboard_ok, bool on_framebuffer) {
     using namespace valk;
     dev::init();
     dev::add_acpi_devices();
     dev::add_pci_functions();
     register_platform_devices(serial_ok, keyboard_ok, on_framebuffer);
-    dev::add_storage_devices();
     dev::bind_drivers();
+    const size_t disks = storage::scan_all();
+    if (disks != 0) {
+        log::info("partitions: %u more disks scanned (PCI storage drivers)", disks);
+        static_cast<void>(fs::mount_all());
+    }
+    dev::sync_storage_devices();
     const dev::Stats s = dev::stats();
     log::info("dev: %u devices: %u bound, %u without a driver, %u refused; %u drivers",
               s.m_devices, s.m_bound, s.m_no_driver, s.m_failed, s.m_drivers);
@@ -580,6 +589,10 @@ void start_storage_demo() {
     }
     if (command_line_has("fatdemo")) {
         valk::storage::start_fat32_demo();
+    }
+    // ROADMAP 11: the VirtIO block and AHCI drivers.
+    if (command_line_has("diskdemo")) {
+        valk::storage::start_disk_demo();
     }
 }
 

@@ -6,8 +6,10 @@
 > longer-term **target** design. Sections 4–11 describe the x86_64 kernel that
 > exists after the migration in §12. As of 2026-12-19 they describe **VALKRYIE OS
 > 0.2.0**, the code through ROADMAP 9.8 (release build: [RELEASE.md](RELEASE.md)),
-> and as of 2026-12-21 also Phase 10, hardware discovery and device management
-> (ROADMAP 10.1–10.10: §5, §7, §9, §10), which is not in a release yet.
+> as of 2026-12-21 also Phase 10, hardware discovery and device management
+> (ROADMAP 10.1–10.10: §5, §7, §9, §10), and as of 2026-12-22 Phase 11, the
+> storage drivers (ROADMAP 11.1–11.10: §4, §7, §8), neither of which is in a
+> release yet.
 
 ## Key decisions
 
@@ -20,6 +22,7 @@
 | Firmware | BIOS (SeaBIOS in QEMU) first; UEFI (OVMF in QEMU) through GRUB x86_64-efi since ROADMAP 7.6, same kernel entry (§3) | VGA text mode is available for early output on BIOS; UEFI needs the framebuffer |
 | Interrupt controller | 8259 PIC remapped to vectors 32–47, plus the 8254 PIT. Since ROADMAP 10.4 the local APIC is on in virtual-wire mode for MSI and MSI-X; the I/O APICs are described (MADT), not used | Minimal and well documented. Moving the lines to the I/O APIC would change every driver's interrupt path; MSI needs only the local APIC |
 | Device discovery | Since Phase 10: ACPI tables (RSDP from Multiboot2), PCI enumeration (mechanism #1, or ECAM from the MCFG), one device registry for every bus, drivers bound by match tables | No AML interpreter: the fixed hardware and the tables' static data only (§7) |
+| Storage controllers | Since Phase 11: VirtIO block (modern PCI transport, split virtqueue) and AHCI (SATA disks, no NCQ) beside the ATA PIO driver; DMA only into driver-owned bounce buffers below 4 GiB; requests queued asynchronously, completed by MSI-X, MSI or INTx, polled at boot; device memory above 4 GiB mapped uncached | A device that finishes late can never write into a caller's freed memory; one request engine serves both drivers (§7) |
 | Output | Serial COM1 → VGA text → linear framebuffer | Serial is always available and can be scripted for automated tests |
 | C++ runtime | No exceptions, RTTI, global constructors, thread-safe statics or libstdc++. libgcc only in its no-red-zone build (§12) | No hosted runtime exists in the kernel. The linker script rejects global constructors |
 | Testing | Host unit tests for pure logic, plus headless QEMU boot tests (serial markers + `isa-debug-exit`) | Results can be reproduced without a display |
@@ -76,7 +79,7 @@ is `panic()` and `VALK_ASSERT` (§2): every layer may use them.
 | `kernel/console/` | Text console and its screen backends: VGA text (2.2), framebuffer (3.3) (§7) |
 | `kernel/boot/` | Boot information: the Multiboot2 parser's kernel side (2.3, §3). The parser itself and the protocol constants are in `include/boot/` |
 | `kernel/terminal/` | The terminal, the kernel's line discipline: prompt, line editing and history on the console (3.5, 5.2, 5.4, §7). The line editor and the history are in `include/terminal/` |
-| `kernel/memory/` | PMM (4.1), VMM/paging (4.5), kernel heap (4.6), kernel image ranges, thread stacks (5.7), address spaces (8.2), checked copies to and from user memory (8.5A) (§4, §9) |
+| `kernel/memory/` | PMM (4.1), VMM/paging (4.5), kernel heap (4.6), kernel image ranges, thread stacks (5.7), address spaces (8.2), checked copies to and from user memory (8.5A) (§4, §9); device memory above 4 GiB, mapped uncached (`mmio.cpp`, 11.1, §4) |
 | `kernel/time/` | The system tick on the PIT: ticks, uptime, `sleep_ms`, the scheduler's tick hook (4.2, §7) |
 | `kernel/interrupts/` | IDT, ISR stubs (NASM), exception handlers, PIC, IRQ dispatch; routing of ring-3 faults and `int 0x80` (8.4); the `SYSCALL` entry stub (NASM) and its MSR setup (8.5A); the local APIC and the I/O APIC probe (`apic.cpp`), MSI vectors (`msi.cpp`), shared IRQ lines (`irq.cpp`) (10.4, §5) |
 | `kernel/process/` | The process manager and its process control blocks (8.1), kernel threads, the round-robin scheduler, the context switch (NASM) (5.7, §6); ring 3: user context, fault handler, flat-program loader (8.4, §9), the table of applications embedded in the kernel image (8.5B, §9) |
@@ -86,8 +89,8 @@ is `panic()` and `VALK_ASSERT` (§2): every layer may use them.
 | `kernel/services/` | The system service API's kernel side (5.1, §9): console, system, file and thread services; since 9.4 the file services also mount, unmount, remove and truncate, since 9.5 rename, report metadata, set attributes and sync; since 9.6 the open files of each process, `open_files.cpp` (§8) |
 | `kernel/acpi/` | ACPI (10.5, 10.6, §7): table discovery and parsing (`acpi.cpp`), the fixed hardware: ACPI mode, S5, the reset register, the PM timer, the SCI and the power button (`power.cpp`); the parsers' compile-time checks (`acpi_checks.cpp`). The constexpr parsers are `include/acpi/tables.hpp` and `aml.hpp` |
 | `kernel/pci/` | PCI (10.1–10.4, §7): configuration access, mechanism #1 or ECAM (`config.cpp`), the enumeration and the table of functions (`enumerate.cpp`), MSI-X, MSI and shared INTx (`interrupts.cpp`), compile-time checks (`pci_checks.cpp`). The format and the names are `include/pci/config.hpp` and `ids.hpp` |
-| `kernel/devices/` | The device registry and the driver framework's kernel side (10.7, 10.8, §7): the records (`registry.cpp`), PCI binding, the PciDevice given to drivers, attach and detach (`pci_devices.cpp`), the ACPI-described and block devices (`discovery.cpp`), the system drivers and the driver table (`system_drivers.cpp`) |
-| `drivers/` | One subdirectory or file pair per device. `drivers/block/` (9.1, §7): the block device interface's common checks, the RAM disk and the request checks' `static_assert`s; the partition device, a window of a parent device (9.3). `drivers/ata/` (9.2, §7): the ATA/IDE PIO driver and the `static_assert`s on its constexpr protocol helpers (`include/drivers/ata_identify.hpp`). `drivers/edu/` (10.7, §7): the QEMU edu device's driver, on the driver framework (`include/drivers/driver.hpp`) |
+| `kernel/devices/` | The device registry and the driver framework's kernel side (10.7, 10.8, §7): the records (`registry.cpp`), PCI binding, the PciDevice given to drivers (since 11: BARs above 4 GiB, waits for completions, disks), attach and detach (`pci_devices.cpp`), the ACPI-described and block devices (`discovery.cpp`), the system drivers and the driver table (`system_drivers.cpp`) |
+| `drivers/` | One subdirectory or file pair per device. `drivers/block/` (9.1, §7): the block device interface's common checks, the RAM disk and the request checks' `static_assert`s; the partition device, a window of a parent device (9.3); the asynchronous request engine of the DMA drivers (`request_queue.cpp`, 11.6). `drivers/ata/` (9.2, §7): the ATA/IDE PIO driver and the `static_assert`s on its constexpr protocol helpers (`include/drivers/ata_identify.hpp`). `drivers/edu/` (10.7, §7): the QEMU edu device's driver, on the driver framework (`include/drivers/driver.hpp`). `drivers/virtio/` (11.2–11.5, §7): the VirtIO PCI transport, the split virtqueue, the block driver and the protocol's `static_assert`s (`include/drivers/virtio/`). `drivers/ahci/` (11.8–11.9, §7): the AHCI driver and its `static_assert`s (`include/drivers/ahci.hpp`) |
 | `filesystem/` | VFS, ramfs, initrd unpacking (5.5, §8); volumes, the file systems' view of a block device (9.1, §8); mount points and the VFS lock in `vfs.cpp`, the mount layer `mounts.cpp` and the FAT32 driver `filesystem/fat32/` with its format checks (9.4, §8); the sector cache `sector_cache.cpp`, mount policies, rename and metadata (9.5, §8). The path logic, the USTAR reader, the FAT32 on-disk format and the access rules (`access.hpp`) are constexpr headers in `include/fs/` |
 | `gui/` | Surfaces and drawing primitives, icons, font (8×16, 3.3), display (double buffering), window manager, terminal window, desktop (Day 6, §10) |
 | `userspace/` | Shell (`userspace/shell/`, 5.2–5.5) and the graphical applications `userspace/monitor/` and `userspace/about/` (6.7). May only include `include/sys/` (the service API) and the header-only `include/lib/`. `userspace/ring3/`: ring-3 programs in NASM that use only the system calls, the system-call demonstration (8.5A, §9); the kernel embeds them as data. `userspace/lib/` and `userspace/apps/` (8.5B, §9): the ring-3 user-space library and the C++ applications built on it, compiled and linked apart from the kernel (never in its sources), which embeds the applications' flat binaries. `userspace/programs/` (8.6, §9): standalone ELF64 programs on the same library, linked by `linker/user_elf.ld` and stored in the initrd's `/bin`, never in the kernel image |
@@ -514,7 +517,24 @@ set = used, next-fit from a hint); `pmm` only supplies its storage and the polic
 | `0xFFFF800000000000` + phys | Direct map: physical 0–4 GiB, 2 MiB pages, RW, NX (page tables, the PMM bitmap, boot info, VGA, the framebuffer, MMIO through `phys_to_virt()`) | Boot tables since ROADMAP 3.2; the VMM's since 4.5 |
 | `0xFFFFC00000000000`–`+256 MiB` | Kernel heap, grown on demand | ROADMAP 4.6 |
 | `0xFFFFD00000000000`–`+2 MiB` | Thread stacks: 64 slots of 32 KiB, each a 16 KiB unmapped guard below a 16 KiB stack mapped RW/NX on `spawn` and freed when the thread is reaped (`mm::stacks`) | ROADMAP 5.7 |
+| `0xFFFFE00000000000`–`+1 GiB` | Device memory above 4 GiB, which the direct map does not reach: mapped on demand in 4 KiB pages, RW, NX, PCD+PWT (uncacheable with the reset PAT), never unmapped (`mm::map_mmio()`) | ROADMAP 11.1 |
 | `0xFFFFFFFF80000000` + phys (kernel image at +1 MiB) | Kernel image in 4 KiB pages: `.text` R-X, `.rodata` R--, `.data/.bss` RW-; the kernel stack's guard page unmapped | Migration; per-section permissions since 4.5 |
+
+**Device memory (ROADMAP 11.1).** PCI memory BARs (`PciDevice::map_bar()`) and
+MSI-X tables are mapped through `mm::map_mmio(base, size, out)`
+(`include/memory/mmio.hpp`, `kernel/memory/mmio.cpp`):
+- Below 4 GiB the direct map already covers the range and is returned as it is.
+  Its pages are write-back, but the firmware's MTRRs make the PCI hole uncacheable,
+  and that takes precedence. No second mapping is made: one frame mapped twice with
+  different memory types is what the Intel SDM (vol. 3, 11.12.4) says to avoid.
+- Above 4 GiB (a 64-bit BAR the firmware placed high: OVMF puts the virtio BARs at
+  `0xC000000000` on Q35) the range is mapped into the `kMmioBase` region in 4 KiB
+  pages, RW, NX, with PCD and PWT, which the reset PAT makes uncacheable whatever
+  the MTRRs say. Prefetchable BARs get the same type (no write-combining).
+- The region's page tables are in the kernel half, which every address space
+  shares. Ranges are never unmapped; one asked for again, or a part of it, gets
+  the same address. 32 ranges and 1 GiB of virtual space; beyond that
+  `map_mmio()` refuses, and so does `map_bar()` (`kNoResources`, logged).
 
 **VMM (ROADMAP 4.5).** `valk::vmm` (`include/memory/vmm.hpp`) owns 4-level page
 tables built from PMM frames and edited through the direct map; the entry bits and
@@ -1487,7 +1507,8 @@ flowchart TB
     REG["storage registry: ids, names, open/close"] --> BD
     BD["drivers::block::BlockDevice: checked init/read/write/flush"] --> RAM["RamDisk"] & ATA["AtaDevice: ATA/IDE PIO (9.2)"] & PDEV["Partition (9.3): a window of its parent"]
     PDEV -- "the parent's checked read/write" --> BD
-    BD -. "to come" .-> AHCI["AHCI/SATA"] & VIO["VirtIO block"]
+    BD --> VIO["VirtIO block disk (11.5)"] & AHCI["SATA disk behind AHCI (11.9)"]
+    VIO & AHCI --> RQ["RequestQueue (11.6): DMA slots, interrupts"]
 ```
 
 The block layer spans three layers, each depending only on the one below:
@@ -1502,8 +1523,8 @@ I/O path.
   64-bit LBA. `Geometry`: a sector size that is a power of two from 512 to 4096
   bytes (ATA and VirtIO use 512, 4Kn disks 4096), and 1 to 2^48 sectors (LBA48's
   limit, so a byte offset stays below 2^60). `Info` adds the `Kind` (`kRam`,
-  `kAtaPio`, `kAhci`, `kVirtio`: the families the interface is designed for; the
-  RAM disk (9.1) and ATA PIO (9.2) have drivers), a static model string, and `Capabilities`, a bit
+  `kAtaPio`, `kPartition`, `kVirtio`, `kAhci`; the last two have drivers since
+  Phase 11), a static model string, and `Capabilities`, a bit
   set: read, write (without it the device is read-only), flush (a write cache),
   removable, DMA, interrupt-driven. Byte counts are shifts by the sector size's
   log2 (`sector_shift()`), never divisions.
@@ -1539,7 +1560,8 @@ I/O path.
   without `open()`). `init()` refuses a geometry the checks cannot work with
   even when a backend reports it (`kBadGeometry`).
 - **Registry** (`kernel/storage/registry.cpp`). A fixed table of
-  `kMaxDevices` = 16 slots (8 before 9.3, which made partitions devices),
+  `kMaxDevices` = 32 slots (8 before 9.3, which made partitions devices; 16
+  before 11.10, which added the VirtIO and SATA disks),
   guarded with interrupts off (§2). `register_device()`
   reserves a slot (refusing a device object that is registered, or being
   registered, with `kAlreadyRegistered`, or `kFull`), runs the device's `init()`
@@ -1576,7 +1598,9 @@ I/O path.
   with interrupts off (since 9.2). Whether a device takes requests from several
   threads at once is its backend's business: the ATA driver serializes each
   channel with a sleeping lock (below); the RAM disk only copies memory, so
-  overlapping writes from two threads are for their callers to order.
+  overlapping writes from two threads are for their callers to order; the DMA
+  backends of Phase 11 keep several requests in flight, from one call or from
+  several threads, and sleep until their interrupts ("Request engine", below).
 - **Demonstration** (`kernel/storage/demos.cpp`, ROADMAP 9.1). With `blkdemo`
   (GRUB entry "VALKRYIE OS (block device demo)") kmain starts the `blk-demo`
   process, which exercises all of the above through the public interfaces
@@ -1584,32 +1608,30 @@ I/O path.
   heap block comes back. Without `blkdemo` there are no RAM disks; ATA disks come
   from the probe at boot (below).
 
-**Drivers to come** plug in without changing the interface or the registry: a
-driver implements the hooks for each device it finds and calls
-`register_device()`.
+**Drivers since Phase 11** plugged in without changing the interface's checks or
+the registry: a driver implements the hooks for each disk it finds and registers
+it (through `PciDevice::add_disk()`, "Storage drivers in the registries" below).
 
-- **AHCI/SATA** (kind `kAhci`) and **VirtIO block** (kind `kVirtio`) need PCI
-  enumeration first (not yet). Core maps their registers through
-  `phys_to_virt()` and hands them over, as for the framebuffer; each port or
-  queue becomes one device.
-- **DMA** (`kCapabilityDma`). A caller's buffer is only virtually contiguous.
-  A DMA backend allocates, in `do_init()`, a physically contiguous bounce
-  buffer of `kMaxRequestSectors` sectors from the PMM (`pmm::alloc_frames()`,
-  below 4 GiB), and copies through it, so its I/O path still allocates
-  nothing; direct DMA into the caller's pages can come later as an
-  optimization.
+- **VirtIO block** (kind `kVirtio`, `vblk0`…) and **SATA disks behind AHCI**
+  (kind `kAhci`, `sata0`…) come from PCI drivers (below). Their registers come
+  from `PciDevice::map_bar()`; each VirtIO device, and each AHCI port with a
+  disk, becomes one block device.
+- **DMA** (`kCapabilityDma`). A caller's buffer is only virtually contiguous, and
+  the caller may free it after a timeout. So the device is only ever given
+  bounce buffers that its driver allocated at attach (physically contiguous,
+  below 4 GiB, 16 KiB per request slot), and data is copied in before a write
+  and out after a read. The I/O path allocates nothing.
 - **Interrupt-driven completion** (`kCapabilityInterrupts`). The calling thread
-  sleeps on a wait queue until the device's IRQ completes the request; the
-  handler only records the completion and wakes it (no heap, no blocking in
-  interrupt context). The interface stays synchronous. The ATA driver's
-  per-channel sleeping lock (below) already serializes its commands; an
-  interrupt-driven ATA driver would keep it and sleep on IRQ 14/15 instead of
-  polling.
-- **Several devices and partitions.** The registry holds 16 devices of any
+  sleeps until the device's interrupt completes its request; the handler only
+  records completions and wakes the waiters (no heap, no blocking in interrupt
+  context). The interface stays synchronous. The ATA driver is still polled.
+- **Several devices and partitions.** The registry holds 32 devices of any
   kinds. Since 9.3 MBR primary partitions are block devices that forward to a
-  range of a parent device with an LBA offset, registered as `ata0p1`…, so
-  file systems see them like any device (below, "Storage I/O manager and
-  partitions"). GPT is recognized, not parsed.
+  range of a parent device with an LBA offset, registered as `ata0p1`… (and
+  `vblk0p1`…, `sata0p1`… since 11.10), so file systems see them like any device
+  (below, "Storage I/O manager and partitions"). A partition reports its disk's
+  DMA and interrupt capabilities and its request queue. GPT is recognized, not
+  parsed.
 
 ### ATA/IDE PIO (ROADMAP 9.2)
 
@@ -1848,12 +1870,14 @@ context.
     itself `kBusy` while a partition is open.
   - Scanning a disk again first removes its partitions.
   - Partitions are never scanned (`kInvalidArgument`), so there is no nesting.
-  - Limits: 8 remembered scans (`kMaxScannedDisks`) and 8 partition devices
-    (`kMaxPartitionDevices`).
+  - Limits: 16 remembered scans (`kMaxScannedDisks`) and 16 partition devices
+    (`kMaxPartitionDevices`); 8 each before 11.10.
   - kmain calls `scan_all()` at boot step 11, after the ATA probe, and logs
-    each disk's table. A disk registered later (a RAM disk) is scanned only
-    when its owner calls `scan()`. Nothing rescans an ATA disk after boot,
-    and there is no hot plug.
+    each disk's table. Since 11.10 it calls it again after the PCI drivers have
+    attached (the VirtIO and SATA disks), and so does a successful `devctl
+    attach`; `scan_all()` skips the disks it has scanned. A RAM disk is scanned
+    only when its owner calls `scan()`. Nothing rescans a disk otherwise, and
+    there is no hot plug.
 - **Partition device** (`drivers::block::Partition`).
   - Its geometry is the window: `count` sectors from `start` of the parent,
     with the parent's sector size. The block layer therefore refuses a request
@@ -1976,18 +2000,23 @@ flowchart TB
     STO["storage registry: disks, partitions"] --> REG
     REG["dev:: registry: one record per device,<br/>a tree (root, platform, acpi, pci)"] --> BIND["bind_drivers: each PCI function<br/>offered to the driver table"]
     BIND --> DRV["Driver::attach(PciDevice&)<br/>interrupts off"] --> LATE["devices thread: Driver::start()"]
+    DRV -- "add_disk() (Phase 11)" --> STO
     MGMT["devctl, Device Manager:<br/>detach / attach"] --> REG
 ```
 
 - **The contract** (`include/drivers/driver.hpp`, `valk::drivers`). A driver is a
   static object with a name, the `DeviceClass` it serves and a match table
   (vendor, device, class, subclass, programming interface, each or `kAny`). It
-  gets a `PciDevice`: configuration space, `map_bar()` (a memory BAR as an
-  `arch::MmioWindow` on the direct map, an I/O BAR as a port base; decoding
-  turned on), `set_bus_master()`, `request_interrupt()` (MSI-X, MSI or INTx from
-  `best` down, §5) and `release_interrupt()`, `allocate_dma()` (whole pages,
-  physically contiguous, below 4 GiB, zeroed; at most four buffers) and
-  `free_dma()`, `sleep_ms()`, and `set_status()` (the line the registry shows).
+  gets a `PciDevice`: configuration space and the capability list (since 11.2),
+  `map_bar()` (a memory BAR as an `arch::MmioWindow` through `mm::map_mmio()`:
+  the direct map below 4 GiB, an uncached mapping above, §4; an I/O BAR as a port
+  base; decoding turned on), `set_bus_master()`, `request_interrupt()` (MSI-X,
+  MSI or INTx from `best` down, §5) and `release_interrupt()`, `allocate_dma()`
+  (whole pages, physically contiguous, below 4 GiB, zeroed; at most 16 buffers,
+  four before 11.8) and `free_dma()`, `sleep_ms()`, `wait_until()` and
+  `wake_waiters()` (waiting for the device, 11.6), `add_disk()` and
+  `remove_disks()` (11.7), `set_status()` (the line the registry shows) and
+  `log_line()` (a kernel log line about the device).
   A driver depends on this header and the HAL only: the manager implements the
   interface, so dependencies still point down (§1). `attach()` runs at boot with
   interrupts off; `start()`, optional, later in the `devices` thread with
@@ -1997,7 +2026,9 @@ flowchart TB
 - **MMIO** (`include/arch/x86/mmio.hpp`): `MmioWindow` holds a mapped register
   block and its size; each access is one volatile load or store of its width,
   checked to lie inside and be aligned (a wrong offset is a driver bug and
-  panics).
+  panics). `subwindow()` (11.2) cuts a structure out of a BAR (a VirtIO
+  capability's region, an AHCI port's registers), or returns an invalid window
+  if it does not lie inside.
 - **The drivers.** `drivers/edu/` drives QEMU's edu device: BAR0's identification
   and liveness registers at `attach()`, an MSI (else INTx), a DMA page; `start()`
   raises an interrupt itself, runs the factorial unit with its completion
@@ -2010,14 +2041,16 @@ flowchart TB
   function's base against the FADT's), `ata` (an IDE controller in compatibility
   mode, the ATA PIO driver's disks; native-PCI mode is refused) and
   `framebuffer` (a display controller whose BAR holds the boot framebuffer, or
-  VGA text). None can detach. Order: specific drivers before class drivers.
-- **Future drivers** (AHCI, USB, audio, network) plug in the same way: a match
-  table by class code (`01:06:01`, `0C:03:xx`, `04:03`, `02:00`), MSI or MSI-X,
-  BAR windows for their registers, DMA buffers for their command lists and
+  VGA text). None can detach. Since Phase 11 the storage drivers `virtio-blk`
+  and `ahci` (below) join them. Order: edu, virtio-blk (by vendor and device),
+  acpi, ahci (by class `01:06:01`), host-bridge, isa-bridge, pci-bridge, ata,
+  framebuffer: specific drivers before class drivers.
+- **Future drivers** (USB, audio, network) plug in the same way, as the storage
+  drivers did: a match table by class code (`0C:03:xx`, `04:03`, `02:00`), MSI or
+  MSI-X, BAR windows for their registers, DMA buffers for their command lists and
   rings, `start()` for what waits on the device; each then registers with its
-  subsystem (an AHCI port as a `block::BlockDevice` with the storage registry,
-  as the ATA driver does). Until then the registry says which is missing ("no
-  AHCI driver yet", "no USB host controller driver yet").
+  subsystem. Until then the registry says which is missing ("no network driver
+  yet", "no USB host controller driver yet").
 - **The registry** (`include/devices/manager.hpp`, `kernel/devices/`, `valk::dev`).
   Up to 96 records, ids stable from boot (1 is the root), never removed: a device
   changes state (`bound`, `no driver`, `unsupported`, `failed`, `detached`, `not
@@ -2033,6 +2066,163 @@ flowchart TB
   driver's `start()`. PCI functions only, from normal threads (they may sleep).
   The shell (`devctl`) and the Device Manager (§10) use them through
   `sys::device_detach()`/`device_attach()`; ring 3 cannot.
+
+### Request engine (ROADMAP 11.6)
+
+```mermaid
+flowchart LR
+    CALL["BlockDevice::read/write<br/>(storage::io, FAT32)"] --> RQ["RequestQueue::transfer:<br/>chunks of 16 KiB"]
+    RQ -- "reserve a slot, copy in (write)" --> ISSUE["QueueBackend::issue:<br/>descriptors + notify, or<br/>command header + PxCI"]
+    ISSUE --> DEV["device: DMA into<br/>the slot's bounce buffer"]
+    DEV -- "MSI-X / MSI / INTx" --> IRQ["interrupt handler:<br/>reap(), complete(slot), wake"]
+    IRQ --> WAIT["the caller in PciDevice::wait_until()<br/>(polled at boot)"]
+    WAIT -- "copy out (read), release" --> CALL
+    WAIT -- "timeout" --> REC["QueueBackend::recover:<br/>reset / COMRESET; slots in<br/>flight fail with kTimeout"]
+```
+
+`drivers::block::RequestQueue` (`include/drivers/request_queue.hpp`,
+`drivers/block/request_queue.cpp`) is the part the VirtIO block and AHCI drivers
+share. The block layer above stays synchronous; this is how a DMA backend serves it.
+- **Slots.** A device has 1 to 8 slots (`kMaxSlots`). Each owns a 16 KiB bounce
+  buffer, part of one DMA pool the driver allocated at attach. A slot is free,
+  reserved (its caller fills it), in flight (the device has it) or done (its
+  result waits for the caller). The table changes with interrupts off (one CPU).
+- **A transfer.** A call is cut into chunks of at most a slot's buffer; the call
+  reserves as many slots as are free, starts them all, then waits for the oldest,
+  so a long transfer keeps several requests in flight and other threads' calls
+  get slots of their own. Data is copied into the bounce buffer before a write
+  and out of it after a successful read. The first failure ends the call; chunks
+  not yet started are not started.
+- **Waiting** (`PciDevice::wait_until(done, context, timeout)`, kernel/devices).
+  In a thread with interrupts on, the caller sleeps on the device's wait queue
+  and the interrupt handler's `wake_waiters()` ends the sleep; it also looks
+  again every 100 ms (10 ms without an interrupt), so a lost interrupt costs time,
+  not the request. A `TerminationHold` keeps the thread alive until its request
+  is through, even if its process is ended meanwhile. At boot (attach, the
+  partition scan, the mounts), with interrupts off, it polls the condition, which
+  may reap the device itself, and measures time on the PIT's counter.
+- **Completions.** The backend's `reap()` reports each finished slot with
+  `complete(slot, status)`; a completion for a slot not in flight, or during a
+  recovery, is counted (`m_bogus`) and ignored. The counters
+  (`block::QueueStats`: submitted, completed, by interrupt or by polling, failed,
+  timeouts, recoveries, most in flight) reach the shell through
+  `sys::queue_info()` (`diskinfo`).
+- **Timeouts and errors.** A slot not back within the driver's timeout (8 s; a
+  flush 30 s), or an error after which the device has stopped (an AHCI task-file
+  error: `request_recovery()`), makes the waiting thread run the backend's
+  `recover(reason)`: it stops the device so that it touches no slot's memory any
+  more, and starts it again. One thread recovers; the others wait for it. Then
+  every slot still in flight fails with the reason (`kTimeout`, `kIoError`). If
+  recovery fails the queue goes offline and every later call answers `kOffline`.
+- **Why bounce buffers.** After a timeout the caller's buffer may be freed while
+  the device could still finish the request. A device only ever writes into
+  memory its driver owns for as long as the driver exists, so a late completion
+  cannot corrupt anything. The cost is one copy per transfer.
+- **Under QEMU** a VirtIO reset does not return until the requests in flight have
+  finished (QEMU's virtio-blk drains them): with a 30 s backend latency the
+  reset took 24.8 s (ROADMAP, Phase 11). A backend that never finishes would hold
+  the CPU in that register write; the driver cannot bound it.
+
+### VirtIO block (ROADMAP 11.2–11.5)
+
+`drivers/virtio/` and `include/drivers/virtio/`, after the VIRTIO 1.x
+specification; the driver is `virtio-blk`, matching `1AF4:1001` (transitional)
+and `1AF4:1042` (modern).
+- **Transport** (`pci_transport.cpp`, 11.2). The modern PCI interface only: the
+  vendor-specific capabilities give the common configuration, the notification
+  area (with its offset multiplier), the ISR and the device configuration, each
+  a `subwindow()` of its BAR (wherever the firmware put it: above 4 GiB on Q35 with
+  OVMF). A device without the common configuration is legacy-only and refused
+  ("legacy-only device (no VIRTIO 1.0)"). A reset writes 0 to `device_status` and
+  waits for it to read 0 (1 s).
+- **Features** (`virtio.hpp`, 11.3). ACKNOWLEDGE, DRIVER, the 64 offered bits;
+  VERSION_1 required, SEG_MAX, SIZE_MAX, BLK_SIZE, RO and FLUSH wanted;
+  FEATURES_OK written and read back; FAILED on any refusal. The negotiation and
+  the block configuration's layout are constexpr code checked at compile time
+  (`virtio_checks.cpp`).
+- **Virtqueue** (`virtqueue.cpp`, 11.4). One split queue (queue 0), its size the
+  device's maximum up to 128 entries, the rings in one DMA page. A request is a
+  chain of three descriptors: the 16-byte header, the data (one slot's bounce
+  buffer, device-writable for a read) and the status byte. The available ring's
+  index is published with release ordering and a full fence before the
+  notification; the used ring is read with acquire ordering, and every entry must
+  name the head of a chain in flight (others are counted and ignored). A short
+  read (fewer bytes written than asked) is an error.
+- **The disk** (`virtio_blk.cpp`, 11.5). Capacity and block size from the device
+  configuration (512 to 4096-byte sectors), the serial by GET_ID; read, write,
+  flush (if FLUSH was accepted), read-only if RO was. Slots: up to 8, as many as
+  the queue holds three descriptors each. The interrupt: MSI-X entry 0 for the
+  queue (configuration changes raise none), else INTx through the ISR, else the
+  waits poll. `start()` reads sector 0 once interrupts are on and says whether the
+  interrupt brought it back ("IRQ I/O ok").
+- **Recovery.** A reset, then the same negotiation (the accepted features must
+  not change) and queue setup with the same memory. Detach is refused while the
+  disk or a partition is in use; otherwise the disk is unregistered, the device
+  reset, the interrupt and the memory given back. An attach registers it again
+  under the same name.
+
+### AHCI and SATA disks (ROADMAP 11.8, 11.9)
+
+`drivers/ahci/ahci.cpp`, `include/drivers/ahci.hpp` (the register layouts and the
+FIS, checked at compile time in `ahci_checks.cpp`), after Serial ATA AHCI 1.3.1;
+the driver is `ahci`, matching class `01:06:01`.
+- **Controller** (11.8). The ABAR (BAR5); AHCI mode (GHC.AE); the BIOS/OS handoff
+  when the HBA is AHCI 1.2 or later and CAP2 offers it (QEMU's ICH9 reports 1.0);
+  an HBA reset (GHC.HR, 1 s); MSI-X or MSI, else INTx, else polling.
+  Each implemented port is stopped (ST, then FRE, each within 500 ms), spun up if
+  the HBA staggers spin-up, and checked for a link (PxSSTS.DET = 3). A port with a
+  device gets one DMA page: the command list (1 KiB), the received-FIS area and
+  eight command tables of one PRD entry each. The device signature decides: an
+  ATA disk is used; ATAPI, port multipliers and enclosure bridges are logged and
+  left alone (Q35's boot CD is on its built-in AHCI's port 2). Up to 4 controllers
+  and 8 disks each.
+- **Disks** (11.9). IDENTIFY DEVICE through the request engine, parsed by the ATA
+  PIO driver's parser (`drivers/ata_identify.hpp`); LBA and DMA required. Reads
+  and writes are READ/WRITE DMA EXT (LBA48), or READ/WRITE DMA on LBA28-only
+  disks; FLUSH CACHE (EXT). Up to 8 command slots per port (at most the HBA's),
+  non-queued: the HBA runs a port's issued commands one after another, no NCQ.
+  The port interrupts on completions (DHRS, PSS, DSS, SDBS), errors and link
+  changes; `reap()` clears PxIS and the HBA's bit first, then completes every slot
+  whose PxCI bit cleared.
+- **Errors** (AHCI 6.2.2). A task-file error, a host bus or interface error stops
+  the port's command list. QEMU's HBA clears the failing command's PxCI bit as
+  well, so every command found finished in that pass fails with `kIoError` (an
+  error may be reported for a command that worked, never success for one that
+  failed). The waiting thread recovers the port: ST off, errors cleared, a
+  COMRESET if the device stays busy, ST on. A timeout recovers it the same way,
+  always with a COMRESET. A port whose link does not come back goes offline; a
+  link lost while running does the same.
+- **Detach** is refused while a disk or partition is in use; otherwise the disks
+  are unregistered, every port stopped and its memory given back.
+
+### Storage drivers in the registries (ROADMAP 11.7, 11.10)
+
+- **Registration.** A driver registers each disk with `PciDevice::add_disk()`,
+  which calls the storage registry (the disk's `init()` runs then) and remembers
+  the disk: named after its kind (`vblk0`, `sata0`), or under its earlier name
+  when the driver registers it again after a detach. `remove_disks()` unregisters
+  them with their partitions, all or nothing: `kBusy` while any of them, or a
+  partition, is open (a mounted volume, a device in use).
+- **Boot order** (`kmain`, `start_device_registry()`). The drivers attach with
+  interrupts off and register their disks with polled I/O; `storage::scan_all()`
+  then scans the new disks' MBRs, `fs::mount_all()` mounts their FAT32 volumes, and
+  `dev::sync_storage_devices()` gives every block device its record. The legacy
+  ATA disks were probed, scanned and mounted earlier, as before.
+- **The device registry.** A disk's record hangs under the PCI function whose
+  driver registered it, a partition's under its disk. Its status line is made
+  from the disk's counters when a copy is taken ("160 reads, 0 writes, 0 errors"),
+  and its interrupt is its controller's (mode, vector, live count).
+  `sync_storage_devices()` runs again after each attach and detach: records of
+  unregistered disks become `absent`, re-registered ones get their record back by
+  name. The Device Manager and `devices`/`devinfo` show them (§10).
+- **After an attach** (`sys::device_attach()`) the new disks are scanned and
+  mounted as at boot; a detach first needs their volumes unmounted.
+- **Demonstration** (`kernel/storage/disk_demo.cpp`). With `diskdemo` on the kernel
+  command line, kmain starts the `disk-demo` process, which works on every VirtIO
+  and SATA disk (its four parts are listed in `include/storage/demos.hpp`). It
+  writes raw sectors only to a disk whose sector 0 begins `VALKRYIE-SCRATCH v1`,
+  and files to the FAT32 volumes on those drivers' disks; an error disk (sector 0
+  `VALKRYIE-ERROR v1`) is only read.
 
 ## 8. Filesystem architecture
 
@@ -2445,6 +2635,11 @@ flowchart TB
     root ramfs. It creates `/mnt` and mounts every FAT32 volume of a
     registered device on `/mnt/<device>`, logging each one with its label,
     size and free space. Mounting writes nothing to the disk.
+  - Since ROADMAP 11.10 it runs again for the disks that come later: after the
+    PCI storage drivers attach at boot (VirtIO, SATA) and after a `devctl
+    attach`. Devices mounted already are skipped. A device without the write
+    capability (a VirtIO disk with RO, ATA disks under `ataro`) is mounted
+    read-only (`kMountReadOnly`).
 - **The FAT32 development disk (ROADMAP 9.4).** `make fat-disk` runs
   `scripts/make-fat-disk.sh`, which makes `disks/valkryie-fat-disk.img` only if
   it does not exist. It is ignored by Git and kept by `make clean`, like the

@@ -2,8 +2,9 @@
 
 // The block device interface (ROADMAP 9.1, ARCHITECTURE.md §7): what every
 // storage backend implements: the RAM disk (drivers/ram_disk.hpp), ATA/IDE
-// PIO disks (drivers/ata.hpp, 9.2) and partitions of them
-// (drivers/partition.hpp, 9.3); later AHCI/SATA and VirtIO block. A device is an array of
+// PIO disks (drivers/ata.hpp, 9.2), partitions of them (drivers/partition.hpp,
+// 9.3), VirtIO block disks (drivers/virtio_blk.hpp, 11.5) and SATA disks behind
+// AHCI (drivers/ahci.hpp, 11.9). A device is an array of
 // equal-sized sectors addressed by a 64-bit LBA; a request moves whole sectors
 // between the device and a buffer its caller owns.
 //
@@ -20,7 +21,11 @@
 // with interrupts off; whether a device takes requests from several threads at
 // once is its backend's business: the ATA driver serializes each channel's
 // commands (ROADMAP 9.2), the RAM disk copies memory and leaves overlapping
-// writes to its callers (ARCHITECTURE.md §7). Nothing here allocates.
+// writes to its callers (ARCHITECTURE.md §7). The DMA backends of ROADMAP 11
+// (VirtIO block, AHCI) are asynchronous underneath: a call becomes several
+// requests in flight at once, the calling thread sleeps until their
+// interrupts, and other threads' calls are served meanwhile
+// (drivers/request_queue.hpp). Nothing here allocates.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -78,11 +83,10 @@ enum class Status : uint8_t {
     return "unknown status";
 }
 
-// The backend families. kRam (9.1), kAtaPio (9.2) and kPartition (9.3) have
-// drivers; kAhci and kVirtio fix names and capabilities for the drivers to
-// come (ARCHITECTURE.md §7). The registry names a device after its kind (ram0,
-// ata0) unless it is registered under a name of its own, as partitions are
-// (ata0p1).
+// The backend families: kRam (9.1), kAtaPio (9.2), kPartition (9.3), kVirtio
+// (11.5) and kAhci (11.9). The registry names a device after its kind (ram0,
+// ata0, vblk0, sata0) unless it is registered under a name of its own, as
+// partitions are (ata0p1).
 enum class Kind : uint8_t {
     kRam,
     kAtaPio,
@@ -204,6 +208,25 @@ struct Stats {
     uint64_t m_errors = 0;           // requests the backend failed
 };
 
+// The request queue of a backend that serves requests asynchronously, by DMA
+// and interrupts (ROADMAP 11.6, drivers/request_queue.hpp): the VirtIO block
+// and AHCI drivers. Kept by the queue; queue_stats() returns a copy.
+struct QueueStats {
+    uint64_t m_submitted = 0;     // slots handed to the device
+    uint64_t m_completed = 0;     // completions accepted
+    uint64_t m_by_interrupt = 0;  // of them, found by the interrupt handler
+    uint64_t m_by_polling = 0;    // found by a waiting thread (at boot, or a lost interrupt)
+    uint64_t m_failed = 0;        // slots that ended with an error
+    uint64_t m_timeouts = 0;      // waits that ran out of time
+    uint64_t m_recoveries = 0;    // the backend's recover(): resets
+    uint64_t m_bogus = 0;         // completions for no slot in flight, ignored
+    uint32_t m_in_flight = 0;
+    uint32_t m_max_in_flight = 0;
+    uint32_t m_slots = 0;
+    uint32_t m_chunk_bytes = 0;
+    bool m_offline = false;
+};
+
 class BlockDevice {
 public:
     BlockDevice(const BlockDevice&) = delete;
@@ -229,6 +252,9 @@ public:
     [[nodiscard]] bool read_only() const { return !has(kCapabilityWrite); }
     // A copy of the counters, taken with interrupts off.
     [[nodiscard]] Stats stats() const;
+    // The backend's request queue, if it has one (VirtIO, AHCI; a partition
+    // answers for its disk): false otherwise.
+    [[nodiscard]] bool queue_stats(QueueStats& out) const { return do_queue_stats(out); }
 
     // Copies `count` sectors from `lba` into `buffer`, which must be exactly
     // count * sector_size() bytes. On any status but kOk from the checks the
@@ -260,6 +286,10 @@ protected:
         static_cast<void>(start);
         static_cast<void>(size);
         return true;
+    }
+    [[nodiscard]] virtual bool do_queue_stats(QueueStats& out) const {
+        static_cast<void>(out);
+        return false;
     }
 
 private:

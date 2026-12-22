@@ -30,9 +30,10 @@
 
 namespace valk::storage {
 
-// Disks whose scan is remembered, and partition devices in all.
-inline constexpr size_t kMaxScannedDisks = 8;
-inline constexpr size_t kMaxPartitionDevices = 8;
+// Disks whose scan is remembered, and partition devices in all (8 each before
+// ROADMAP 11.10).
+inline constexpr size_t kMaxScannedDisks = 16;
+inline constexpr size_t kMaxPartitionDevices = 16;
 
 enum class PartitionState : uint8_t {
     kEmpty,          // an unused table entry

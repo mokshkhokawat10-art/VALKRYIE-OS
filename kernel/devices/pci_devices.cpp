@@ -1,6 +1,8 @@
 // PCI functions in the device registry and their drivers (ROADMAP 10.7, 10.8):
 // the PciDevice each driver is given, binding, the late start, and the
-// management operations attach and detach.
+// management operations attach and detach. Since ROADMAP 11: BARs above 4 GiB
+// (11.1), waiting for a device's completions (11.6) and the disks a driver
+// registers (11.7).
 
 #include <stddef.h>
 #include <stdint.h>
@@ -10,12 +12,16 @@
 #include "core/log.hpp"
 #include "devices/manager.hpp"
 #include "devices_internal.hpp"
+#include "drivers/block_device.hpp"
 #include "drivers/driver.hpp"
+#include "drivers/partition.hpp"
+#include "drivers/pit.hpp"
 #include "interrupts/irq.hpp"
 #include "lib/fixed_string.hpp"
 #include "lib/span.hpp"
 #include "lib/string_view.hpp"
 #include "memory/address.hpp"
+#include "memory/mmio.hpp"
 #include "memory/phys_map.hpp"
 #include "memory/pmm.hpp"
 #include "pci/config.hpp"
@@ -23,12 +29,20 @@
 #include "pci/interrupts.hpp"
 #include "pci/pci.hpp"
 #include "process/scheduler.hpp"
+#include "storage/partitions.hpp"
+#include "storage/registry.hpp"
+#include "time/timer.hpp"
 
 namespace valk::dev {
 
 namespace {
 
 constexpr uint64_t kPageSize = 4096;
+// How long wait_until() sleeps before it looks at the device again although no
+// wake-up came: with an interrupt it only covers a lost one; without one (no
+// MSI, no routed INTx) it is how completions are found.
+constexpr uint64_t kWaitSliceMs = 100;
+constexpr uint64_t kPolledSliceMs = 10;
 
 [[nodiscard]] drivers::Status from_interrupt_status(pci::InterruptStatus status) {
     switch (status) {
@@ -89,10 +103,19 @@ public:
         name.format("%02X:%02X.%u", f.m_address.m_bus, f.m_address.m_device,
                     f.m_address.m_function);
         copy_text(name.view(), m_name);
+        m_capability_count = f.m_capability_count;
+        for (uint8_t i = 0; i < f.m_capability_count; ++i) {
+            m_capabilities[i] = drivers::PciCapability{f.m_capabilities[i].m_id,
+                                                       f.m_capabilities[i].m_offset};
+        }
     }
 
     [[nodiscard]] const drivers::PciIdentity& identity() const override { return m_identity; }
     [[nodiscard]] lib::StringView name() const override { return lib::StringView{m_name}; }
+
+    [[nodiscard]] lib::Span<const drivers::PciCapability> capabilities() const override {
+        return lib::Span<const drivers::PciCapability>{m_capabilities, m_capability_count};
+    }
 
     [[nodiscard]] uint8_t read8(uint16_t offset) const override {
         return pci::read8(m_address, offset);
@@ -133,9 +156,20 @@ public:
             set_command(pci::kCommandIoSpace, 0);
             return drivers::Status::kOk;
         }
+        // The direct map below 4 GiB; above it an uncached mapping of its own
+        // (ROADMAP 11.1), logged once, the first time.
         mm::VirtAddr virt;
-        if (!mm::phys_to_virt(mm::PhysAddr{bar.m_base}, bar.m_size, virt)) {
-            return drivers::Status::kNoResources;  // above the 4 GiB direct map
+        bool mapped = false;
+        if (!mm::map_mmio(mm::PhysAddr{bar.m_base}, bar.m_size, virt, &mapped)) {
+            log::warn("dev: %s: BAR%u at 0x%X (%u KiB) cannot be mapped", lib::StringView{m_name},
+                      index, bar.m_base, bar.m_size >> 10);
+            return drivers::Status::kNoResources;
+        }
+        if (mapped && (m_logged_bars & (1u << index)) == 0) {
+            m_logged_bars |= static_cast<uint8_t>(1u << index);
+            log::info("dev: %s: BAR%u at 0x%X, above the 4 GiB direct map: %u KiB mapped "
+                      "uncached at 0x%016X",
+                      lib::StringView{m_name}, index, bar.m_base, bar.m_size >> 10, virt.value());
         }
         out.m_type = drivers::BarType::kMemory;
         out.m_mmio = arch::MmioWindow{virt.as_ptr<volatile uint8_t>(),
@@ -219,6 +253,118 @@ public:
 
     void sleep_ms(uint32_t ms) override { sched::sleep_ms(ms); }
 
+    [[nodiscard]] bool wait_until(drivers::WaitCondition done, void* context,
+                                  uint32_t timeout_ms) override {
+        VALK_ASSERT(done != nullptr && !irq::in_interrupt(), "dev: wait_until() misused");
+        if (sched::running() && sched::current_id() != 0 && arch::interrupts_enabled()) {
+            // Declared first: if the process ended meanwhile, the thread ends
+            // when this goes, after the request is through (scheduler.hpp).
+            const sched::TerminationHold hold;
+            const bool interrupt = pci::interrupt_use(m_index).m_route.m_mode !=
+                                   pci::InterruptMode::kNone;
+            const uint64_t slice_ms = interrupt ? kWaitSliceMs : kPolledSliceMs;
+            const uint64_t start = timer::uptime_ms();
+            const arch::InterruptGuard guard;
+            for (;;) {
+                if (done(context)) {
+                    return true;
+                }
+                const uint64_t waited = timer::uptime_ms() - start;
+                if (waited >= timeout_ms) {
+                    return false;
+                }
+                const uint64_t left = timeout_ms - waited;
+                static_cast<void>(sched::wait_for(m_waiters, left < slice_ms ? left : slice_ms));
+            }
+        }
+        // Polled: at boot, or with interrupts off. The PIT's counter runs anyway.
+        drivers::pit::Stopwatch watch;
+        watch.start();
+        const uint64_t limit_us = uint64_t{timeout_ms} * 1000;
+        for (;;) {
+            {
+                const arch::InterruptGuard guard;
+                if (done(context)) {
+                    return true;
+                }
+            }
+            if (watch.elapsed_us() >= limit_us) {
+                const arch::InterruptGuard guard;
+                return done(context);
+            }
+            arch::cpu_relax();
+        }
+    }
+
+    void wake_waiters() override { sched::wake_all(m_waiters); }
+
+    [[nodiscard]] drivers::Status add_disk(drivers::block::BlockDevice& disk,
+                                           lib::StringView& name) override {
+        VALK_ASSERT(!irq::in_interrupt(), "dev: add_disk() in interrupt context");
+        // The disk's slot: the one it had before a detach, else a free one.
+        Disk* slot = nullptr;
+        for (Disk& d : m_disks) {
+            if (d.m_device == &disk) {
+                slot = &d;
+                break;
+            }
+        }
+        if (slot == nullptr) {
+            for (Disk& d : m_disks) {
+                if (d.m_device == nullptr) {
+                    slot = &d;
+                    break;
+                }
+            }
+        }
+        if (slot == nullptr || slot->m_id != storage::kNoDevice) {
+            return drivers::Status::kNoResources;
+        }
+        storage::DeviceId id = storage::kNoDevice;
+        drivers::block::Status device_status = drivers::block::Status::kOk;
+        const storage::Status status =
+            slot->m_name[0] != '\0'
+                ? storage::register_device(disk, lib::StringView{slot->m_name}, id, device_status)
+                : storage::register_device(disk, id, device_status);
+        if (status != storage::Status::kOk) {
+            log::warn("dev: %s: disk not registered: %s (%s)", lib::StringView{m_name},
+                      storage::status_name(status), drivers::block::status_name(device_status));
+            return status == storage::Status::kInitFailed ? drivers::Status::kDeviceError
+                                                          : drivers::Status::kNoResources;
+        }
+        storage::DeviceEntry entry;
+        if (storage::lookup(id, entry) == storage::Status::kOk) {
+            copy_text(entry.m_name.view(), slot->m_name);
+        }
+        slot->m_device = &disk;
+        slot->m_id = id;
+        name = lib::StringView{slot->m_name};
+        return drivers::Status::kOk;
+    }
+
+    [[nodiscard]] drivers::Status remove_disks() override {
+        VALK_ASSERT(!irq::in_interrupt(), "dev: remove_disks() in interrupt context");
+        // All or nothing: every disk and partition free first.
+        for (const Disk& d : m_disks) {
+            if (d.m_id != storage::kNoDevice && disk_in_use(d)) {
+                return drivers::Status::kBusy;
+            }
+        }
+        for (Disk& d : m_disks) {
+            if (d.m_id == storage::kNoDevice) {
+                continue;
+            }
+            if (storage::remove_partitions(d.m_id) != storage::Status::kOk ||
+                storage::unregister_device(d.m_id) != storage::Status::kOk) {
+                return drivers::Status::kBusy;  // taken in between: the rest stays
+            }
+            log::info("dev: %s: disk %s unregistered", lib::StringView{m_name},
+                      lib::StringView{d.m_name});
+            d.m_id = storage::kNoDevice;  // the name and the object stay for a later attach
+        }
+        return drivers::Status::kOk;
+    }
+
     void set_status(lib::StringView text) override {
         Record* const r = record(m_id);
         if (r != nullptr) {
@@ -227,8 +373,15 @@ public:
         }
     }
 
-    // Whatever the driver still holds: its interrupt, its DMA memory.
+    void log_line(lib::StringView text) override {
+        VALK_ASSERT(!irq::in_interrupt(), "dev: log_line() in interrupt context");
+        log::info("dev: %s: %s", lib::StringView{m_name}, text);
+    }
+
+    // Whatever the driver still holds: its disks, its interrupt, its DMA memory.
+    // Disks in use cannot be taken away; the driver refused its detach() then.
     void release_all() {
+        static_cast<void>(remove_disks());
         release_interrupt();
         for (Dma& dma : m_dma) {
             if (dma.m_frames != 0) {
@@ -240,11 +393,51 @@ public:
 
     [[nodiscard]] DeviceId id() const { return m_id; }
 
+    // Whether this function's driver registered `device` (now or before).
+    [[nodiscard]] bool owns_disk(const drivers::block::BlockDevice* device) const {
+        for (const Disk& d : m_disks) {
+            if (d.m_device != nullptr && d.m_device == device) {
+                return true;
+            }
+        }
+        return false;
+    }
+
 private:
     struct Dma {
         uint64_t m_phys = 0;
         size_t m_frames = 0;
     };
+
+    struct Disk {
+        drivers::block::BlockDevice* m_device = nullptr;  // kept after removal: same name again
+        storage::DeviceId m_id = storage::kNoDevice;       // registered now
+        char m_name[storage::kMaxNameLength + 1] = {};
+    };
+
+    // Whether `d`, or a partition of it, is open for anything but the
+    // partitions' own hold on their disk.
+    [[nodiscard]] static bool disk_in_use(const Disk& d) {
+        const arch::InterruptGuard guard;
+        uint32_t partitions = 0;
+        uint32_t disk_users = 0;
+        storage::DeviceEntry entry;
+        for (size_t i = 0; storage::device_at(i, entry); ++i) {
+            if (entry.m_id == d.m_id) {
+                disk_users = entry.m_users;
+                continue;
+            }
+            if (entry.m_device->info().m_kind == drivers::block::Kind::kPartition &&
+                static_cast<const drivers::block::Partition*>(entry.m_device)->parent() ==
+                    d.m_device) {
+                ++partitions;
+                if (entry.m_users != 0) {
+                    return true;
+                }
+            }
+        }
+        return disk_users > partitions;
+    }
 
     void set_command(uint16_t set, uint16_t clear) {
         const uint16_t command = pci::read16(m_address, pci::kCommand);
@@ -286,6 +479,11 @@ private:
     drivers::PciIdentity m_identity;
     char m_name[kMaxName + 1] = {};
     Dma m_dma[kMaxDmaBuffers] = {};
+    drivers::PciCapability m_capabilities[pci::kMaxCapabilities] = {};
+    uint8_t m_capability_count = 0;
+    uint8_t m_logged_bars = 0;  // BARs whose uncached mapping was logged
+    sched::WaitQueue m_waiters;
+    Disk m_disks[kMaxDisks] = {};
 };
 
 constinit PciContext contexts[pci::kMaxFunctions] = {};
@@ -423,6 +621,15 @@ void late_thread(void*) {
 
 DeviceId pci_record(size_t index) {
     return index < pci::kMaxFunctions ? records_of_functions[index] : kNoDevice;
+}
+
+DeviceId controller_of(const drivers::block::BlockDevice* disk) {
+    for (size_t i = 0; i < pci::function_count() && i < pci::kMaxFunctions; ++i) {
+        if (contexts[i].owns_disk(disk)) {
+            return records_of_functions[i];
+        }
+    }
+    return kNoDevice;
 }
 
 void add_pci_functions() {

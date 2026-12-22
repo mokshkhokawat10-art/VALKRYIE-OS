@@ -27,7 +27,9 @@ struct BlockDeviceInfo {
     uint32_t m_sector_size = 0;
     uint64_t m_sector_count = 0;
     bool m_read_only = false;
-    bool m_flush = false;  // a write cache that a flush empties
+    bool m_flush = false;       // a write cache that a flush empties
+    bool m_dma = false;         // transfers by DMA (ROADMAP 11: VirtIO, AHCI)
+    bool m_interrupts = false;  // completions by interrupt, not polling
     uint64_t m_reads = 0;  // requests served since the device came up
     uint64_t m_writes = 0;
     uint64_t m_refused = 0;
@@ -98,6 +100,29 @@ static_assert(sizeof(DiskInfo) <= 512, "a shell keeps one on its stack");
 // Device `index` in id order, or the device named `name`: kNotFound, kNotReady.
 [[nodiscard]] Status disk_info_at(size_t index, DiskInfo& out);
 [[nodiscard]] Status disk_info(lib::StringView name, DiskInfo& out);
+
+// The request queue of a DMA disk (ROADMAP 11.6: the VirtIO block and AHCI
+// drivers; a partition shows its disk's): slots, requests in flight, how
+// completions were found, failures and resets.
+struct QueueInfo {
+    uint32_t m_slots = 0;
+    uint32_t m_chunk_bytes = 0;  // each slot's bounce buffer
+    uint32_t m_in_flight = 0;
+    uint32_t m_max_in_flight = 0;
+    uint64_t m_submitted = 0;
+    uint64_t m_completed = 0;
+    uint64_t m_by_interrupt = 0;
+    uint64_t m_by_polling = 0;
+    uint64_t m_failed = 0;
+    uint64_t m_timeouts = 0;
+    uint64_t m_recoveries = 0;
+    uint64_t m_bogus = 0;
+    bool m_offline = false;
+};
+
+// kNotFound (no such device), kUnsupported (it has no request queue: a RAM or
+// ATA PIO disk), kNotReady.
+[[nodiscard]] Status queue_info(lib::StringView name, QueueInfo& out);
 
 // A scanned disk's partition table.
 struct PartitionTableInfo {

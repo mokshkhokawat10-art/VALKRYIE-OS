@@ -13,6 +13,7 @@
 #include <stdint.h>
 
 #include "devices/manager.hpp"
+#include "drivers/block_device.hpp"
 #include "drivers/driver.hpp"
 #include "lib/string_view.hpp"
 
@@ -22,6 +23,11 @@ struct Record {
     DeviceInfo m_info;
     int32_t m_pci = -1;  // the pci:: table index, PCI functions only
     drivers::Driver* m_driver = nullptr;
+    // Block devices (Bus::kStorage, ROADMAP 11.7): the storage registry id
+    // whose counters the record shows live (0 once it is unregistered), and
+    // the PCI record whose interrupt serves it (kNoDevice: none, or polled).
+    uint32_t m_storage = 0;
+    DeviceId m_interrupt_of = kNoDevice;
 };
 
 // Copies `text` into `out`, cut to its size and NUL-terminated.
@@ -68,6 +74,10 @@ public:
 
 // The record of PCI table entry `index`, or kNoDevice (pci_devices.cpp).
 [[nodiscard]] DeviceId pci_record(size_t index);
+
+// The record of the PCI function whose driver registered `disk` with
+// PciDevice::add_disk() (ROADMAP 11.7), or kNoDevice (pci_devices.cpp).
+[[nodiscard]] DeviceId controller_of(const drivers::block::BlockDevice* disk);
 
 // The driver table (system_drivers.cpp), in the order drivers are offered devices.
 [[nodiscard]] size_t driver_count();

@@ -7,9 +7,12 @@
 #include "core/assert.hpp"
 #include "devices/manager.hpp"
 #include "devices_internal.hpp"
+#include "drivers/block_device.hpp"
 #include "interrupts/irq.hpp"
+#include "lib/fixed_string.hpp"
 #include "pci/interrupts.hpp"
 #include "process/scheduler.hpp"
+#include "storage/registry.hpp"
 
 namespace valk::dev {
 
@@ -39,30 +42,67 @@ constinit sched::WaitQueue lock_waiters = {};
     return add_record(info);
 }
 
+[[nodiscard]] const Record* record_or_null(DeviceId id) {
+    return id == kNoDevice || id > used ? nullptr : &records[id - 1];
+}
+
+// A PCI function's interrupt, as the PCI module keeps it, into `out`.
+void refresh_pci_interrupt(int32_t pci_index, DeviceInfo& out) {
+    const pci::InterruptUse use = pci::interrupt_use(static_cast<size_t>(pci_index));
+    switch (use.m_route.m_mode) {
+    case pci::InterruptMode::kNone:
+        out.m_interrupt_mode = InterruptMode::kNone;
+        break;
+    case pci::InterruptMode::kIntx:
+        out.m_interrupt_mode = InterruptMode::kIntx;
+        break;
+    case pci::InterruptMode::kMsi:
+        out.m_interrupt_mode = InterruptMode::kMsi;
+        break;
+    case pci::InterruptMode::kMsiX:
+        out.m_interrupt_mode = InterruptMode::kMsiX;
+        break;
+    }
+    if (use.m_route.m_mode != pci::InterruptMode::kNone) {
+        out.m_irq = use.m_route.m_mode == pci::InterruptMode::kIntx ? use.m_route.m_irq : 0xFF;
+        out.m_vector = use.m_route.m_vector;
+        out.m_interrupts = use.m_count;
+    }
+}
+
+// A registered block device's status line, from its counters (ROADMAP 11.7).
+void refresh_storage(const Record& record, DeviceInfo& out) {
+    storage::DeviceEntry entry;
+    if (storage::lookup(record.m_storage, entry) != storage::Status::kOk ||
+        entry.m_device == nullptr) {
+        return;
+    }
+    const drivers::block::BlockDevice& device = *entry.m_device;
+    const drivers::block::Stats s = device.stats();
+    // Short: the Device Manager's details pane is about 44 columns wide. The
+    // size is in the description.
+    lib::FixedString<kMaxStatusText> text;
+    text.format("%u reads, %u writes, %u errors%s", s.m_reads, s.m_writes, s.m_errors,
+                device.read_only() ? lib::StringView{"; read-only"} : "");
+    copy_text(text.view(), out.m_status);
+    // The controller's interrupt (shared by its disks and their partitions).
+    if (const Record* controller = record_or_null(record.m_interrupt_of);
+        controller != nullptr && controller->m_pci >= 0) {
+        refresh_pci_interrupt(controller->m_pci, out);
+    }
+}
+
 // The live part of a copy: the interrupt counters, read where they are kept.
 void refresh(const Record& record, DeviceInfo& out) {
     if (record.m_pci >= 0) {
-        const pci::InterruptUse use = pci::interrupt_use(static_cast<size_t>(record.m_pci));
-        switch (use.m_route.m_mode) {
-        case pci::InterruptMode::kNone:
-            out.m_interrupt_mode = InterruptMode::kNone;
-            break;
-        case pci::InterruptMode::kIntx:
-            out.m_interrupt_mode = InterruptMode::kIntx;
-            break;
-        case pci::InterruptMode::kMsi:
-            out.m_interrupt_mode = InterruptMode::kMsi;
-            break;
-        case pci::InterruptMode::kMsiX:
-            out.m_interrupt_mode = InterruptMode::kMsiX;
-            break;
-        }
-        if (use.m_route.m_mode != pci::InterruptMode::kNone) {
-            out.m_irq = use.m_route.m_mode == pci::InterruptMode::kIntx ? use.m_route.m_irq : 0xFF;
-            out.m_vector = use.m_route.m_vector;
-            out.m_interrupts = use.m_count;
-        }
+        refresh_pci_interrupt(record.m_pci, out);
         return;
+    }
+    if (record.m_info.m_bus == Bus::kStorage && record.m_storage != 0) {
+        refresh_storage(record, out);
+        if (out.m_interrupt_mode != InterruptMode::kPolled) {
+            return;
+        }
     }
     if ((out.m_interrupt_mode == InterruptMode::kIrq ||
          out.m_interrupt_mode == InterruptMode::kPolled) &&

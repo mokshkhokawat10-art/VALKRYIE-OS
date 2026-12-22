@@ -12,7 +12,7 @@
 #include "interrupts/irq.hpp"
 #include "interrupts/msi.hpp"
 #include "interrupts/vectors.hpp"
-#include "memory/phys_map.hpp"
+#include "memory/mmio.hpp"
 #include "pci/config.hpp"
 #include "pci/pci.hpp"
 
@@ -69,8 +69,9 @@ void intx_entry(void* context) {
     if (bar.m_base == 0 || offset > bar.m_size || bytes > bar.m_size - offset) {
         return false;
     }
+    // The direct map below 4 GiB, an uncached mapping above (ROADMAP 11.1).
     mm::VirtAddr virt;
-    if (!mm::phys_to_virt(mm::PhysAddr{bar.m_base + offset}, bytes, virt)) {
+    if (!mm::map_mmio(mm::PhysAddr{bar.m_base + offset}, bytes, virt)) {
         return false;
     }
     out = arch::MmioWindow{virt.as_ptr<volatile uint8_t>(), bytes};

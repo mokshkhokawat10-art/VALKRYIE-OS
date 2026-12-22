@@ -147,6 +147,25 @@ test device: `make run QEMU_EXTRA="-device edu"`.
 | In QEMU's monitor (Ctrl+Alt+2): `system_powerdown` | The power button: the disks are synced, then ACPI S5 powers off |
 | Optional: `make run QEMU_EXTRA="-M q35 -device edu"`, then `reboot` | ECAM for PCI at boot; the reset through the FADT's reset register |
 
+## 12. Optional: VirtIO and SATA disks, Phase 11 (3 min)
+
+A development build after 0.2.0 (not the release image). Make two copies of the FAT32
+disk (`make fat-disk`, then `cp disks/valkryie-fat-disk.img /tmp/v.img` and
+`/tmp/s.img`) and boot with one as a VirtIO disk and one as a SATA disk:
+`make run QEMU_EXTRA="-drive if=none,id=v0,file=/tmp/v.img,format=raw -device virtio-blk-pci,drive=v0 -device ich9-ahci,id=ahci -drive if=none,id=s0,file=/tmp/s.img,format=raw -device ide-hd,drive=s0,bus=ahci.0"`.
+
+| Do | Show |
+|---|---|
+| The boot log | `dev: …: virtio 1.x PCI transport …`, `virtio features accepted: …`, `storage: vblk0 registered …`; `AHCI 1.0 at …`, `port 0: sata0 "QEMU HARDDISK" …`; `fs: vblk0p1: fat32 volume "VALKFAT32" mounted on /mnt/vblk0p1`, the same for `sata0p1`; later `started (virtio-blk): … IRQ I/O ok` and `started (ahci): … IRQ ok` |
+| `disks`, then `diskinfo vblk0` | Both disks and their partitions; `transfers   DMA, completion by interrupt`, `queue       8 slots of 16 KiB`, the requests done by interrupt |
+| `write /mnt/sata0p1/hello.txt hello`, `cat /mnt/sata0p1/hello.txt` | A file on the SATA disk, through FAT32 and AHCI |
+| `devices`, `interrupts` | `vblk0` under the virtio function, `sata0` under the AHCI controller; their MSI-X and MSI vectors with counts |
+| `devctl detach <virtio id>` | Refused: `in use, unmount` |
+| `umount /mnt/vblk0p1`, `umount /mnt/vblk0p2`, `devctl detach <virtio id>`, `devctl attach <virtio id>` | The disk unregistered and its MSI-X vector released, then registered again as `vblk0` with its volume mounted again |
+| Double-click the Devices icon; End | The Device Manager: the disks and partitions under their controllers, with live counters |
+| Double-click the System icon | System Information's storage rows: `VirtIO block, DMA + IRQ`, `AHCI/SATA, DMA + IRQ` |
+| Optional: `make run-uefi QEMU_EXTRA="-M q35 -drive if=none,id=v0,file=/tmp/v.img,format=raw -device virtio-blk-pci,drive=v0"` | OVMF puts the virtio BAR above 4 GiB: `BAR4 at 0xC000000000, above the 4 GiB direct map: … mapped uncached` |
+
 ## If something goes wrong
 
 - Frozen window: the serial log shows how far the boot got; `PANIC` lines include

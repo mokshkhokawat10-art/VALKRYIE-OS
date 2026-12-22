@@ -65,6 +65,8 @@ void fill_device(const io::DeviceInfo& info, BlockDeviceInfo& out) {
     out.m_sector_count = info.m_geometry.m_sector_count;
     out.m_read_only = (info.m_capabilities & block::kCapabilityWrite) == 0;
     out.m_flush = (info.m_capabilities & block::kCapabilityFlush) != 0;
+    out.m_dma = (info.m_capabilities & block::kCapabilityDma) != 0;
+    out.m_interrupts = (info.m_capabilities & block::kCapabilityInterrupts) != 0;
     out.m_reads = info.m_block.m_reads;
     out.m_writes = info.m_block.m_writes;
     out.m_refused = info.m_block.m_refused;
@@ -187,6 +189,42 @@ Status disk_info(lib::StringView name, DiskInfo& out) {
         return Status::kNotFound;
     }
     return fill_disk(id, out);
+}
+
+Status queue_info(lib::StringView name, QueueInfo& out) {
+    if (!storage::ready()) {
+        return Status::kNotReady;
+    }
+    storage::DeviceEntry entry;
+    if (storage::lookup(name, entry) != storage::Status::kOk) {
+        return Status::kNotFound;
+    }
+    // Opened, so that the device cannot be unregistered while it is asked.
+    block::BlockDevice* device = nullptr;
+    if (storage::open(entry.m_id, device) != storage::Status::kOk) {
+        return Status::kNotFound;
+    }
+    block::QueueStats s;
+    const bool queued = device->queue_stats(s);
+    storage::close(entry.m_id);
+    if (!queued) {
+        return Status::kUnsupported;
+    }
+    out = QueueInfo{};
+    out.m_slots = s.m_slots;
+    out.m_chunk_bytes = s.m_chunk_bytes;
+    out.m_in_flight = s.m_in_flight;
+    out.m_max_in_flight = s.m_max_in_flight;
+    out.m_submitted = s.m_submitted;
+    out.m_completed = s.m_completed;
+    out.m_by_interrupt = s.m_by_interrupt;
+    out.m_by_polling = s.m_by_polling;
+    out.m_failed = s.m_failed;
+    out.m_timeouts = s.m_timeouts;
+    out.m_recoveries = s.m_recoveries;
+    out.m_bogus = s.m_bogus;
+    out.m_offline = s.m_offline;
+    return Status::kOk;
 }
 
 size_t partition_table_count() {

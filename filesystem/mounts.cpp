@@ -160,6 +160,13 @@ size_t mount_all() {
     size_t probed = 0;
     io::DeviceInfo info;
     for (size_t i = 0; io::device_at(i, info); ++i) {
+        // Mounted by an earlier call: since ROADMAP 11.10 this runs again for
+        // the disks of the PCI storage drivers and after an attach.
+        char existing[kMaxPath + 1] = {};
+        size_t existing_length = 0;
+        if (device_mount_point(info.m_name.view(), existing, existing_length)) {
+            continue;
+        }
         Detection found;
         ++probed;
         if (detect(info.m_id, found) != Status::kOk || found.m_kind == FsKind::kNone) {
@@ -169,7 +176,11 @@ size_t mount_all() {
         path.append(kMountRoot);
         path.append("/");
         path.append(info.m_name.view());
-        if (const Status status = mount_device(info.m_name.view(), path.view(), kMountCreatePath);
+        // A read-only device (VIRTIO_BLK_F_RO, "ataro") is mounted read-only.
+        const uint32_t flags =
+            kMountCreatePath |
+            ((info.m_capabilities & drivers::block::kCapabilityWrite) == 0 ? kMountReadOnly : 0);
+        if (const Status status = mount_device(info.m_name.view(), path.view(), flags);
             status != Status::kOk) {
             log::warn("fs: %s: not mounted on %s: %s", info.m_name.view(), path.view(),
                       status_name(status));

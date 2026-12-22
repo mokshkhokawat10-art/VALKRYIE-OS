@@ -19,15 +19,15 @@ demonstrated*: implemented, never seen running (the backlogs list these).
 
 ## Status summary
 
-As of 2026-12-21:
+As of 2026-12-22:
 
 | State | Scope |
 |---|---|
-| Implemented | Day 1 to 9.8, the stabilization pass and Phase 10 (10.1–10.10), except 1.8, 2.8 and 4.7 |
-| Demonstrated in QEMU | Day 1 and X.1 (their boot tests passed at the time); the desktop, shell and System Monitor (0.1.0); 8.4–8.6; 9.1–9.8; parts of the stabilization pass. **UEFI boot** since 2026-12-19 (9.8.7); everything else on BIOS. The **release image 0.2.0** on BIOS and UEFI (9.8.8). **Phase 10** on 2026-12-21: i440FX and Q35, BIOS and UEFI (the Phase 10 section) |
-| Released | 0.1.0 (2026-12-12) and **0.2.0** (2026-12-19), never published (docs/RELEASE.md). Phase 10 is not in a release |
-| Implemented, not yet demonstrated | The VGA text fallback (3.6); MSI-X (10.4); the items of the verification backlogs |
-| Not started | 1.8, 2.8, 4.7 (P1). Nothing is planned after Phase 10 |
+| Implemented | Day 1 to 9.8, the stabilization pass, Phase 10 (10.1–10.10) and Phase 11 (11.1–11.10), except 1.8, 2.8 and 4.7 |
+| Demonstrated in QEMU | Day 1 and X.1 (their boot tests passed at the time); the desktop, shell and System Monitor (0.1.0); 8.4–8.6; 9.1–9.8; parts of the stabilization pass. **UEFI boot** since 2026-12-19 (9.8.7); everything else on BIOS. The **release image 0.2.0** on BIOS and UEFI (9.8.8). **Phase 10** on 2026-12-21: i440FX and Q35, BIOS and UEFI (the Phase 10 section). **Phase 11** on 2026-12-21 and 2026-12-22: VirtIO and SATA disks on i440FX and Q35, BIOS and UEFI, with MSI-X, MSI and INTx (the Phase 11 section) |
+| Released | 0.1.0 (2026-12-12) and **0.2.0** (2026-12-19), never published (docs/RELEASE.md). Phases 10 and 11 are not in a release |
+| Implemented, not yet demonstrated | The VGA text fallback (3.6); the items of the verification backlogs. MSI-X (10.4) is demonstrated since Phase 11 (the VirtIO block driver) |
+| Not started | 1.8, 2.8, 4.7 (P1). Nothing is planned after Phase 11 |
 
 > **Lost on 2026-12-21: `build/dev/` and `build/release/`.** A `make clean` run for
 > Phase 10's from-scratch build check removed `build/`, and with it the
@@ -53,7 +53,8 @@ As of 2026-12-21:
 | Day 7 | Integration, release, docs, UEFI | In progress, on branch `x86_64-migration`: 7.1–7.6 implemented or written 2026-12-12 (plan revised: implementation only), committed 2026-12-12 (`1a85eed`). Release image 0.1.0 generated 2026-12-12, BIOS + UEFI; **booted on BIOS** in QEMU 2026-12-12 into the graphical desktop, the shell and the System Monitor explored interactively (reported by you); **UEFI boot not demonstrated** (7.3, 7.6). No tests run. Verification backlog in the Day 7 section. UEFI boot was first demonstrated on 2026-12-19, with the 9.8 kernel (9.8.7) |
 | Phase 8 | Processes | In progress, on branch `x86_64-migration`: 8.1 (process control block and process manager), 8.2 (private address spaces, CR3 switching), 8.3 (process lifecycle) and 8.4 (ring 3 foundation) implemented 2026-12-12; build with zero warnings; committed 2026-12-12 in one commit for 8.1–8.4. The ring 3 demonstration was exercised 2026-12-12 in QEMU with the Phase 8.4 development ISO: `ring3-exit` ran in ring 3 and exited with code 55; `ring3-fault` took a user-mode page fault on kernel memory and ended with exit code 142; the kernel and the shell went on (8.4 row). 8.5A (kernel system-call infrastructure: dispatcher, six calls, checked user-memory copies, `SYSCALL`/`SYSRET` beside `int 0x80`) implemented 2026-12-12; its eight ring-3 demonstration programs added 2026-12-13; build with zero warnings; **demonstrated** 2026-12-13 in QEMU with the Phase 8.5A development ISO: all eight programs ended as expected, through both `SYSCALL` and `int 0x80`, in two boots (8.5A row); committed 2026-12-13 (see the changelog). 8.5B (user-space system-call library: C++ wrappers over the 8.5A ABI, `Result`/`Error`, process information, console output, a minimal runtime, a separate user build; eight applications in C++) implemented 2026-12-13; build with zero warnings; **demonstrated** 2026-12-13 in QEMU with the Phase 8.5B development ISO: all eight applications ended as expected, every call through the library's `SYSCALL` (8.5B row); committed 2026-12-13 (see the changelog). 8.6 (ELF64 executable loader: static ET_EXEC files from the VFS into their own address spaces, per-segment permissions, zero-filled .bss, a System V initial stack below a guard gap, `exec::spawn_elf()`; four ELF programs in the initrd's `/bin`) implemented 2026-12-13; build with zero warnings; **demonstrated** 2026-12-13 in QEMU with the Phase 8.6 development ISO: 31 of 31 checks passed in each of three boots (8.6 row); committed 2026-12-13 (see the changelog). The rest of Phase 8 is not verified (backlogs in the Phase 8 section) |
 | Phase 9 | Persistent storage; interactive user programs (9.7); shell, pipes, desktop applications, release 0.2.0 (9.8) | In progress, on branch `x86_64-migration`: 9.1 (block device subsystem: a generic `BlockDevice` interface whose public calls check every request, a device registry with stable ids and names, a RAM-backed device and its factory, the `fs::Volume` boundary for future file systems) implemented 2026-12-13; build with zero warnings; **demonstrated** 2026-12-13 in QEMU with the Phase 9.1 development ISO: 69 of 69 checks passed in each of two boots (9.1 row); committed 2026-12-13 (see the changelog). 9.2 (ATA/IDE PIO driver: both legacy channels, master and slave, IDENTIFY DEVICE, LBA28 PIO reads and writes with bounded waits, FLUSH CACHE, read-only disks, a sleeping lock per channel, registration as `ata0`…; a persistent raw development disk for QEMU; `lsblk` and `readsec` in the shell) implemented 2026-12-13; build with zero warnings; **demonstrated** 2026-12-13 in QEMU with the Phase 9.2 development ISO and the development disk as primary IDE master: 48 of 48 checks in each boot with the disk, the writes of each boot found intact by the next, 35 of 35 with the disk read-only (`ataro`, on a copy), absent drives handled without a disk attached (9.2 row); committed 2026-12-13 (see the changelog). 9.3 (storage I/O manager: multi-sector and byte-range transfers with every argument checked first, one sleeping lock per disk shared by its partitions, counters and error records; MBR partition tables, primary partitions registered as block devices `ata0p1`… with partition-relative I/O; shell commands `disks`, `partitions`, `diskinfo`, `readsector`; a partitioned development disk) implemented 2026-12-13; full rebuild with zero warnings; **demonstrated** 2026-12-14 in QEMU with the Phase 9.3 development ISO: 93 of 93 and 94 of 94 checks with the partitioned disk, 96 of 96 in both two-disk runs, each of five runs found the previous run's writes, 27 of 29 without a disk (the two failed checks need a disk) (9.3 row); committed 2026-12-14 (see the changelog). 9.4 (FAT32: boot sector and BPB, FAT and cluster management with free-cluster tracking and chain checks against loops and bad or reserved values, 8.3 and long names, subdirectories, files over many clusters with create, read, write, append, truncate and delete; VFS mount points and a VFS lock, mount, unmount and detection; every FAT32 volume mounted on `/mnt/<device>` at boot; shell `mount`, `umount`, `df`, `write`, `rm`, `truncate`; a FAT32 development disk made by mtools) implemented 2026-12-14; full rebuild with zero warnings; **demonstrated** 2026-12-14 in QEMU with the Phase 9.4 development ISO: 130 of 130 checks on the fresh disk, then 133 of 133 in each of four further runs, each finding the previous run's files; no disk handled; the new shell commands used; mtools read back what the kernel wrote; the 8.6 and 9.3 demonstrations still pass on this kernel (9.4 row); committed 2026-12-14 (see the changelog). 9.5 (FAT32 services: metadata with attributes and timestamps, rename and move of files and directories with cycle checks, an access-control abstraction with read-only and read-write mount policies and FAT's read-only attribute, lookups through cached directory entries, `rmdir`/`rm -r`/`mkdir -p`, a bounded 32 KiB sector cache per volume with explicit invalidation; service calls `rename`, `set_attributes`, `sync`, a richer `stat`; shell `mv`, `stat`, `attrib`, `rmdir`, `sync`, `ls -l`) implemented 2026-12-14; builds with zero warnings; **demonstrated** 2026-12-14 in one QEMU shell session with the Phase 9.5 development image on a copy of the FAT32 disk, mtools reading the result back (9.5 row); the paths that session did not reach are implemented only (9.5 backlog); no test suite run; committed 2026-12-15 (see the changelog). 9.6 (reliability: recursive removal stops at mount points, a missing source is reported, directory moves undone or the volume stopped when the disk refuses a write; user-space file access: system calls `open`, `read`, `write`, `close`, `stat`, descriptor tables per process with clean-up when it ends, termination deferred inside file operations, user library wrappers) implemented 2026-12-15; builds with zero warnings; **demonstrated** 2026-12-15 in QEMU on copies of the FAT32 disk: 7 of 7 checks in each of two boots, the shell fixes, and moves with injected disk errors (9.6 row); no test suite run; committed 2026-12-15 (see the changelog). A stabilization pass followed on 2026-12-16: ten defects fixed, outdated test expectations updated; builds with zero warnings; **demonstrated in part** in one QEMU boot (the section after 9.6); no test suite run. 9.7 (interactive user programs: child processes, arguments, foreground programs, keyboard input in ring 3, Ctrl+C, programs from the shell, user library) implemented 2026-12-16; builds with zero warnings; **demonstrated** 2026-12-16 in QEMU in the text console and on the desktop (the 9.7 section); no test suite run; committed 2026-12-17. 9.8 (current directory per process, system calls 14–21, pipes and standard streams, redirection and pipelines in the shell, background output fixed, eight programs; File Manager, Applications, System Information, Settings; UEFI boot and persistence across boots shown) implemented 2026-12-18 to 2026-12-19; builds with zero warnings; **demonstrated** 2026-12-19 in QEMU on BIOS and UEFI (the 9.8 section); committed `56f5b7d`, `8f49343`; no test suite run. **Release 0.2.0** (9.8.8): built with `make release` 2026-12-19, the image demonstrated in QEMU on BIOS and UEFI, committed as `release: VALKRYIE OS 0.2.0` (the 9.8 section, docs/RELEASE.md) |
-| Phase 10 | Hardware discovery and device management | **Implemented and demonstrated** 2026-12-21 on branch `x86_64-migration`, in one local commit: PCI configuration access, enumeration and identification (10.1–10.3); the local APIC, MSI vectors, shared IRQ lines and PCI interrupt routing (10.4); ACPI tables (10.5) and fixed-hardware power management (10.6); the driver framework with the edu driver and the system drivers (10.7); the device registry and its management (10.8); `/bin/hwinfo` over system calls 22–23 (10.9); the Device Manager and System Information's hardware rows (10.10). A clean build with zero warnings; 135 checks in four demonstration scripts on i440FX and Q35, BIOS and UEFI, all passed (the Phase 10 section). MSI-X not demonstrated; no test suite run |
+| Phase 10 | Hardware discovery and device management | **Implemented and demonstrated** 2026-12-21 on branch `x86_64-migration`, in one local commit: PCI configuration access, enumeration and identification (10.1–10.3); the local APIC, MSI vectors, shared IRQ lines and PCI interrupt routing (10.4); ACPI tables (10.5) and fixed-hardware power management (10.6); the driver framework with the edu driver and the system drivers (10.7); the device registry and its management (10.8); `/bin/hwinfo` over system calls 22–23 (10.9); the Device Manager and System Information's hardware rows (10.10). A clean build with zero warnings; 135 checks in four demonstration scripts on i440FX and Q35, BIOS and UEFI, all passed (the Phase 10 section). MSI-X not demonstrated then (it is since Phase 11); no test suite run |
+| Phase 11 | Storage drivers | **Implemented and demonstrated** 2026-12-21 to 2026-12-22 on branch `x86_64-migration`, in one local commit: device memory above 4 GiB (11.1); the VirtIO PCI transport, feature negotiation, virtqueues and block driver (11.2–11.5); the shared asynchronous, interrupt-driven request engine (11.6); disks in the device registry and the Device Manager (11.7); the AHCI driver and its SATA disks (11.8, 11.9); partitions and FAT32 on the new disks (11.10). A clean build with zero warnings; five demonstration scripts on i440FX and Q35, BIOS and UEFI, MSI-X, MSI and INTx, all checks passed (the Phase 11 section). No test suite run; not in a release |
 
 > **Dependency fix.** In the original plan the keyboard (Day 3) comes before
 > interrupt handling (Day 4), but an IRQ-driven keyboard needs the IDT and the remapped
@@ -836,7 +837,7 @@ ACPI, driver framework and device registry), with §9 and §10 for the user side
 | 10.1 | PCI configuration access: mechanism #1 with its presence test; ECAM from ACPI's MCFG, used only if it reads 00:00.0 as mechanism #1 does; every access checked (alignment, size, ECAM window), a refused one reads all ones and is counted; the configuration format as constexpr code with compile-time checks (`include/pci/config.hpp`, `kernel/pci/config.cpp`, `pci_checks.cpp`) | Done: implemented, demonstrated: mechanism #1 on i440FX, ECAM (4096 bytes per function) on Q35 |
 | 10.2 | Enumeration: root buses (bus 0, or one per function of a multi-function host bridge), bridges' secondary buses through a bounded queue, each bus once, no recursion; headers, BARs sized with decoding off and restored, capability lists bounded against loops (`kernel/pci/enumerate.cpp`) | Done: implemented, demonstrated, a bus behind a PCI-to-PCI bridge included |
 | 10.3 | The table of functions (64) and identification: class, subclass and programming-interface names, vendors, the models of QEMU's and common devices; one log line or more per function (`include/pci/pci.hpp`, `ids.hpp`) | Done: implemented, demonstrated |
-| 10.4 | Interrupt routing and MSI: the local APIC in virtual-wire mode (xAPIC or x2APIC), MSI vectors `0x40`–`0x7F` with allocation, dispatch and the spurious vector; shared IRQ lines in the IRQ module; PCI MSI-X, MSI and INTx (the firmware's routing) with release; `nomsi` (`kernel/interrupts/apic.cpp`, `msi.cpp`, `irq.cpp`, `kernel/pci/interrupts.cpp`) | MSI and INTx: done, demonstrated (edu, both). MSI-X: implemented, not demonstrated (no driver for a device that has it) |
+| 10.4 | Interrupt routing and MSI: the local APIC in virtual-wire mode (xAPIC or x2APIC), MSI vectors `0x40`–`0x7F` with allocation, dispatch and the spurious vector; shared IRQ lines in the IRQ module; PCI MSI-X, MSI and INTx (the firmware's routing) with release; `nomsi` (`kernel/interrupts/apic.cpp`, `msi.cpp`, `irq.cpp`, `kernel/pci/interrupts.cpp`) | MSI and INTx: done, demonstrated (edu, both). MSI-X: implemented, not demonstrated in Phase 10 (no driver for a device that had it); demonstrated since Phase 11 by the VirtIO block driver (vectors `0x40`–`0x43`, completions by interrupt, i440FX and Q35) |
 | 10.5 | ACPI: the RSDP from Multiboot2 tags 14/15 or the BIOS areas; RSDT or XSDT; every table's header and checksum; the FADT, MADT, MCFG, HPET and DSDT; the I/O APICs' and the HPET's registers read; constexpr parsers with compile-time checks on sample tables (`include/acpi/tables.hpp`, `kernel/acpi/acpi.cpp`, `acpi_checks.cpp`) | Done: implemented, demonstrated on SeaBIOS (ACPI 1.0, RSDT) and OVMF (2.0 and later, XSDT) |
 | 10.6 | ACPI power management, fixed hardware only: ACPI mode through the SMI port, `\_S0`–`\_S5` from the DSDT and SSDTs, S5 power-off, the FADT's reset register, the PM timer, every GPE disabled, the SCI as a shared handler, the power button through the `acpi` thread to a clean shutdown (file systems synced); `sys::shutdown()` and `sys::reboot()` try ACPI first (`include/acpi/aml.hpp`, `kernel/acpi/power.cpp`) | Done: implemented, demonstrated: the power button powered off through S5 after a sync, and `reboot` reset Q35 through its reset register |
 | 10.7 | The driver framework: the `Driver` contract with match tables, `attach()`, `start()` and `detach()`; the `PciDevice` a driver gets (configuration space, BARs as MMIO windows, bus mastering, interrupts, DMA buffers, sleeping, a status line); clean-up of a failed attach; the QEMU edu driver; six system drivers; the driver table (`include/drivers/driver.hpp`, `include/arch/x86/mmio.hpp`, `drivers/edu/`, `kernel/devices/`) | Done: implemented, demonstrated: two edu devices with their self-tests (MSI, factorial interrupt, DMA round trip), the system drivers' checks |
@@ -908,7 +909,8 @@ repository; the serial logs, transcripts `final-*.txt` and screenshots are in
   real hardware.
 
 **Implemented, not demonstrated (verification backlog).**
-- MSI-X (e1000e, virtio and NVMe have it, but none has a driver); x2APIC mode;
+- MSI-X (e1000e, virtio and NVMe have it, but none has a driver; demonstrated
+  since Phase 11 by the VirtIO block driver); x2APIC mode;
   a local APIC the firmware disabled; MSI with a 32-bit message address only.
 - ECAM below a PCIe root port or bridge on Q35; a bridge without bus numbers; a
   multi-function host bridge; more than 64 functions; capability lists that loop.
@@ -927,13 +929,178 @@ repository; the serial logs, transcripts `final-*.txt` and screenshots are in
 - One processor; the I/O APICs are described, not used; one MSI vector per
   function (no multiple-message MSI), entry 0 of an MSI-X table.
 - PCI keeps the firmware's bus numbers and BARs (no resource assignment, no
-  hot-plug); memory BARs and ECAM above 4 GiB are out of the direct map's reach.
-- 96 devices, 64 PCI functions, four DMA buffers per device, DMA below 4 GiB.
+  hot-plug); memory BARs and ECAM above 4 GiB are out of the direct map's reach
+  (memory BARs are mapped since Phase 11.1; ECAM there still is not).
+- 96 devices, 64 PCI functions, four DMA buffers per device (16 since Phase 11),
+  DMA below 4 GiB.
 - Drivers: the edu test device and the system drivers. No AHCI, USB, audio or
-  network driver yet; the framework is ready for them (ARCHITECTURE.md §7). The
-  ATA driver still finds its disks on the legacy ports by itself; the `ata`
-  binding records that the IDE controller is in compatibility mode.
+  network driver yet (AHCI and VirtIO block since Phase 11); the framework is
+  ready for them (ARCHITECTURE.md §7). The ATA driver still finds its disks on the
+  legacy ports by itself; the `ata` binding records that the IDE controller is in
+  compatibility mode.
 - Ring 3 reads the registry; only the kernel's services (shell, desktop) manage it.
+
+---
+
+## Phase 11 — Storage drivers (2026-12-21 to 2026-12-22)
+
+Scope: your brief of 2026-12-21: ten tasks in order on the Phase 10 baseline, QEMU
+demonstrations on disposable disk images, documentation and one local commit; no
+test suites. That session stopped on 2026-12-21 before the documentation and the
+commit (below, *The interrupted timeout demonstration*); your brief of 2026-12-22
+finished it. Design in ARCHITECTURE.md §4 (device memory above 4 GiB), §7 (the
+request engine, VirtIO, AHCI, the disks in the registries) and §8 (mounts).
+
+| Task | Scope | Status |
+|---|---|---|
+| 11.1 | PCI MMIO integration: `mm::map_mmio()` gives a register range a kernel address, through the direct map below 4 GiB and, above it, in a region of its own (`0xFFFFE00000000000`, 1 GiB, 32 ranges) mapped in 4 KiB pages with PCD+PWT (uncacheable with the reset PAT), NX, never unmapped, a range mapped before handed out again; `PciDevice::map_bar()` and the MSI-X table use it, so 64-bit BARs above 4 GiB work; `MmioWindow::subwindow()` for a structure inside a BAR (`include/memory/mmio.hpp`, `kernel/memory/mmio.cpp`, `include/memory/layout.hpp`) | Done: implemented, demonstrated: on Q35 with OVMF the virtio BAR4s at `0xC000000000` and `0xC000004000`, mapped uncached at `0xFFFFE00000000000` and `+0x4000`, and both disks worked through them (45 of 45 disk-demo checks). The MSI-X tables there were in a BAR below 4 GiB |
+| 11.2 | The VirtIO PCI transport, modern interface: the vendor-specific capabilities (common, notify, ISR, device configuration; the first of each type), each mapped as a window of its BAR; device status, reset with a bounded wait, queue selection and setup, notification offsets, the ISR for INTx; a legacy-only device refused; transitional (`1AF4:1001`) and modern (`1AF4:1042`) block devices matched (`include/drivers/virtio/`, `drivers/virtio/pci_transport.cpp`) | Done: implemented, demonstrated with QEMU's transitional devices on i440FX and Q35; a legacy-only device refused with its reason (shell demonstration). A modern-only device not seen |
+| 11.3 | Feature negotiation (VIRTIO 1.x 3.1.1): ACKNOWLEDGE, DRIVER, the offered bits read, VERSION_1 required, wanted SEG_MAX, SIZE_MAX, BLK_SIZE, RO, FLUSH, FEATURES_OK written and read back, FAILED on refusal; the same again after a reset; the rules as constexpr code with compile-time checks (`drivers/virtio/virtio_checks.cpp`) | Done: implemented, demonstrated: "SEG_MAX BLK_SIZE FLUSH VERSION_1" accepted, and RO on a read-only disk. A refused feature set not seen |
+| 11.4 | The split virtqueue: layout (one page of rings, 128 entries at most), three descriptors per request chained (header, data, status), the available ring published with release ordering before the notification, the used ring read with acquire ordering, every used entry checked against the slots in flight (`include/drivers/virtio/virtqueue.hpp`, `drivers/virtio/virtqueue.cpp`) | Done: implemented, demonstrated by every VirtIO transfer, up to 8 requests in flight |
+| 11.5 | The VirtIO block driver: read, write, flush and GET_ID (the serial) through the request engine; 512- and 4096-byte sectors; read-only disks; MSI-X entry 0, else INTx, else polling; a timed-out request leads to a device reset and the same setup again; detach (refused while a disk or partition is in use) and attach under the same disk name (`include/drivers/virtio_blk.hpp`, `drivers/virtio/virtio_blk.cpp`) | Done: implemented, demonstrated: four disks at once (one with 4096-byte sectors), serials, read-only, an I/O error, a timeout with reset, detach and attach |
+| 11.6 | Asynchronous, interrupt-driven storage I/O: one request engine for both drivers (`RequestQueue`): up to 8 slots per device, each with a 16 KiB DMA bounce buffer below 4 GiB; a call split into chunks with as many in flight as slots are free; the calling thread sleeps in `PciDevice::wait_until()` until the interrupt handler's completions wake it (a 100 ms slice covers a lost interrupt), polls at boot; timeouts and stopped devices recovered by the backend, the slots in flight failed with the reason, offline if recovery fails; completions checked; queue counters in `diskinfo` (`include/drivers/request_queue.hpp`, `drivers/block/request_queue.cpp`, `kernel/devices/pci_devices.cpp`) | Done: implemented, demonstrated: 8 of 8 slots in flight, 127 of 128 completions by interrupt, four threads at once, MSI-X, MSI and INTx, timeouts recovered on both drivers |
+| 11.7 | Storage in the device registry and the Device Manager: each disk under the PCI function whose driver registered it, partitions under their disk, live status lines from the disk's counters, the controller's interrupt and count; records made again by `sync_storage_devices()` after an attach or detach (absent while unregistered, back under the same name); `diskinfo` shows DMA, interrupts and the queue; System Information's storage rows say "DMA + IRQ" (`kernel/devices/discovery.cpp`, `registry.cpp`, `kernel/services/`, `userspace/`) | Done: implemented, demonstrated in the shell (`devices`, `devinfo`, `diskinfo`, detach and attach) and on the desktop (Device Manager, System Information) |
+| 11.8 | AHCI controller support: class `01:06:01`; ABAR (BAR5); AHCI mode; the BIOS/OS handoff when an AHCI 1.2+ HBA offers it; an HBA reset; MSI-X or MSI, else INTx, else polling; each implemented port stopped, its command list and received-FIS area set up, the link and the signature read; ATAPI, port multipliers and enclosure bridges logged and left alone; staggered spin-up; up to 4 controllers; register layouts and the FIS as constexpr code with compile-time checks (`include/drivers/ahci.hpp`, `drivers/ahci/`) | Done: implemented, demonstrated with QEMU's ICH9 AHCI: MSI on i440FX and Q35, INTx with `nomsi`, two controllers on Q35 with the built-in one's ATAPI CD left alone. The handoff (QEMU's HBA reports AHCI 1.0, without CAP2) and staggered spin-up not seen |
+| 11.9 | SATA disks: IDENTIFY DEVICE through the ATA driver's parser; READ/WRITE DMA EXT (LBA48; the LBA28 commands for older disks); FLUSH CACHE (EXT); up to 8 non-queued commands per port, one PRD entry each; task-file and bus errors recover the port (ST off, errors cleared, COMRESET if the device stays busy), a timeout recovers it with a COMRESET, a port whose link does not come back goes offline (`drivers/ahci/ahci.cpp`) | Done: implemented, demonstrated: three disks on one controller, an injected read error recovered without COMRESET, a timeout recovered with COMRESET. LBA28-only disks not seen |
+| 11.10 | Integration with the block layer, partitions and FAT32: the disks registered as `vblk0`… and `sata0`…; their MBR partitions scanned and their FAT32 volumes mounted at boot after the drivers attach, and again after an attach (`mount_all()` skips what is mounted); read-only devices mounted read-only; 32 block devices, 16 partition devices, 16 remembered scans; the legacy ATA disks unchanged (`kernel/core/kmain.cpp`, `filesystem/mounts.cpp`, `include/storage/`) | Done: implemented, demonstrated: FAT32 on VirtIO and SATA partitions, a 96 KiB file copied from one to the other, files kept across boots and read by mtools, the legacy IDE disk's volumes mounted in the same boots |
+
+**Decisions.**
+- DMA only into bounce buffers the driver owns: a device that finishes late,
+  or never, cannot write into memory its caller has freed. The cost is one copy
+  per transfer.
+- One request engine for both drivers. The block layer above stays synchronous;
+  its callers sleep while their requests are in flight.
+- A timeout recovers the device (VirtIO: reset and set up again; AHCI: the port
+  stopped and a COMRESET), and every request in flight then fails with
+  `kTimeout`. A device that does not come back goes offline.
+- The modern VirtIO interface only: transitional devices are driven through it,
+  legacy-only devices are refused.
+- AHCI without NCQ: up to 8 non-queued commands per port, which the HBA runs one
+  after another.
+- Device memory above 4 GiB gets its own uncached region. Below 4 GiB the direct
+  map serves it, so no frame is mapped twice with different memory types.
+
+**The interrupted timeout demonstration (2026-12-21), investigated 2026-12-22.**
+The first run of `demo_timeout.py` stopped after the first VirtIO reset and never
+reported. The cause was outside the kernel:
+- Windows entered Modern Standby at 16:53:25 UTC, seconds after the run started,
+  and left it at 17:41:50 (the System log, Kernel-Power events 506 and 507). The
+  WSL VM, and QEMU in it, stood still for those 48 minutes.
+- The guest read the CMOS clock at 17:41:56 (serial line 98), reached the first
+  VirtIO reset, and QEMU then got SIGHUP ("terminating on signal 1") when its
+  session ended. Windows restarted at 17:46:53. Python's block-buffered output was
+  lost with it.
+- Reproduced on 2026-12-22 with QEMU's virtio traces: the guest went on past the
+  reset. The rerun passed 15 of 15 checks (below). The interrupted run's files are
+  in `build/dev/phase11/interrupted-2026-12-21/`. The demonstrations now write
+  unbuffered output with start and end times.
+
+**An emulator limitation found on the way.** QEMU's virtio-blk finishes the
+requests in flight before a device reset takes effect: the guest's write of 0 to
+`device_status` returns only when the backend has finished (the trace shows the
+request's completion between that write and the device's status 0).
+- `demo_reset_latency.py` measured it with a backend latency of 30 s: the reset
+  logged at 43.1 s returned at 67.9 s (24.8 s). A QMP query sent as the reset
+  began got no answer within 3 s (the script's later queries do not count: its
+  socket wrapper fails after one timeout).
+- A backend that never finishes would hold the CPU in that write. No timeout in
+  the driver can bound a store that does not complete.
+- Real devices were not tried. The alternative, keeping a timed-out slot out of
+  use until the device returns it instead of resetting, is left for later.
+
+**Demonstrated** with scripts in `build/dev/phase11/scripts/` (not in the
+repository; the serial logs, transcripts `final-*.txt` and screenshots are in
+`build/dev/phase11/`). QEMU 8.2, `qemu64`, 256 MiB, headless, disposable images in
+`build/dev/phase11/disks/`.
+- *Disks (`demo_disks.py`, 2026-12-21, on the final source; 36 of 36 script
+  checks; the kernel's `diskdemo` passed 67 of 67, 72 of 72, 45 of 45 and 72 of
+  72).*
+  - **i440FX, SeaBIOS**: four VirtIO disks (scratch, a FAT32 copy, an error disk
+    on which QEMU fails sector 1000 through blkdebug, a scratch disk with
+    4096-byte sectors), an ICH9 AHCI controller with three SATA disks (scratch, a
+    FAT32 copy, an error disk), and the legacy IDE disk with FAT32 beside them
+    (`ata0p1`, `ata0p2` mounted as before).
+  - Each disk in the device registry under its controller, with its interrupt
+    (MSI-X `0x40`–`0x43`, the AHCI controller's MSI `0x44`).
+  - 1 MiB written and read back on `vblk0`, `vblk3` (4 KiB sectors) and `sata0`
+    in 128 requests, up to 8 in flight; on `vblk0` 127 of 128 completions by
+    interrupt. Four threads reading at once; a byte range across sectors; the last
+    sector; a flush; refused requests that never reach the driver.
+  - FAT32 on `vblk1p1` and `sata1p1`: a 96 KiB file written and read back, then
+    copied from the VirtIO volume to the SATA volume, identical.
+  - The error disks: the failed sector came back as a device error (VirtIO: the
+    IOERR status, no reset; AHCI: a task-file error, PxIS `0x40000000`, the port
+    recovered without COMRESET), and the next reads worked.
+  - **The same machine again**: boot 2 found boot 1's records, patterns and files.
+  - **Q35, OVMF**: the virtio BARs above 4 GiB (11.1); a second AHCI controller
+    beside Q35's built-in one, whose ATAPI CD was left alone.
+  - **`nomsi`**: every VirtIO and AHCI device on INTx (vectors `0x2A`, `0x2B`,
+    shared lines).
+  - **On the host**: the patterns checked by Python, the FAT32 files by mtools
+    (`RUN.TXT`, `DATA.TXT`, `COPY.TXT`), the boot sector by `minfo`.
+- *Shell (`demo_shell11.py`, 2026-12-21, on the final source; 70 of 70, and mtools
+  read both files).* `disks`, `diskinfo` (DMA, completion by interrupt, the
+  queue), `mount`; files written on `sata0p1` and `vblk0p1`; a read-only VirtIO
+  disk mounted read-only and a write refused; a legacy-only virtio device refused
+  with its reason; `devices` (`vblk0` under `00:06.0`), `devinfo`, `lspci -v`,
+  `interrupts`, `drivers`; `devctl detach` refused while mounted, then after
+  `umount` the disk unregistered, its records absent and its MSI-X vector
+  released; `devctl attach`: `vblk0` back under its name, its volume mounted
+  again, the file still there; the AHCI controller's detach refused while in
+  use; `/bin/hwinfo` in ring 3.
+- *Timeouts (`demo_timeout.py`, rerun 2026-12-22 09:58–10:00 UTC; 15 of 15).*
+  QEMU's null-co driver with a 12 s latency behind a VirtIO disk and a SATA disk:
+  each read timed out after 8 s; the VirtIO device was reset and set up again,
+  the AHCI port stopped and reset (COMRESET); the reads failed with "device
+  timeout", the boot went on, and both devices stayed in service (3 recoveries
+  each). `diskinfo` counted the timeouts and resets.
+- *Reset latency (`demo_reset_latency.py`, 2026-12-22; 2 of 2).* Above.
+- *Desktop (`demo_desktop11.py`, rerun 2026-12-22 on the final build; 3 of 3, 7
+  screenshots).* The Device Manager with `vblk0` and `sata0` and their
+  partitions under their controllers: the SATA disk (160 reads, MSI `0x41`, its
+  interrupt count) and the VirtIO controller (MSI-X `0x40`, its resources);
+  System Information's storage rows ("VirtIO block, DMA + IRQ", "AHCI/SATA, DMA +
+  IRQ"); the File Manager in `/mnt` and on `/mnt/sata0p1`. The run of 2026-12-21
+  came before the last source changes; it is kept in
+  `build/dev/phase11/superseded-desktop-2026-12-21/`.
+- *Build (2026-12-22).* From scratch, the compiler outputs removed and
+  `build/dev/` kept: `make` and `make iso` with zero warnings, no `.init_array` or
+  `.ctors`. The kernel's `.text` and `.data` are identical to the 2026-12-21 build
+  that the disk and shell demonstrations ran; only the build time in `.rodata`
+  differs.
+- *Not run:* `make test`, `make check-i686`, `make check-x86_64` (your briefs); the
+  earlier phases' demonstrations (`blkdemo`, `atademo`, `iodemo`, `fatdemo`,
+  `filedemo`) on this kernel; real hardware.
+
+**Implemented, not demonstrated (verification backlog).**
+- VirtIO: a modern-only device (`1AF4:1042`; QEMU gave transitional `1AF4:1001`
+  devices); a refused feature set; SIZE_MAX below 16 KiB; a virtqueue of fewer than
+  24 entries; a configuration change (counted, not handled); a reset that fails
+  (offline); the polled path of a device without MSI-X or INTx.
+- AHCI: the BIOS/OS handoff; staggered spin-up; LBA28-only disks; 4096-byte-sector
+  SATA disks; a disk without FLUSH CACHE; link loss and hot unplug (offline); a
+  port that does not stop; a successful AHCI detach and attach (refused while in
+  use in the demonstration); port multipliers and enclosure bridges.
+- The request engine: every slot busy for a whole timeout; completions for slots
+  not in flight (counted; none seen); a recovery asked for by an interrupt while
+  another runs.
+- Device memory: the region or its table of ranges full; prefetchable BARs and
+  MSI-X tables above 4 GiB.
+- FAT32 on a 4096-byte-sector disk; GPT disks.
+
+**Known limitations.**
+- DMA only through bounce buffers: one copy per transfer, at most 16 KiB per
+  request and 8 requests per device in flight.
+- No NCQ; one queue per VirtIO device, without indirect descriptors, the event
+  index, packed rings, DISCARD or WRITE_ZEROES. ATAPI drives and port multipliers
+  on AHCI are not supported (the boot CD needs no driver).
+- No hot plug: disks are found when the driver attaches; a lost link takes the
+  disk offline.
+- Under QEMU a VirtIO reset waits for the requests in flight (above).
+- Limits: 8 VirtIO devices; 4 AHCI controllers with up to 8 disks each; 32 block
+  devices; 16 partition devices; 16 DMA buffers per PCI function; 1 GiB and 32
+  ranges of device memory above 4 GiB.
+- Seen only with QEMU's devices and firmware.
 
 ---
 
@@ -943,7 +1110,7 @@ repository; the serial logs, transcripts `final-*.txt` and screenshots are in
 |---|---|
 | **P0** | Multiboot2 boot into a 32-bit kernel · x86_64 migration (long-mode switch, higher-half kernel) · serial log · VGA text and framebuffer consoles · GDT and TSS, IDT, exceptions · PIC + PIT · PS/2 keyboard · PMM · in-kernel shell with system commands · basic desktop with terminal window · bootable ISO · headless boot test |
 | **P1** | #DF on an IST stack · VMM + direct map · kernel heap · kernel threads + preemptive scheduler · VFS + ramfs + initrd · shell history/editing, `ls`/`cat`/`date`/`ps` · double buffering · window manager · PS/2 mouse · host unit tests |
-| **P2** | Ring 3 processes, `int 0x80`/`SYSCALL` syscalls, ELF loader · per-process address spaces · block device layer and RAM disk (9.1) · ATA PIO (9.2) · storage I/O manager and MBR partitions (9.3) · FAT32 file system, mount points (9.4) · FAT32 metadata, rename and move, mount policies, sector cache (9.5) · file system calls, descriptors per process (9.6) · APIC · UEFI boot · second GUI app · PCI enumeration, MSI, ACPI tables and fixed-hardware power management, a driver framework and device registry (Phase 10) |
+| **P2** | Ring 3 processes, `int 0x80`/`SYSCALL` syscalls, ELF loader · per-process address spaces · block device layer and RAM disk (9.1) · ATA PIO (9.2) · storage I/O manager and MBR partitions (9.3) · FAT32 file system, mount points (9.4) · FAT32 metadata, rename and move, mount policies, sector cache (9.5) · file system calls, descriptors per process (9.6) · APIC · UEFI boot · second GUI app · PCI enumeration, MSI, ACPI tables and fixed-hardware power management, a driver framework and device registry (Phase 10) · VirtIO block and AHCI/SATA drivers with interrupt-driven DMA, device memory above 4 GiB (Phase 11) |
 | **Out of scope** | SMP, networking, USB, sound, an AML interpreter, swap, dynamic linking, real-hardware validation, security hardening |
 
 Realistic outcome for 7 days: all P0 items and some P1 items. P2 items are
@@ -962,6 +1129,8 @@ listed so the architecture leaves room for them, not as commitments.
 | GRUB does not set a framebuffer mode | Day 3 blocked | Check the Multiboot2 tag; VGA text fallback (3.6, implemented 2026-12-11, not run) |
 | The VGA driver relies on the colour text mode that the BIOS and GRUB leave behind (1.6); a framebuffer request (3.2) ends it | VGA output lost; serial still works | 2.3 reads the Multiboot2 framebuffer tag; 3.4 switches the console to the framebuffer when one is granted (implemented 2026-12-11, not run). Remaining gap: a graphics mode that the driver rejects leaves only serial |
 | GUI scope overruns | Weak demo | P0 desktop is static and keyboard-driven; mouse and WM are P1 |
+| Phase 11's DMA drivers have seen only QEMU's virtio-blk and ICH9 AHCI | A real controller's timing, errata or recovery could misbehave; a device that DMAs late or wildly | DMA only into driver-owned bounce buffers below 4 GiB; every completion checked against the slots in flight; timeouts recover the device or take it offline. Under QEMU a VirtIO reset waits for the I/O in flight, so a hung backend would hold the CPU (Phase 11 section) |
+| A long demonstration run is interrupted from outside (host standby, a closed session) | Results lost, a stall mistaken for a kernel bug (Phase 11, 2026-12-21) | Unbuffered output with start and end times, a hard timeout, the interrupted run's files kept; check the host's power log before debugging the guest |
 | Builds slow on `/mnt/c` | Slow iteration | Resolved 2026-12-06: the canonical repo is on ext4 (`/home/moksh/VALKRYIE-OS`) |
 | GRUB's `x86_64-efi` platform is missing | The ISO boots on BIOS only; UEFI untestable | Resolved 2026-12-12: `grub-efi-amd64-bin` installed; the 0.1.0 image has a UEFI boot entry. `make iso`, `make release` and `make check-toolchain` still report a missing platform, and `REQUIRE_UEFI=1` makes a release fail without it |
 | Days 3–7 have run only in demonstration boots on BIOS (release 0.1.0, then each phase's development ISO), never under the boot tests | Unknown bugs in the demo path | The verification backlog (Day 7 section), boot tests first |
@@ -970,6 +1139,32 @@ listed so the architecture leaves room for them, not as commitments.
 
 ## Changelog
 
+- 2026-12-22 — Phase 11, the storage drivers, on branch `x86_64-migration`, local
+  only, one commit (`feat(storage): ...`). Implemented 2026-12-21; finished
+  2026-12-22: the interrupted timeout demonstration explained (host standby) and
+  rerun, the desktop demonstration rerun on the final build, a clean build, the
+  documentation.
+  - New: `include/memory/mmio.hpp`, `kernel/memory/mmio.cpp` (11.1);
+    `include/drivers/virtio/`, `include/drivers/virtio_blk.hpp`, `drivers/virtio/`
+    (11.2–11.5); `include/drivers/request_queue.hpp`,
+    `drivers/block/request_queue.cpp` (11.6); `include/drivers/ahci.hpp`,
+    `drivers/ahci/` (11.8, 11.9); `kernel/storage/disk_demo.cpp` (`diskdemo`).
+  - Changed: the MMIO region in `include/memory/layout.hpp`; `map_bar()` and the
+    MSI-X table through `mm::map_mmio()`; `MmioWindow::subwindow()`;
+    `arch::cpu_relax()`; the `PciDevice` interface (capabilities, `wait_until()`,
+    `wake_waiters()`, `add_disk()`, `remove_disks()`, `log_line()`, 16 DMA
+    buffers); `QueueStats` and `queue_stats()` in the block interface, which
+    partitions forward; partitions inherit DMA and interrupts; the driver table
+    (virtio-blk, ahci); `dev::sync_storage_devices()` replaces
+    `add_storage_devices()`; the storage records' live status and interrupt;
+    `kmain` scans and mounts the new disks after `bind_drivers()`; attach and
+    detach rescan and mount; `mount_all()` skips mounted devices and mounts
+    read-only devices read-only; 32 block devices, 16 partition devices, 16 scans;
+    `sys::queue_info()`, `diskinfo`'s transfer and queue lines; System
+    Information's storage rows.
+  - Documentation: README.md, CHANGELOG.md, docs/DEMO.md, ARCHITECTURE.md (key
+    decisions, §1 source layout, §4, §7, §8), this file (status summary, the
+    Phase 11 section, MSI-X in Phase 10, classification, risks).
 - 2026-12-21 — Phase 10, hardware discovery and device management, on branch
   `x86_64-migration`, local only, one commit (`feat(hardware): ...`).
   - New: `include/pci/`, `kernel/pci/` (10.1–10.4); `include/interrupts/apic.hpp`,

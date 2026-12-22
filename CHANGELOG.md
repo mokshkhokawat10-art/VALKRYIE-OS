@@ -10,6 +10,44 @@ working in QEMU, as recorded in the ROADMAP row. Neither means "tested": the
 boot and compile-time test suites have not been run since the x86_64
 migration.
 
+## Unreleased: Phase 11 (2026-12-21 to 2026-12-22, branch `x86_64-migration`)
+
+Storage drivers, after Phase 10. Status and evidence: the Phase 11 section of
+[docs/ROADMAP.md](docs/ROADMAP.md); design: ARCHITECTURE.md §4, §7, §8.
+
+- **Device memory** (11.1): PCI BARs above 4 GiB, as OVMF places 64-bit BARs on Q35,
+  are mapped uncached in a region of their own (`mm::map_mmio()`); below 4 GiB the
+  direct map serves them. `map_bar()` and the MSI-X table use it.
+- **VirtIO** (11.2–11.5): the modern PCI transport (capabilities, status, reset),
+  feature negotiation (VERSION_1 required), split virtqueues, and the `virtio-blk`
+  driver: `vblk0`… with read, write, flush and the serial, 512- or 4096-byte sectors,
+  read-only disks, MSI-X or INTx, reset and set-up again after a timeout, detach and
+  attach. Legacy-only devices are refused.
+- **Request engine** (11.6): one asynchronous, interrupt-driven engine for both DMA
+  drivers: up to 8 requests in flight per disk, each through a 16 KiB bounce buffer
+  the driver owns; callers sleep until the interrupt; boot-time I/O polls; timeouts
+  (8 s) and stopped devices are recovered, and the requests in flight fail with the
+  reason. `diskinfo` shows the queue, the completions, timeouts and resets.
+- **AHCI** (11.8, 11.9): the `ahci` driver for class `01:06:01`: AHCI mode, HBA reset,
+  MSI or INTx, port probing; SATA disks `sata0`… by IDENTIFY, READ/WRITE DMA EXT and
+  FLUSH CACHE, up to 8 commands per port (no NCQ); task-file errors and timeouts
+  recover the port (COMRESET). CD drives and port multipliers are left alone.
+- **Integration** (11.7, 11.10): the disks under their controllers in the device
+  registry (live counters, the controller's interrupt), absent while detached and back
+  under their names after an attach; their partitions scanned and FAT32 volumes
+  mounted at boot and after an attach, read-only disks read-only; 32 block devices and
+  16 partition devices; the Device Manager and System Information's storage rows.
+  `diskdemo` on the kernel command line runs the kernel's demonstration.
+- Demonstrated in QEMU (i440FX and Q35, BIOS and UEFI, MSI-X, MSI and INTx): the
+  disk demonstration (67, 72, 45 and 72 kernel checks, 36 script checks with mtools
+  on the host), the shell (70 of 70), timeouts and recovery (15 of 15), the reset
+  latency (2 of 2) and the desktop (3 of 3, 7 screenshots). MSI-X, implemented in
+  Phase 10, is now demonstrated. No test suite run.
+- The first timeout demonstration (2026-12-21) stopped because the host entered
+  standby and QEMU was then killed with its session; the kernel was not at fault. The
+  rerun passed. Under QEMU a VirtIO reset waits for the requests in flight (24.8 s with
+  a 30 s backend latency); see the ROADMAP.
+
 ## Unreleased: Phase 10 (2026-12-21, branch `x86_64-migration`)
 
 Hardware discovery and device management, after 0.2.0. Status and evidence: the
